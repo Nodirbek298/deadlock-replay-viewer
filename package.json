@@ -1,0 +1,23 @@
+{
+  "name": "deadlock-replay-viewer",
+  "version": "0.1.0",
+  "description": "Unofficial 3D replay viewer for Deadlock demo files, running entirely in the browser",
+  "private": true,
+  "license": "MIT",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc && vite build",
+    "preview": "vite preview",
+    "check": "node scripts/check.ts"
+  },
+  "dependencies": {
+    "@deademx/deadlock": "^5.3.0",
+    "three": "^0.187.0"
+  },
+  "devDependencies": {
+    "@types/three": "^0.187.0",
+    "typescript": "^7.0.2",
+    "vite": "^8.4.2"
+  }
+}

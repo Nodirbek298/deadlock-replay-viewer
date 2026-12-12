@@ -1,4 +1,4 @@
-import type { HeroTrack, Replay } from './types.ts';
+import type { HeroTrack, Objective, Replay } from './types.ts';
 
 export interface HeroState {
   x: number;
@@ -43,3 +43,6 @@ export function formatClock(seconds: number): string {
   const whole = Math.floor(Math.abs(seconds));
   return `${seconds < 0 ? '-' : ''}${Math.floor(whole / 60)}:${String(whole % 60).padStart(2, '0')}`;
 }
+
+export const isStanding = (objective: Objective, tick: number) =>
+  tick >= objective.spawnTick && (objective.destroyedTick === null || tick < objective.destroyedTick);

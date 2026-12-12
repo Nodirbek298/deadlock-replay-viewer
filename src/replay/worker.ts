@@ -1,0 +1,21 @@
+import { deademParser } from './deadem.ts';
+import type { ReplayParser, WorkerMessage } from './types.ts';
+
+// The only place that names a backend; a WASM parser slots in here.
+const parser: ReplayParser = deademParser;
+
+const post = (message: WorkerMessage, transfer: Transferable[] = []) => self.postMessage(message, { transfer });
+
+self.onmessage = async ({ data: file }: MessageEvent<Blob>) => {
+  try {
+    let percent = -1;
+    const replay = await parser.parse(file, (fraction) => {
+      const next = Math.floor(fraction * 100);
+      if (next !== percent) post({ type: 'progress', percent: (percent = next) });
+    });
+    const arrays = [replay.clock, ...replay.heroes.flatMap((h) => [h.pos, h.ang, h.health, h.maxHealth])];
+    post({ type: 'done', replay }, arrays.map((array) => array.buffer));
+  } catch (error) {
+    post({ type: 'error', message: error instanceof Error ? error.message : String(error) });
+  }
+};

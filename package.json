@@ -19,5 +19,8 @@
     "@types/three": "^0.187.0",
     "typescript": "^7.0.2",
     "vite": "^8.4.2"
+  },
+  "engines": {
+    "node": ">=22.18"
   }
 }

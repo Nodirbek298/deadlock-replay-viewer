@@ -1,0 +1,47 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Deadlock Replay Viewer</title>
+  </head>
+  <body data-state="empty">
+    <div id="viewport"></div>
+
+    <main id="drop">
+      <h1>Deadlock Replay Viewer</h1>
+      <p id="status" role="status">Drop a <code>.dem</code> replay anywhere on this page.</p>
+      <label class="button">
+        Choose a file
+        <input id="file" type="file" accept=".dem" />
+      </label>
+      <progress id="progress" max="100" value="0"></progress>
+      <small>
+        Replays are parsed in your browser and never uploaded.<br />
+        Unofficial fan project, not affiliated with Valve.
+      </small>
+    </main>
+
+    <aside id="roster" aria-label="Heroes"></aside>
+    <canvas id="minimap" aria-label="Minimap"></canvas>
+
+    <footer id="timeline">
+      <button id="play" aria-label="Play or pause"></button>
+      <output id="clock"></output>
+      <div id="track">
+        <div id="markers"></div>
+        <input id="scrub" type="range" min="0" step="1" value="0" aria-label="Seek" />
+      </div>
+      <select id="speed" aria-label="Playback speed">
+        <option value="0.5">0.5×</option>
+        <option value="1" selected>1×</option>
+        <option value="2">2×</option>
+        <option value="4">4×</option>
+        <option value="8">8×</option>
+      </select>
+      <label class="button" for="file">Open…</label>
+    </footer>
+
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>

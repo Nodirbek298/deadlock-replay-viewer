@@ -1,0 +1,73 @@
+// Self-check: `npm run check` tests interpolation; `npm run check -- match.dem`
+// also runs the parser backend over a real replay and sanity-checks the timeline.
+import assert from 'node:assert/strict';
+import { openAsBlob } from 'node:fs';
+
+import { deademParser } from '../src/replay/deadem.ts';
+import { formatClock, sampleHero } from '../src/replay/sample.ts';
+import type { HeroState } from '../src/replay/sample.ts';
+import type { HeroTrack, Replay } from '../src/replay/types.ts';
+
+const state = {} as HeroState;
+
+const hero: HeroTrack = {
+  player: 'p',
+  hero: 'h',
+  team: 0,
+  pos: new Float32Array([0, 0, 0, 100, 0, 0, 5000, 0, 0, 5000, 0, 0]),
+  ang: new Float32Array([0, 350, 0, 10, 0, 10, 0, 10]),
+  health: new Uint16Array([500, 400, 300, 0]),
+  maxHealth: new Uint16Array([500, 500, 500, 500]),
+};
+const synthetic: Replay = {
+  tickRate: 64,
+  ticksPerSample: 4,
+  sampleCount: 4,
+  clock: new Float32Array(4),
+  heroes: [hero],
+  kills: [],
+  objectives: [],
+};
+
+sampleHero(synthetic, hero, 2, state);
+assert.equal(state.x, 50, 'position lerps between samples');
+assert.equal(state.yaw, 360, 'yaw takes the short way across 0/360');
+assert.equal(state.health, 500);
+assert.equal(sampleHero(synthetic, hero, 6, state).x, 100, 'teleports snap instead of sliding');
+assert.equal(sampleHero(synthetic, hero, 10, state).x, 5000, 'no lerp into a dead sample');
+assert.equal(sampleHero(synthetic, hero, 999, state).health, 0, 'clamps past the end');
+assert.equal(formatClock(75), '1:15');
+assert.equal(formatClock(-30), '-0:30');
+console.log('interpolation ok');
+
+const demoPath = process.argv[2];
+if (demoPath) {
+  const started = performance.now();
+  const replay = await deademParser.parse(await openAsBlob(demoPath), () => {});
+  const seconds = ((performance.now() - started) / 1000).toFixed(1);
+
+  const lastTick = (replay.sampleCount - 1) * replay.ticksPerSample;
+  console.log(`parsed ${replay.sampleCount} samples (${formatClock(lastTick / replay.tickRate)}) in ${seconds}s`);
+  for (const h of replay.heroes) {
+    const alive = h.health.reduce((count, hp) => count + (hp > 0 ? 1 : 0), 0);
+    console.log(`  team ${h.team}  ${h.hero.padEnd(14)} ${h.player.padEnd(24)} alive ${((100 * alive) / replay.sampleCount).toFixed(0)}%`);
+  }
+  console.log(`  ${replay.kills.length} kills, ${replay.objectives.length} objectives`);
+
+  assert.ok(replay.sampleCount > 100);
+  assert.ok(replay.heroes.length >= 2);
+  assert.ok(replay.heroes.some((h) => h.team === 0) && replay.heroes.some((h) => h.team === 1));
+  for (const h of replay.heroes) {
+    assert.equal(h.pos.length, replay.sampleCount * 3);
+    assert.equal(h.ang.length, replay.sampleCount * 2);
+    assert.equal(h.health.length, replay.sampleCount);
+    assert.ok(h.pos.every((v) => Math.abs(v) < 16384), `${h.hero} stays inside the world`);
+    assert.ok(h.health.some((hp) => hp > 0), `${h.hero} is alive at some point`);
+  }
+  for (const kill of replay.kills) {
+    assert.ok(kill.tick <= lastTick + replay.ticksPerSample);
+    assert.ok(replay.heroes[kill.victim]);
+  }
+  assert.ok(replay.objectives.length > 0);
+  console.log('replay ok');
+}

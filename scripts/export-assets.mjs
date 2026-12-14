@@ -1,6 +1,5 @@
 // Exports the Deadlock map from a local install to public/game/map.glb with
 // Source2Viewer-CLI (https://github.com/ValveResourceFormat/ValveResourceFormat).
-// public/game/ is gitignored: Valve assets must never be committed or deployed.
 //
 //   node scripts/export-assets.mjs --game "<Steam>/steamapps/common/Deadlock" --cli <path to Source2Viewer-CLI> [--map dl_midtown] [--heroes] [--dry-run]
 //
@@ -30,6 +29,36 @@ const { values: options } = parseArgs({
 
 // Collision groups that are invisible in game: clip brushes, sky, camera and line-of-sight blockers.
 const HIDDEN_GROUPS = /clip|sky|passbullets|BlockCamera|^physics_blocklos/;
+
+// Half-size of the kept area. Heroes reach about ±9,600 x and ±10,400 y on dl_midtown;
+// beyond that are backdrop slabs and closed-off rooms tens of thousands of units out.
+const KEEP_EXTENT = [11000, 12000];
+
+/** Clips triangles to |x| <= KEEP_EXTENT[0], |y| <= KEEP_EXTENT[1]. Returns unindexed positions. */
+function clipToExtent(positions, indices) {
+  const out = [];
+  const vertex = (i) => [positions[i * 3], positions[i * 3 + 1], positions[i * 3 + 2]];
+  for (let t = 0; t < indices.length; t += 3) {
+    let polygon = [vertex(indices[t]), vertex(indices[t + 1]), vertex(indices[t + 2])];
+    for (const axis of [0, 1]) {
+      for (const sign of [-1, 1]) {
+        const inside = (p) => sign * p[axis] <= KEEP_EXTENT[axis];
+        const next = [];
+        polygon.forEach((p, i) => {
+          const q = polygon[(i + 1) % polygon.length];
+          if (inside(p)) next.push(p);
+          if (inside(p) !== inside(q)) {
+            const s = (sign * KEEP_EXTENT[axis] - p[axis]) / (q[axis] - p[axis]);
+            next.push(p.map((v, k) => v + (q[k] - v) * s));
+          }
+        });
+        polygon = next;
+      }
+    }
+    for (let i = 1; i + 1 < polygon.length; i++) out.push(...polygon[0], ...polygon[i], ...polygon[i + 1]);
+  }
+  return new Float32Array(out);
+}
 
 function fail(message) {
   console.error(message);
@@ -80,7 +109,12 @@ try {
       // Drop the exporter's meters/Y-up conversion so the map shares replay coordinates.
       node.setTranslation([0, 0, 0]).setRotation([0, 0, 0, 1]).setScale([1, 1, 1]);
       for (const primitive of mesh?.listPrimitives() ?? []) {
-        primitive.setAttribute('NORMAL', null).setAttribute('TEXCOORD_0', null);
+        const positions = clipToExtent(primitive.getAttribute('POSITION').getArray(), primitive.getIndices().getArray());
+        primitive
+          .setAttribute('NORMAL', null)
+          .setAttribute('TEXCOORD_0', null)
+          .setAttribute('POSITION', document.createAccessor().setType('VEC3').setArray(positions))
+          .setIndices(null);
       }
     }
 

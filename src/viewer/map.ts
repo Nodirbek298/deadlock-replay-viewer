@@ -2,10 +2,8 @@ import * as THREE from 'three';
 import { DRACOLoader } from 'three/addons/loaders/DRACOLoader.js';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 
-// Written by scripts/export-assets.mjs, so it exists in local dev only: Valve assets are never deployed.
-// Also the cache key for a map the user dropped.
-const EXPORTED_MAP = 'game/map.glb';
-const CACHE = 'deadlock-map';
+// Written by scripts/export-assets.mjs.
+const MAP_URL = 'game/map.glb';
 
 const loader = new GLTFLoader().setDRACOLoader(new DRACOLoader());
 const material = new THREE.MeshLambertMaterial({ vertexColors: true, flatShading: true });
@@ -25,39 +23,20 @@ function tintByHeight(geometry: THREE.BufferGeometry) {
   geometry.setAttribute('color', new THREE.BufferAttribute(colors, 3));
 }
 
-async function parse(data: ArrayBuffer) {
-  const { scene } = await loader.parseAsync(data, '');
-  scene.traverse((object) => {
-    if (!(object instanceof THREE.Mesh)) return;
-    tintByHeight(object.geometry);
-    object.material = material;
-  });
-  return scene;
-}
-
-/** In dev the exported map, else the last map the user dropped, else null. */
-export async function loadSavedMap(): Promise<THREE.Object3D | null> {
-  const sources = [
-    ...(import.meta.env.DEV ? [() => fetch(EXPORTED_MAP)] : []),
-    async () => ('caches' in window ? (await caches.open(CACHE)).match(EXPORTED_MAP) : undefined),
-  ];
-  for (const source of sources) {
-    try {
-      const response = await source();
-      // Vite's dev server answers a missing file with index.html.
-      if (response?.ok && !response.headers.get('content-type')?.includes('text/html')) {
-        return await parse(await response.arrayBuffer());
-      }
-    } catch (error) {
-      console.warn('Could not load the saved map', error);
-    }
+/** The exported map in replay coordinates, or null if it cannot be loaded. */
+export async function loadMap(): Promise<THREE.Object3D | null> {
+  try {
+    const response = await fetch(MAP_URL);
+    if (!response.ok) throw new Error(`${MAP_URL}: HTTP ${response.status}`);
+    const { scene } = await loader.parseAsync(await response.arrayBuffer(), '');
+    scene.traverse((object) => {
+      if (!(object instanceof THREE.Mesh)) return;
+      tintByHeight(object.geometry);
+      object.material = material;
+    });
+    return scene;
+  } catch (error) {
+    console.warn('Showing the placeholder map instead:', error);
+    return null;
   }
-  return null;
-}
-
-/** Parses a dropped map file and keeps it for later visits. Throws if it is not a valid map. */
-export async function loadMapFile(file: Blob) {
-  const map = await parse(await file.arrayBuffer());
-  if ('caches' in window) await (await caches.open(CACHE)).put(EXPORTED_MAP, new Response(file));
-  return map;
 }

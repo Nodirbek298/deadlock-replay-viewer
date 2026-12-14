@@ -3,15 +3,3 @@ dist/
 
 # Replays are large and belong to their players.
 *.dem
-
-# Valve assets must never be committed. scripts/export-assets.mjs writes
-# its output to public/game/; raw game files are listed in case one is
-# ever copied into the repo by hand.
-public/game/
-*.vpk
-*.vmap_c
-*.vmdl_c
-*.vmat_c
-*.vtex_c
-*.vwrld_c
-*.vsnd_c

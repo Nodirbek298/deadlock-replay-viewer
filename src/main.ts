@@ -5,7 +5,7 @@ import type { Object3D } from 'three';
 
 import type { HeroState } from './replay/sample.ts';
 import type { Replay, WorkerMessage } from './replay/types.ts';
-import { loadMapFile, loadSavedMap } from './viewer/map.ts';
+import { loadMap } from './viewer/map.ts';
 import { createMinimap } from './viewer/minimap.ts';
 import { createView, teamColor } from './viewer/scene.ts';
 
@@ -25,7 +25,6 @@ const clock = $('clock');
 const markers = $('markers');
 const scrub = $<HTMLInputElement>('scrub');
 const speed = $<HTMLSelectElement>('speed');
-const mapNote = $('map-note');
 
 let worker: Worker | undefined;
 let replay: Replay | undefined;
@@ -78,22 +77,10 @@ function start(next: Replay) {
   setPlaying(true);
 }
 
-function showMap(next: Object3D) {
-  map = next;
+loadMap().then((loaded) => {
+  map = loaded;
   view?.setMap(map);
-  mapNote.textContent = 'Real map loaded.';
-}
-
-loadSavedMap().then((saved) => saved && showMap(saved));
-
-async function open(file: File) {
-  if (!file.name.toLowerCase().endsWith('.glb')) return load(file);
-  try {
-    showMap(await loadMapFile(file));
-  } catch (error) {
-    alert(`Could not read ${file.name} as a map: ${error instanceof Error ? error.message : error}`);
-  }
-}
+});
 
 function buildRoster({ heroes }: Replay) {
   rosterRows = heroes.map((hero, index) => {
@@ -198,7 +185,7 @@ requestAnimationFrame(frame);
 playButton.addEventListener('click', () => setPlaying(!playing));
 scrub.addEventListener('input', () => seek(Number(scrub.value)));
 fileInput.addEventListener('change', () => {
-  if (fileInput.files?.[0]) open(fileInput.files[0]);
+  if (fileInput.files?.[0]) load(fileInput.files[0]);
   fileInput.value = '';
 });
 
@@ -206,7 +193,7 @@ addEventListener('dragover', (event) => event.preventDefault());
 addEventListener('drop', (event) => {
   event.preventDefault();
   const file = event.dataTransfer?.files[0];
-  if (file) open(file);
+  if (file) load(file);
 });
 
 addEventListener('keydown', (event) => {

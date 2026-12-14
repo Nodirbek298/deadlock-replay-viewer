@@ -84,13 +84,8 @@ body:not([data-state='loading']) #progress {
   font-size: 15px;
 }
 
-#drop small,
-#map-note {
+#drop small {
   color: var(--dim);
-}
-
-#drop #map-note {
-  font-size: 13px;
 }
 
 #drop .button {

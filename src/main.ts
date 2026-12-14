@@ -1,8 +1,11 @@
 import './style.css';
 
 import { formatClock, sampleHero } from './replay/sample.ts';
+import type { Object3D } from 'three';
+
 import type { HeroState } from './replay/sample.ts';
 import type { Replay, WorkerMessage } from './replay/types.ts';
+import { loadMapFile, loadSavedMap } from './viewer/map.ts';
 import { createMinimap } from './viewer/minimap.ts';
 import { createView, teamColor } from './viewer/scene.ts';
 
@@ -22,10 +25,12 @@ const clock = $('clock');
 const markers = $('markers');
 const scrub = $<HTMLInputElement>('scrub');
 const speed = $<HTMLSelectElement>('speed');
+const mapNote = $('map-note');
 
 let worker: Worker | undefined;
 let replay: Replay | undefined;
 let view: ReturnType<typeof createView> | undefined;
+let map: Object3D | null = null;
 let drawMinimap: ReturnType<typeof createMinimap> | undefined;
 let rosterRows: { row: HTMLElement; hpFill: HTMLElement }[] = [];
 let tick = 0;
@@ -66,10 +71,28 @@ function start(next: Replay) {
   // The canvas must be laid out before the minimap reads its size.
   document.body.dataset.state = 'ready';
   view = createView(viewport, replay, select);
+  view.setMap(map);
   drawMinimap = createMinimap(minimap, replay);
   buildRoster(replay);
   buildMarkers(replay);
   setPlaying(true);
+}
+
+function showMap(next: Object3D) {
+  map = next;
+  view?.setMap(map);
+  mapNote.textContent = 'Real map loaded.';
+}
+
+loadSavedMap().then((saved) => saved && showMap(saved));
+
+async function open(file: File) {
+  if (!file.name.toLowerCase().endsWith('.glb')) return load(file);
+  try {
+    showMap(await loadMapFile(file));
+  } catch (error) {
+    alert(`Could not read ${file.name} as a map: ${error instanceof Error ? error.message : error}`);
+  }
 }
 
 function buildRoster({ heroes }: Replay) {
@@ -175,7 +198,7 @@ requestAnimationFrame(frame);
 playButton.addEventListener('click', () => setPlaying(!playing));
 scrub.addEventListener('input', () => seek(Number(scrub.value)));
 fileInput.addEventListener('change', () => {
-  if (fileInput.files?.[0]) load(fileInput.files[0]);
+  if (fileInput.files?.[0]) open(fileInput.files[0]);
   fileInput.value = '';
 });
 
@@ -183,7 +206,7 @@ addEventListener('dragover', (event) => event.preventDefault());
 addEventListener('drop', (event) => {
   event.preventDefault();
   const file = event.dataTransfer?.files[0];
-  if (file) load(file);
+  if (file) open(file);
 });
 
 addEventListener('keydown', (event) => {

@@ -46,7 +46,11 @@ export function createView(container: HTMLElement, replay: Replay, onSelect: (he
     new THREE.PlaneGeometry(MAP_EXTENT * 2, MAP_EXTENT * 2),
     new THREE.MeshBasicMaterial({ color: '#232a36', transparent: true, opacity: 0.7, depthWrite: false }),
   );
-  world.add(ground, new THREE.GridHelper(MAP_EXTENT * 2, 22, '#465064', '#2f3745').rotateX(Math.PI / 2));
+  const placeholder = new THREE.Group().add(
+    ground,
+    new THREE.GridHelper(MAP_EXTENT * 2, 22, '#465064', '#2f3745').rotateX(Math.PI / 2),
+  );
+  world.add(placeholder);
 
   const objectiveGeometry = new THREE.BoxGeometry(220, 220, 380).translate(0, 0, 190);
   const objectives = replay.objectives.map((objective) => {
@@ -101,6 +105,7 @@ export function createView(container: HTMLElement, replay: Replay, onSelect: (he
   const target = new THREE.Vector3();
   const offset = new THREE.Vector3();
   let followed = -1;
+  let currentMap: THREE.Object3D | null = null;
 
   const heroPosition = (index: number) => heroes[index].group.getWorldPosition(target).setY(target.y + 100);
 
@@ -138,6 +143,14 @@ export function createView(container: HTMLElement, replay: Replay, onSelect: (he
       offset.setLength(Math.min(offset.length(), FOLLOW_DISTANCE));
       controls.target.copy(heroPosition(index));
       camera.position.copy(target).add(offset);
+    },
+
+    /** Shows a map in replay coordinates in place of the placeholder ground, or the placeholder for null. */
+    setMap(map: THREE.Object3D | null) {
+      if (currentMap) world.remove(currentMap);
+      currentMap = map;
+      placeholder.visible = !map;
+      if (map) world.add(map);
     },
 
     dispose() {

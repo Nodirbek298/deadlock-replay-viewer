@@ -69,7 +69,13 @@ export function createView(container: HTMLElement, replay: Replay, onSelect: (he
   const heroes = replay.heroes.map((hero, index) => {
     const group = new THREE.Group();
     const body = new THREE.MeshLambertMaterial({ color: teamColor(hero.team) });
-    group.add(new THREE.Mesh(bodyGeometry, body), new THREE.Mesh(visorGeometry, visorMaterial));
+    // Drawn over the map so heroes behind buildings and under bridges stay visible.
+    const xray = new THREE.Mesh(
+      bodyGeometry,
+      new THREE.MeshBasicMaterial({ color: teamColor(hero.team), transparent: true, opacity: 0.35, depthTest: false }),
+    );
+    xray.renderOrder = 1;
+    group.add(new THREE.Mesh(bodyGeometry, body), new THREE.Mesh(visorGeometry, visorMaterial), xray);
 
     const element = document.createElement('button');
     element.className = 'label';

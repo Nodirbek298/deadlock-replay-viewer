@@ -58,8 +58,13 @@ body:not([data-state='loading']) #progress {
 }
 
 /* The label layer sits above the canvas; only the labels themselves take clicks. */
-#viewport .labels {
+#viewport :is(.labels, .damage) {
   pointer-events: none;
+}
+
+/* Above the labels, which CSS2DRenderer stacks with z-indexes up to the number of heroes. */
+#viewport .damage {
+  z-index: 100;
 }
 
 #drop {
@@ -122,6 +127,29 @@ body:not([data-state='loading']) #progress {
   background: #5fd068;
 }
 
+.vitals {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.vitals .hp {
+  flex: 1;
+}
+
+.vitals small {
+  font-size: 10px;
+  font-variant-numeric: tabular-nums;
+}
+
+.vitals .health {
+  color: #8fe398;
+}
+
+.vitals .souls {
+  color: #7fd8d0;
+}
+
 .label {
   display: grid;
   justify-items: center;
@@ -138,7 +166,7 @@ body:not([data-state='loading']) #progress {
   color: var(--team);
 }
 
-.label span {
+.label > span:not(.vitals) {
   color: var(--dim);
   font-size: 10px;
 }
@@ -149,9 +177,13 @@ body:not([data-state='loading']) #progress {
   font-weight: 600;
 }
 
-.label .hp {
-  width: 48px;
+.label .vitals {
   margin-top: 2px;
+}
+
+.label .hp {
+  flex: none;
+  width: 48px;
 }
 
 .label.selected {
@@ -185,14 +217,14 @@ body:not([data-state='loading']) #progress {
   text-align: left;
 }
 
-.hero span {
+.hero > span:not(.vitals) {
   overflow: hidden;
   color: var(--dim);
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-.hero .hp {
+.hero .vitals {
   grid-column: 1 / -1;
 }
 
@@ -210,9 +242,15 @@ body:not([data-state='loading']) #progress {
   right: 12px;
   width: 220px;
   height: 220px;
-  border: 1px solid var(--line);
-  border-radius: 8px;
-  background: var(--panel);
+  border-radius: 18px;
+  background:
+    radial-gradient(circle, rgb(255 255 255 / 0.07) 1px, transparent 1.5px) 0 0 / 8px 8px,
+    rgb(22 26 33 / 0.72);
+  backdrop-filter: blur(6px);
+  mask-image:
+    linear-gradient(to right, transparent, #000 6%, #000 94%, transparent),
+    linear-gradient(to bottom, transparent, #000 6%, #000 94%, transparent);
+  mask-composite: intersect;
 }
 
 #timeline {

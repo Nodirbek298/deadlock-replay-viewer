@@ -10,6 +10,7 @@ import type { Replay, WorkerMessage } from './replay/types.ts';
 import { loadMap } from './viewer/map.ts';
 import { createMinimap } from './viewer/minimap.ts';
 import { createView, teamColor } from './viewer/scene.ts';
+import { createVitals } from './viewer/vitals.ts';
 
 const TEAM_NAMES = ['Amber', 'Sapphire'];
 const MARKER_LEAD_SECONDS = 3;
@@ -33,7 +34,7 @@ let replay: Replay | undefined;
 let view: ReturnType<typeof createView> | undefined;
 let map: Object3D | null = null;
 let drawMinimap: ReturnType<typeof createMinimap> | undefined;
-let rosterRows: { row: HTMLElement; hpFill: HTMLElement }[] = [];
+let rosterRows: { row: HTMLElement; vitals: ReturnType<typeof createVitals> }[] = [];
 let tick = 0;
 let lastTick = 0;
 let playing = false;
@@ -90,12 +91,10 @@ function buildRoster({ heroes }: Replay) {
     const row = el('button');
     row.className = 'hero';
     row.style.setProperty('--team', teamColor(hero.team));
-    const hp = el('i');
-    hp.className = 'hp';
-    const hpFill = hp.appendChild(el('i'));
-    row.append(el('b', hero.hero), el('span', hero.player), hp);
+    const vitals = createVitals();
+    row.append(el('b', hero.hero), el('span', hero.player), vitals.element);
     row.addEventListener('click', () => select(index));
-    return { row, hpFill };
+    return { row, vitals };
   });
   roster.replaceChildren(
     ...TEAM_NAMES.map((_, team) => {
@@ -187,10 +186,10 @@ function frame(now: number) {
   drawMinimap(tick, selected);
   clock.textContent = `${clockAt(tick)} / ${clockAt(lastTick)}`;
   replay.heroes.forEach((hero, index) => {
-    const { row, hpFill } = rosterRows[index];
+    const { row, vitals } = rosterRows[index];
     sampleHero(replay!, hero, tick, state);
     row.classList.toggle('dead', !state.health);
-    hpFill.style.width = `${(100 * state.health) / Math.max(state.maxHealth, state.health, 1)}%`;
+    vitals.update(state);
   });
 }
 requestAnimationFrame(frame);

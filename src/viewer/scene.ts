@@ -9,6 +9,7 @@ import type { Fight } from '../replay/fights.ts';
 import { isStanding, sampleHero } from '../replay/sample.ts';
 import { createHeroModel, HERO_ORDER, XRAY_ORDER } from './heroModel.ts';
 import type { HeroModel } from './heroModel.ts';
+import { createVitals } from './vitals.ts';
 import type { HeroState } from '../replay/sample.ts';
 import type { Replay, Team } from '../replay/types.ts';
 
@@ -28,6 +29,12 @@ const HIT_SECONDS = 0.4;
 // Most hits drawn at once; a twelve-hero fight stays well under it.
 const MAX_HITS = 512;
 const CHEST_HEIGHT = 110;
+// Damage to a hero within one window shows as one number, which rises and fades over DAMAGE_SECONDS.
+const DAMAGE_WINDOW_SECONDS = 0.25;
+const DAMAGE_SECONDS = 1;
+const DAMAGE_RISE = 64;
+// Beside the hero's chest, clear of the label above its head.
+const DAMAGE_OFFSET = 34;
 
 // Written by scripts/export-assets.mjs.
 const abilityNames: Promise<Record<string, string>> = fetch('game/abilities.json')
@@ -40,7 +47,10 @@ export function createView(container: HTMLElement, replay: Replay, fights: Fight
   renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
   const labelRenderer = new CSS2DRenderer();
   labelRenderer.domElement.className = 'labels';
-  container.append(renderer.domElement, labelRenderer.domElement);
+  const damageCanvas = document.createElement('canvas');
+  damageCanvas.className = 'damage';
+  const damage = damageCanvas.getContext('2d')!;
+  container.append(renderer.domElement, labelRenderer.domElement, damageCanvas);
 
   const scene = new THREE.Scene();
   scene.background = new THREE.Color('#12151b');
@@ -137,13 +147,11 @@ export function createView(container: HTMLElement, replay: Replay, fights: Fight
     name.textContent = hero.hero;
     const player = document.createElement('span');
     player.textContent = hero.player;
-    const hp = document.createElement('i');
-    hp.className = 'hp';
-    const hpFill = hp.appendChild(document.createElement('i'));
+    const vitals = createVitals();
     const cast = document.createElement('em');
     cast.className = 'cast';
     cast.hidden = true;
-    element.append(cast, name, player, hp);
+    element.append(cast, name, player, vitals.element);
     element.addEventListener('click', () => onSelect(index));
 
     const label = new CSS2DObject(element);
@@ -153,7 +161,7 @@ export function createView(container: HTMLElement, replay: Replay, fights: Fight
     world.add(group);
 
     const casts = replay.casts.filter((c) => c.hero === index);
-    const entry = { group, element, hpFill, cast, casts, shownCast: -1, model: null as HeroModel | null };
+    const entry = { group, element, vitals, cast, casts, shownCast: -1, model: null as HeroModel | null };
     createHeroModel(hero.heroId, HERO_SCALE, xrayMaterial).then((model) => {
       if (!model || disposed) return;
       capsule.visible = false;
@@ -167,6 +175,10 @@ export function createView(container: HTMLElement, replay: Replay, fights: Fight
     const { clientWidth, clientHeight } = container;
     renderer.setSize(clientWidth, clientHeight);
     labelRenderer.setSize(clientWidth, clientHeight);
+    const scale = Math.min(devicePixelRatio, 2);
+    damageCanvas.width = clientWidth * scale;
+    damageCanvas.height = clientHeight * scale;
+    damage.setTransform(scale, 0, 0, scale, 0, 0);
     hitMaterial.resolution.set(clientWidth, clientHeight);
     camera.aspect = clientWidth / clientHeight;
     camera.updateProjectionMatrix();
@@ -183,6 +195,45 @@ export function createView(container: HTMLElement, replay: Replay, fights: Fight
   const offset = new THREE.Vector3();
   let followed = -1;
   let currentMap: THREE.Object3D | null = null;
+
+  const totals = new Map<number, { victim: number; amount: number; age: number }>();
+  const screen = new THREE.Vector3();
+
+  function drawDamage(tick: number) {
+    const { clientWidth: width, clientHeight: height } = container;
+    damage.clearRect(0, 0, width, height);
+    const span = DAMAGE_WINDOW_SECONDS * replay.tickRate;
+    const life = DAMAGE_SECONDS * replay.tickRate;
+    totals.clear();
+    for (let h = firstHitAfter(tick - life); h < replay.hits.length && replay.hits[h].tick <= tick; h++) {
+      const { victim, damage: amount, tick: at } = replay.hits[h];
+      const start = Math.floor(at / span) * span;
+      const key = victim * 1e7 + start;
+      const total = totals.get(key);
+      if (total) total.amount += amount;
+      else totals.set(key, { victim, amount, age: (tick - start) / life });
+    }
+
+    damage.font = '600 13px system-ui, sans-serif';
+    damage.textAlign = 'center';
+    damage.lineWidth = 3;
+    damage.strokeStyle = 'rgb(0 0 0 / 0.7)';
+    for (const { victim, amount, age } of totals.values()) {
+      if (age < 0 || age > 1) continue;
+      heroes[victim].group.getWorldPosition(screen);
+      screen.y += CHEST_HEIGHT;
+      screen.project(camera);
+      if (screen.z > 1) continue;
+      const x = ((screen.x + 1) / 2) * width + DAMAGE_OFFSET;
+      const y = ((1 - screen.y) / 2) * height - age * DAMAGE_RISE;
+      const text = String(Math.round(amount));
+      damage.globalAlpha = 1 - age;
+      damage.fillStyle = teamColor(1 - replay.heroes[victim].team);
+      damage.strokeText(text, x, y);
+      damage.fillText(text, x, y);
+    }
+    damage.globalAlpha = 1;
+  }
 
   /** Index of the first hit at or after this tick. */
   const firstHitAfter = (at: number) => {
@@ -204,7 +255,7 @@ export function createView(container: HTMLElement, replay: Replay, fights: Fight
       const dt = THREE.MathUtils.clamp((tick - lastTick) / replay.tickRate, 0, 0.25);
       lastTick = tick;
       replay.heroes.forEach((hero, index) => {
-        const { group, hpFill, model } = heroes[index];
+        const { group, vitals, model } = heroes[index];
         sampleHero(replay, hero, tick, state);
         group.visible = state.health > 0;
         group.position.set(state.x, state.y, state.z);
@@ -218,7 +269,7 @@ export function createView(container: HTMLElement, replay: Replay, fights: Fight
           const vy = (after.y - before.y) / seconds;
           model.animate(vx * Math.cos(yaw) + vy * Math.sin(yaw), vy * Math.cos(yaw) - vx * Math.sin(yaw), dt);
         }
-        hpFill.style.width = `${(100 * state.health) / Math.max(state.maxHealth, state.health, 1)}%`;
+        vitals.update(state);
 
         const entry = heroes[index];
         let shown = -1;
@@ -252,6 +303,7 @@ export function createView(container: HTMLElement, replay: Replay, fights: Fight
         drawn++;
       }
       hitGeometry.instanceCount = drawn;
+      drawDamage(tick);
       (hitGeometry.attributes.instanceStart as THREE.InterleavedBufferAttribute).data.needsUpdate = true;
       (hitGeometry.attributes.instanceColorStart as THREE.InterleavedBufferAttribute).data.needsUpdate = true;
       replay.objectives.forEach((objective, index) => {

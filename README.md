@@ -10,8 +10,10 @@ A 3D viewer for Deadlock `.dem` replay files that runs entirely in the browser. 
 - The real map with its own textures and ambient occlusion, under a golden-hour sky
 - The game's own models for Guardians, Walkers, Base Guardians, Shrines, Patrons and the Mid Boss, idling on team-colored rings, placed and turned from the replay itself
 - Zipline cables, team-colored, traced from the replay's zipline nodes and faintly visible through buildings
-- Animated hero models on team-colored rings, running, sprinting or idle by how they move, with hero name, player name, health and souls, and visible through walls
-- Tracers and floating damage numbers for every hit one hero lands on another, and the name of each ability or item a hero uses
+- Animated hero models on team-colored rings, with hero name, player name, health and souls, and visible through walls. They run, sprint or idle by how they move, ride ziplines, jump, slide, shoot, cast their signature abilities and fall where they die, all read from the replay
+- Lane troopers, each wave marching, shooting and dying as it did in the match
+- A tracer for every shot heroes and troopers fire, and ability projectiles in flight with their trails
+- Hit lines and floating damage numbers for every hit one hero lands on another, and the name of each ability or item a hero uses
 - Fights found from where heroes take damage, circled on the map and minimap and marked on the timeline
 - Free orbit camera, and a follow camera on any hero
 - Timeline with play/pause, scrubbing, 0.5× to 8× speed, and markers for fights, kills and destroyed objectives
@@ -61,9 +63,11 @@ npm run check -- path/to/match.dem # also parse a real replay and sanity-check t
 
 `public/game/map.glb` is the map's visible geometry, simplified, cropped to the playable area and Draco-compressed, in the same coordinates as the replay. Each material keeps its color texture, scaled down to 256 pixels as WebP, with its tint as a vertex color.
 
-`public/game/heroes/<hero id>.glb` holds each released hero: the model simplified, with its color textures as 512-pixel WebP, with its idle, eight-way run and sprint animations on the body bones only.
+`public/game/heroes/<hero id>.glb` holds each released hero: the model simplified, with its color textures as 512-pixel WebP, with its idle, eight-way run, sprint, zipline, in-air, slide and death animations on the body bones only, and its shooting and casting animations on the upper body.
 
 `public/game/objectives/<name>.glb` holds each objective's model the same way, with its idle animation; Base Guardians, Shrines and Patrons have one per team.
+
+`public/game/troopers/<team>.glb` holds each team's lane trooper the same way, with its idle, run and shooting animations.
 
 `public/game/abilities.json` maps each ability and item's internal name to its English name, from the game's localization files.
 

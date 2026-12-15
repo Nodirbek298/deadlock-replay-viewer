@@ -1,7 +1,7 @@
 // Exports the Deadlock map, hero models and ability names from a local install to public/game/ with
 // Source2Viewer-CLI (https://github.com/ValveResourceFormat/ValveResourceFormat).
 //
-//   npm run export-assets -- --game "<Steam>/steamapps/common/Deadlock" --cli <path to Source2Viewer-CLI> [--map dl_midtown] [--only map|heroes|objectives|abilities]
+//   npm run export-assets -- --game "<Steam>/steamapps/common/Deadlock" --cli <path to Source2Viewer-CLI> [--map dl_midtown] [--only map|heroes|objectives|troopers|abilities]
 //
 // Textured, the map is several GiB and each hero hundreds of MiB. Instead every material
 // becomes the average color of its color texture, and meshes are simplified.
@@ -47,16 +47,27 @@ const FOLIAGE_KEPT = 0.5;
 const MAP_TEXTURE = 256;
 
 // Hero clips the viewer plays, by the name it plays them under.
+// Each clip is the first of its source names the model has, as named or after a prefix such as
+// vampirebat_; heroes name theirs differently.
 const HERO_CLIPS = {
-  idle: 'primary_stand_idle',
-  sprint: 'primary_sprint_n',
-  ...Object.fromEntries(['n', 'ne', 'e', 'se', 's', 'sw', 'w', 'nw'].map((d) => [`run_${d}`, `primary_run_${d}`])),
+  idle: ['primary_stand_idle', 'weapon_stand_idle', 'out_of_combat_stand_idle', 'primary_idle'],
+  sprint: ['primary_sprint_n', 'overview_sprint'],
+  ...Object.fromEntries(['n', 'ne', 'e', 'se', 's', 'sw', 'w', 'nw'].map((d) => [`run_${d}`, [`primary_run_${d}`, `weapon_run_${d}`, `out_of_combat_run_${d}`]])),
+  zipline: ['zipline_loop', 'zipline_attached_loop'],
+  air: ['jump_in_air_loop', 'in_air_loop_down', 'in_air_loop_apex'],
+  slide: ['slide_forward', 'slide_loop'],
+  cast: ['generic_cast_end', 'cast_end', 'generic_cast_start', 'cast_start'],
+  shoot: ['primary_stand_fire_r', 'primary_fire_r', 'primary_stand_fire', 'primary_idle_fire_one_shot', 'primary_hip_fire', 'shoot_idle_r', 'shoot_idle', 'idle_shoot', 'weapon_shoot'],
+  death: ['death_static_1', 'death_running_1', 'death_undefined', 'death_static_2'],
 };
+// Bones of the clips that play over the legs' run or idle.
+const UPPER_BODY = /^(spine_[1-9]|neck_|head$|clavicle_|arm_|hand_|weapon)/;
+const HERO_UPPER = { shoot: UPPER_BODY, cast: UPPER_BODY };
 // Bones that read at replay distance; face, finger and cloth bones are dropped from the clips.
 const HERO_BODY = /^(pelvis|spine_\d|neck_\d|head$|clavicle_|arm_|hand_|leg_|ankle_|ball_|weapon)/;
 const HERO_TRIANGLES = 0.06;
 const HERO_TEXTURE = 512;
-const HERO = { clips: HERO_CLIPS, bones: HERO_BODY, triangles: HERO_TRIANGLES };
+const HERO = { clips: HERO_CLIPS, bones: HERO_BODY, upper: HERO_UPPER, triangles: HERO_TRIANGLES };
 
 // Objective models by the file the viewer loads, with the clip it plays as idle (null for none).
 const OBJECTIVE_MODELS = {
@@ -72,6 +83,9 @@ const OBJECTIVE_MODELS = {
 };
 const OBJECTIVE_TRIANGLES = 0.1;
 
+const TROOPER_CLIPS = { idle: 'primary_idle_no_target', run: 'no_target_run_n', shoot: 'primary_shoot' };
+const TROOPER_TRIANGLES = 0.04;
+
 function fail(message) {
   console.error(message);
   process.exit(1);
@@ -80,7 +94,7 @@ function fail(message) {
 if (!options.game) fail('Pass --game <Deadlock install directory> or set DEADLOCK_DIR.');
 const citadel = join(options.game, 'game', 'citadel');
 if (!existsSync(citadel)) fail(`Not a Deadlock install: ${citadel} does not exist.`);
-const PARTS = { map: exportMap, heroes: exportHeroes, objectives: exportObjectives, abilities: exportAbilityNames };
+const PARTS = { map: exportMap, heroes: exportHeroes, objectives: exportObjectives, troopers: exportTroopers, abilities: exportAbilityNames };
 if (options.only && !(options.only in PARTS)) fail(`--only takes one of: ${Object.keys(PARTS).join(', ')}.`);
 
 const mapPackage = join(citadel, 'maps', `${options.map}.vpk`);
@@ -363,6 +377,16 @@ async function exportObjectives(temp) {
   }
 }
 
+/** Exports public/game/troopers/<team>.glb: each team's lane trooper, with idle, run and shoot clips. */
+async function exportTroopers(temp) {
+  const trooperOutput = join(output, 'troopers');
+  mkdirSync(trooperOutput, { recursive: true });
+  for (const team of ['amber', 'sapphire']) {
+    const model = `models/npc_units/troopers/${team}_trooper_01/${team}_trooper_01.vmdl`;
+    await exportModel(temp, model, join(trooperOutput, `${team}.glb`), `${team} trooper`, { clips: TROOPER_CLIPS, bones: /./, upper: { shoot: UPPER_BODY }, triangles: TROOPER_TRIANGLES });
+  }
+}
+
 async function exportModel(temp, model, file, name, options) {
   await MeshoptEncoder.ready;
   const io = new NodeIO()
@@ -385,13 +409,26 @@ async function exportModel(temp, model, file, name, options) {
   }
 }
 
-/** Keeps `clips` (renamed to their keys) on the `bones` that move, simplified to the fraction `triangles`. */
-async function slimModel(document, { clips, bones, triangles }) {
+/**
+ * Keeps `clips` (renamed to their keys) on the `bones` that move, simplified to the fraction `triangles`.
+ * A clip named in `upper` keeps only the bones its pattern matches.
+ */
+async function slimModel(document, { clips, bones, upper = {}, triangles }) {
   const root = document.getRoot();
-  const clipNames = new Map(Object.entries(clips).map(([clip, source]) => [source, clip]));
+  // Some models keep clips under a path, as in models/.../clips/primary_shoot.
+  const sourceNames = root.listAnimations().map((animation) => animation.getName().split('/').pop());
+  const clipOf = new Map();
+  const find = (source) => {
+    const exact = sourceNames.indexOf(source);
+    return exact >= 0 ? exact : sourceNames.findIndex((name) => name.endsWith(`_${source}`));
+  };
+  for (const [clip, sources] of Object.entries(clips)) {
+    const index = [sources].flat().map(find).find((i) => i >= 0) ?? -1;
+    if (index >= 0 && !clipOf.has(root.listAnimations()[index])) clipOf.set(root.listAnimations()[index], clip);
+  }
   for (const animation of root.listAnimations()) {
-    if (clipNames.has(animation.getName())) {
-      animation.setName(clipNames.get(animation.getName()));
+    if (clipOf.has(animation)) {
+      animation.setName(clipOf.get(animation));
       continue;
     }
     // Disposing an animation leaves its samplers, and with them their keyframes, alive.
@@ -399,8 +436,10 @@ async function slimModel(document, { clips, bones, triangles }) {
     for (const channel of animation.listChannels()) channel.dispose();
     animation.dispose();
   }
-  // Ability props such as Abrams's book.
-  for (const node of root.listNodes()) if (/\.book_model$/.test(node.getMesh()?.getName() ?? '')) node.dispose();
+  // Ability props such as Abrams's book, and a trooper's broken-apart body and damaged heads.
+  for (const node of root.listNodes()) {
+    if (/\.book_model$|fractured_model$|head_health_(mid|low)$/.test(node.getMesh()?.getName() ?? '')) node.dispose();
+  }
   // Parts the game never draws as-is: occlusion helpers and ability-only forms.
   for (const mesh of root.listMeshes()) {
     for (const primitive of mesh.listPrimitives()) if (/occluder|shadow_form/.test(primitive.getMaterial()?.getName() ?? '')) primitive.dispose();
@@ -430,7 +469,7 @@ async function slimModel(document, { clips, bones, triangles }) {
     for (const channel of animation.listChannels()) {
       const node = channel.getTargetNode(), path = channel.getTargetPath();
       const rest = { translation: node.getTranslation(), rotation: node.getRotation(), scale: node.getScale() }[path];
-      let drop = !bones.test(node.getName());
+      let drop = !bones.test(node.getName()) || !(upper[animation.getName()] ?? bones).test(node.getName());
       if (!drop && rest) {
         const values = channel.getSampler().getOutput().getArray();
         const tolerance = path === 'translation' ? 1e-3 : 1e-4;

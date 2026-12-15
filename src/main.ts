@@ -2,15 +2,14 @@ import './style.css';
 
 import { findFights } from './replay/fights.ts';
 import type { Fight } from './replay/fights.ts';
-import { formatClock, sampleHero } from './replay/sample.ts';
+import { formatClock } from './replay/sample.ts';
 import type { Object3D } from 'three';
 
-import type { HeroState } from './replay/sample.ts';
 import type { Replay, WorkerMessage } from './replay/types.ts';
 import { loadMap } from './viewer/map.ts';
+import { createHud } from './viewer/hud.ts';
 import { createMinimap } from './viewer/minimap.ts';
 import { createView, teamColor } from './viewer/scene.ts';
-import { createVitals } from './viewer/vitals.ts';
 
 const TEAM_NAMES = ['Amber', 'Sapphire'];
 const MARKER_LEAD_SECONDS = 3;
@@ -21,24 +20,26 @@ const viewport = $('viewport');
 const status = $('status');
 const progress = $<HTMLProgressElement>('progress');
 const fileInput = $<HTMLInputElement>('file');
-const roster = $('roster');
+const hud = $('hud');
 const minimap = $<HTMLCanvasElement>('minimap');
 const playButton = $('play');
 const clock = $('clock');
 const markers = $('markers');
 const scrub = $<HTMLInputElement>('scrub');
 const speed = $<HTMLSelectElement>('speed');
+const cameraButton = $('camera');
 
 let worker: Worker | undefined;
 let replay: Replay | undefined;
 let view: ReturnType<typeof createView> | undefined;
 let map: Object3D | null = null;
 let drawMinimap: ReturnType<typeof createMinimap> | undefined;
-let rosterRows: { row: HTMLElement; vitals: ReturnType<typeof createVitals> }[] = [];
+let drawHud: ReturnType<typeof createHud> | undefined;
 let tick = 0;
 let lastTick = 0;
 let playing = false;
 let selected = -1;
+let shoulder = true;
 
 const el = (tag: string, text = '') => Object.assign(document.createElement(tag), { textContent: text });
 
@@ -75,8 +76,10 @@ function start(next: Replay) {
   const fights = findFights(replay);
   view = createView(viewport, replay, fights, select);
   view.setMap(map);
+  view.setShoulder(shoulder);
+  cameraButton.hidden = true;
   drawMinimap = createMinimap(minimap, replay, fights);
-  buildRoster(replay);
+  drawHud = createHud(hud, replay, select);
   buildMarkers(replay, fights);
   setPlaying(true);
 }
@@ -85,25 +88,6 @@ loadMap().then((loaded) => {
   map = loaded;
   view?.setMap(map);
 });
-
-function buildRoster({ heroes }: Replay) {
-  rosterRows = heroes.map((hero, index) => {
-    const row = el('button');
-    row.className = 'hero';
-    row.style.setProperty('--team', teamColor(hero.team));
-    const vitals = createVitals();
-    row.append(el('b', hero.hero), el('span', hero.player), vitals.element);
-    row.addEventListener('click', () => select(index));
-    return { row, vitals };
-  });
-  roster.replaceChildren(
-    ...TEAM_NAMES.map((_, team) => {
-      const group = el('div');
-      group.append(...rosterRows.filter((_, index) => heroes[index].team === team).map(({ row }) => row));
-      return group;
-    }),
-  );
-}
 
 function buildMarkers({ heroes, kills, objectives, tickRate }: Replay, fights: Fight[]) {
   const marker = (at: number, className: string, scoringTeam: number, text: string) => {
@@ -165,10 +149,17 @@ function seek(to: number) {
 function select(index: number) {
   selected = index === selected ? -1 : index;
   view?.follow(selected);
-  rosterRows.forEach(({ row }, i) => row.classList.toggle('selected', i === selected));
+  cameraButton.hidden = selected < 0;
+  document.body.dataset.camera = selected >= 0 && shoulder ? 'shoulder' : 'orbit';
 }
 
-const state = {} as HeroState;
+function setShoulder(next: boolean) {
+  shoulder = next;
+  view?.setShoulder(shoulder);
+  cameraButton.textContent = shoulder ? 'Orbit camera' : 'Hero camera';
+  document.body.dataset.camera = selected >= 0 && shoulder ? 'shoulder' : 'orbit';
+}
+
 let previous = performance.now();
 
 function frame(now: number) {
@@ -185,16 +176,13 @@ function frame(now: number) {
   view.update(tick);
   drawMinimap(tick, selected);
   clock.textContent = `${clockAt(tick)} / ${clockAt(lastTick)}`;
-  replay.heroes.forEach((hero, index) => {
-    const { row, vitals } = rosterRows[index];
-    sampleHero(replay!, hero, tick, state);
-    row.classList.toggle('dead', !state.health);
-    vitals.update(state);
-  });
+  drawHud?.update(tick, selected);
 }
 requestAnimationFrame(frame);
 
 playButton.addEventListener('click', () => setPlaying(!playing));
+cameraButton.addEventListener('click', () => setShoulder(!shoulder));
+setShoulder(shoulder);
 scrub.addEventListener('input', () => seek(Number(scrub.value)));
 fileInput.addEventListener('change', () => {
   if (fileInput.files?.[0]) load(fileInput.files[0]);
@@ -218,6 +206,8 @@ addEventListener('keydown', (event) => {
   } else if (event.code === 'ArrowLeft' || event.code === 'ArrowRight') {
     event.preventDefault();
     seek(tick + (event.code === 'ArrowLeft' ? -1 : 1) * ARROW_SEEK_SECONDS * replay.tickRate);
+  } else if (event.code === 'KeyC' && selected >= 0) {
+    setShoulder(!shoulder);
   } else if (event.code === 'Escape' && selected >= 0) {
     select(selected);
   }

@@ -22,7 +22,8 @@
       </small>
     </main>
 
-    <aside id="roster" aria-label="Heroes"></aside>
+    <div id="hud"></div>
+    <div id="crosshair" aria-hidden="true"></div>
     <canvas id="minimap" aria-label="Minimap"></canvas>
 
     <footer id="timeline">
@@ -39,6 +40,7 @@
         <option value="4">4×</option>
         <option value="8">8×</option>
       </select>
+      <button id="camera" class="button" title="Switch camera (C)" hidden></button>
       <label class="button" for="file">Open…</label>
     </footer>
 

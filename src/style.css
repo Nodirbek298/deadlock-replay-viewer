@@ -1,10 +1,12 @@
 :root {
   color-scheme: dark;
   --bg: #12151b;
-  --panel: rgb(22 26 33 / 0.88);
-  --line: #2c333f;
-  --text: #e6e9ee;
-  --dim: #98a1ae;
+  --panel: rgb(14 16 20 / 0.82);
+  --line: rgb(236 222 196 / 0.16);
+  --text: #ece4d4;
+  --dim: #a59d8e;
+  --health: #67d15f;
+  --souls: #7fe0d2;
   font: 13px/1.4 system-ui, sans-serif;
 }
 
@@ -36,7 +38,7 @@ select,
   background: #283040;
 }
 
-body:not([data-state='ready']) :is(#roster, #minimap, #timeline),
+body:not([data-state='ready']) :is(#hud, #minimap, #timeline),
 body[data-state='ready'] #drop,
 body[data-state='loading'] #drop .button {
   display: none;
@@ -150,90 +152,396 @@ body:not([data-state='loading']) #progress {
   color: #7fd8d0;
 }
 
+/* Over heroes' heads, as in the game: name and a team-colored health bar. */
 .label {
   display: grid;
   justify-items: center;
-  padding: 2px 6px 4px;
-  border-color: transparent;
-  background: rgb(10 12 16 / 0.6);
+  gap: 2px;
+  padding: 0;
+  border: 0;
+  background: none;
   font-size: 11px;
-  line-height: 1.25;
+  font-weight: 700;
+  line-height: 1.2;
+  letter-spacing: 0.02em;
   white-space: nowrap;
+  text-shadow: 0 1px 2px #000, 0 0 4px #000;
   pointer-events: auto;
 }
 
-.label b {
-  color: var(--team);
+.label:hover {
+  background: none;
 }
 
-.label > span:not(.vitals) {
-  color: var(--dim);
-  font-size: 10px;
+.label b {
+  color: #fff;
+}
+
+.label > span:not(.vitals),
+.label .vitals small {
+  display: none;
 }
 
 .label .cast {
-  color: #fff;
+  padding: 1px 6px;
+  border-radius: 3px;
+  background: rgb(0 0 0 / 0.6);
+  color: #ffe9b8;
   font-style: normal;
-  font-weight: 600;
-}
-
-.label .vitals {
-  margin-top: 2px;
+  text-shadow: none;
 }
 
 .label .hp {
   flex: none;
-  width: 48px;
+  width: 64px;
+  height: 6px;
+  border: 1px solid rgb(0 0 0 / 0.8);
+  border-radius: 1px;
+  background: rgb(0 0 0 / 0.55);
 }
 
-.label.selected {
-  border-color: #fff;
-  background: rgb(10 12 16 / 0.9);
+.label .hp > i {
+  background: linear-gradient(var(--team), color-mix(in srgb, var(--team) 70%, #000));
 }
 
-#roster {
+.label.selected b {
+  color: var(--team);
+}
+
+/* Where the followed hero aims, since the hero camera looks along their aim. */
+#crosshair {
   position: absolute;
-  top: 12px;
-  left: 12px;
-  display: grid;
+  top: 50%;
+  left: 50%;
+  width: 6px;
+  height: 6px;
+  border: 1.5px solid rgb(255 255 255 / 0.85);
+  border-radius: 50%;
+  box-shadow: 0 0 2px #000;
+  translate: -50% -50%;
+  pointer-events: none;
+}
+
+body:not([data-state='ready'][data-camera='shoulder']) #crosshair {
+  display: none;
+}
+
+#hud {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+
+#hud :is(button, .ability) {
+  pointer-events: auto;
+}
+
+.topbar {
+  position: absolute;
+  top: 8px;
+  left: 50%;
+  display: flex;
+  align-items: flex-start;
   gap: 10px;
+  translate: -50% 0;
 }
 
-#roster div {
+.side {
   display: grid;
-  gap: 2px;
+  gap: 4px;
 }
 
-.hero {
-  display: grid;
-  grid-template-columns: auto 1fr;
-  gap: 2px 8px;
+.team {
+  display: flex;
+  justify-content: space-between;
   align-items: baseline;
-  width: 200px;
-  padding: 4px 8px 5px;
-  border-left: 3px solid var(--team);
+  gap: 12px;
+  padding: 0 2px;
+  color: var(--team);
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  text-shadow: 0 1px 3px #000;
+}
+
+.team-0 .team {
+  flex-direction: row-reverse;
+}
+
+.team-souls {
+  color: var(--souls);
+  font-size: 14px;
+  letter-spacing: 0;
+  font-variant-numeric: tabular-nums;
+}
+
+.portraits {
+  display: flex;
+  gap: 3px;
+}
+
+.team-0 .portraits {
+  flex-direction: row-reverse;
+}
+
+.portrait {
+  position: relative;
+  width: 44px;
+  height: 64px;
+  padding: 0;
+  overflow: hidden;
+  border: 0;
+  border-radius: 3px;
+  background: #0b0d11;
+  box-shadow: inset 0 0 0 1px rgb(0 0 0 / 0.6), 0 2px 6px rgb(0 0 0 / 0.5);
+}
+
+.portrait:hover {
+  background: #0b0d11;
+  filter: brightness(1.15);
+}
+
+.portrait img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.portrait::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-top: 3px solid var(--team);
+  border-radius: inherit;
+  pointer-events: none;
+}
+
+.portrait .hp {
+  position: absolute;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  height: 5px;
+  border-radius: 0;
+  background: rgb(0 0 0 / 0.7);
+}
+
+.portrait.dead img {
+  filter: grayscale(1) brightness(0.35);
+}
+
+.portrait.dead .hp {
+  visibility: hidden;
+}
+
+.respawn {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  font-size: 18px;
+  font-weight: 800;
+  text-shadow: 0 1px 3px #000;
+}
+
+.portrait.selected {
+  outline: 2px solid #fff;
+  outline-offset: 1px;
+}
+
+.initials {
+  display: grid;
+  place-items: center;
+  width: 100%;
+  height: 100%;
+  color: var(--dim);
+}
+
+.match-clock {
+  margin-top: 14px;
+  padding: 6px 14px;
+  border: 1px solid var(--line);
   border-radius: 4px;
   background: var(--panel);
-  text-align: left;
+  font-size: 20px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.04em;
 }
 
-.hero > span:not(.vitals) {
+.feed {
+  position: absolute;
+  top: 244px;
+  right: 12px;
+  display: grid;
+  justify-items: end;
+  gap: 4px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.feed li {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 8px 3px 14px;
+  border-right: 3px solid var(--team);
+  background: linear-gradient(to left, rgb(14 16 20 / 0.9), rgb(14 16 20 / 0));
+}
+
+.feed img,
+.feed .initials {
+  width: 30px;
+  height: 30px;
+}
+
+.feed .arrow {
+  color: var(--team);
+  font-weight: 800;
+}
+
+.hero-panel {
+  position: absolute;
+  bottom: 72px;
+  left: 50%;
+  display: flex;
+  align-items: flex-end;
+  gap: 14px;
+  padding: 10px 14px;
+  border: 1px solid var(--line);
+  border-top: 3px solid var(--team);
+  border-radius: 6px;
+  background: var(--panel);
+  translate: -50% 0;
+}
+
+.hero-panel[hidden] {
+  display: none;
+}
+
+.card {
+  width: 58px;
+  height: 84px;
+  overflow: hidden;
+  border-radius: 4px;
+}
+
+.card img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.stats {
+  display: grid;
+  gap: 6px;
+  width: 280px;
+}
+
+.who {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+}
+
+.who b {
+  font-size: 16px;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+
+.who span {
   overflow: hidden;
   color: var(--dim);
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-.hero .vitals {
-  grid-column: 1 / -1;
+.bar {
+  position: relative;
+  height: 20px;
+  overflow: hidden;
+  border: 1px solid rgb(0 0 0 / 0.8);
+  border-radius: 3px;
+  background: rgb(0 0 0 / 0.6);
 }
 
-.hero.dead {
-  opacity: 0.45;
+.bar i {
+  display: block;
+  height: 100%;
+  background: linear-gradient(#7fe476, #3f9c39);
 }
 
-.hero.selected {
-  outline: 1px solid #fff;
+.bar span {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  font-size: 12px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  text-shadow: 0 1px 2px #000;
+}
+
+.souls {
+  color: var(--souls);
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
+.souls::before {
+  content: '◆ ';
+  font-size: 10px;
+}
+
+.abilities {
+  display: flex;
+  gap: 6px;
+}
+
+.ability {
+  position: relative;
+  width: 52px;
+  height: 52px;
+  overflow: hidden;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: #0b0d11;
+}
+
+.ability[hidden] {
+  display: none;
+}
+
+.ability img {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+.ability.cooling img {
+  filter: saturate(0.3) brightness(0.6);
+}
+
+.ability.cooling::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background: conic-gradient(rgb(0 0 0 / 0.6) calc(var(--left) * 360deg), transparent 0);
+}
+
+.cooldown {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  display: grid;
+  place-items: center;
+  font-size: 18px;
+  font-weight: 800;
+  text-shadow: 0 1px 3px #000;
 }
 
 #minimap {

@@ -29,6 +29,7 @@ const toTeam = (teamNum: number | undefined): Team => (teamNum === 2 ? 0 : teamN
 
 interface TrackBuilder {
   player: string;
+  heroId: number;
   hero: string;
   team: Team;
   pos: number[];
@@ -96,6 +97,7 @@ export const deademParser: ReplayParser = {
           if (team < 0 || !heroId) continue;
           track = {
             player: controller.getField<string>('m_iszPlayerName') ?? '',
+            heroId,
             hero: HERO_NAMES[heroId] ?? `Hero ${heroId}`,
             team,
             pos: new Array(n * 3).fill(0),

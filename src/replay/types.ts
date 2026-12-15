@@ -3,6 +3,8 @@ export type Team = number;
 
 export interface HeroTrack {
   player: string;
+  /** m_nHeroID; names the model file in public/game/heroes/. */
+  heroId: number;
   hero: string;
   team: Team;
   /** x, y, z per sample, in Source units with Z up. */

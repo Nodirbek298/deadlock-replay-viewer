@@ -12,6 +12,7 @@ const state = {} as HeroState;
 
 const hero: HeroTrack = {
   player: 'p',
+  heroId: 1,
   hero: 'h',
   team: 0,
   pos: new Float32Array([0, 0, 0, 100, 0, 0, 5000, 0, 0, 5000, 0, 0]),

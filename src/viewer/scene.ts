@@ -3,6 +3,8 @@ import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { CSS2DObject, CSS2DRenderer } from 'three/addons/renderers/CSS2DRenderer.js';
 
 import { isStanding, sampleHero } from '../replay/sample.ts';
+import { createHeroModel } from './heroModel.ts';
+import type { HeroModel } from './heroModel.ts';
 import type { HeroState } from '../replay/sample.ts';
 import type { Replay, Team } from '../replay/types.ts';
 
@@ -13,6 +15,10 @@ export const teamColor = (team: Team) => TEAM_COLORS[team] ?? '#aab1bd';
 export const MAP_EXTENT = 11000;
 
 const FOLLOW_DISTANCE = 1800;
+// Larger than life so heroes stay readable from the overview camera.
+const HERO_SCALE = 1.6;
+// Ticks either side of the current one used to estimate a hero's velocity.
+const VELOCITY_WINDOW = 4;
 
 export function createView(container: HTMLElement, replay: Replay, onSelect: (hero: number) => void) {
   const renderer = new THREE.WebGLRenderer({ antialias: true });
@@ -61,21 +67,30 @@ export function createView(container: HTMLElement, replay: Replay, onSelect: (he
     return mesh;
   });
 
-  // Roughly twice life size so heroes stay readable from the overview camera.
+  // Stands in until the hero's model loads, or for heroes without one.
   const bodyGeometry = new THREE.CapsuleGeometry(42, 76, 4, 12).rotateX(Math.PI / 2).translate(0, 0, 80);
   const visorGeometry = new THREE.BoxGeometry(30, 58, 20).translate(32, 0, 118);
   const visorMaterial = new THREE.MeshLambertMaterial({ color: '#15181e' });
+  const ringGeometry = new THREE.RingGeometry(50, 66, 32).translate(0, 0, 3);
 
+  let disposed = false;
   const heroes = replay.heroes.map((hero, index) => {
     const group = new THREE.Group();
-    const body = new THREE.MeshLambertMaterial({ color: teamColor(hero.team) });
-    // Drawn over the map so heroes behind buildings and under bridges stay visible.
-    const xray = new THREE.Mesh(
-      bodyGeometry,
-      new THREE.MeshBasicMaterial({ color: teamColor(hero.team), transparent: true, opacity: 0.35, depthTest: false }),
-    );
+    const color = teamColor(hero.team);
+    // Drawn only where something is in front, so heroes behind buildings and under bridges stay visible.
+    // The offset keeps it from passing on the hero's own surface, which it shares.
+    const xrayMaterial = new THREE.MeshBasicMaterial({
+      color, transparent: true, opacity: 0.45, depthWrite: false, depthFunc: THREE.GreaterDepth,
+      polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -8,
+    });
+    const xray = new THREE.Mesh(bodyGeometry, xrayMaterial);
     xray.renderOrder = 1;
-    group.add(new THREE.Mesh(bodyGeometry, body), new THREE.Mesh(visorGeometry, visorMaterial), xray);
+    const capsule = new THREE.Group().add(
+      new THREE.Mesh(bodyGeometry, new THREE.MeshLambertMaterial({ color })),
+      new THREE.Mesh(visorGeometry, visorMaterial),
+      xray,
+    );
+    group.add(capsule, new THREE.Mesh(ringGeometry, new THREE.MeshBasicMaterial({ color })));
 
     const element = document.createElement('button');
     element.className = 'label';
@@ -91,11 +106,19 @@ export function createView(container: HTMLElement, replay: Replay, onSelect: (he
     element.addEventListener('click', () => onSelect(index));
 
     const label = new CSS2DObject(element);
-    label.position.set(0, 0, 200);
+    label.position.set(0, 0, 240);
     label.center.set(0.5, 1);
     group.add(label);
     world.add(group);
-    return { group, element, hpFill };
+
+    const entry = { group, element, hpFill, model: null as HeroModel | null };
+    createHeroModel(hero.heroId, HERO_SCALE, xrayMaterial).then((model) => {
+      if (!model || disposed) return;
+      capsule.visible = false;
+      group.add(model.object);
+      entry.model = model;
+    });
+    return entry;
   });
 
   const resize = new ResizeObserver(() => {
@@ -108,6 +131,9 @@ export function createView(container: HTMLElement, replay: Replay, onSelect: (he
   resize.observe(container);
 
   const state = {} as HeroState;
+  const before = {} as HeroState;
+  const after = {} as HeroState;
+  let lastTick = 0;
   const target = new THREE.Vector3();
   const offset = new THREE.Vector3();
   let followed = -1;
@@ -117,12 +143,24 @@ export function createView(container: HTMLElement, replay: Replay, onSelect: (he
 
   return {
     update(tick: number) {
+      // Replay time, so animations follow the playback speed and stop when paused or scrubbed back.
+      const dt = THREE.MathUtils.clamp((tick - lastTick) / replay.tickRate, 0, 0.25);
+      lastTick = tick;
       replay.heroes.forEach((hero, index) => {
-        const { group, hpFill } = heroes[index];
+        const { group, hpFill, model } = heroes[index];
         sampleHero(replay, hero, tick, state);
         group.visible = state.health > 0;
         group.position.set(state.x, state.y, state.z);
-        group.rotation.z = THREE.MathUtils.degToRad(state.yaw);
+        const yaw = THREE.MathUtils.degToRad(state.yaw);
+        group.rotation.z = yaw;
+        if (model && group.visible) {
+          sampleHero(replay, hero, tick - VELOCITY_WINDOW, before);
+          sampleHero(replay, hero, tick + VELOCITY_WINDOW, after);
+          const seconds = (2 * VELOCITY_WINDOW) / replay.tickRate;
+          const vx = (after.x - before.x) / seconds;
+          const vy = (after.y - before.y) / seconds;
+          model.animate(vx * Math.cos(yaw) + vy * Math.sin(yaw), vy * Math.cos(yaw) - vx * Math.sin(yaw), dt);
+        }
         hpFill.style.width = `${(100 * state.health) / Math.max(state.maxHealth, state.health, 1)}%`;
       });
       replay.objectives.forEach((objective, index) => {
@@ -160,6 +198,7 @@ export function createView(container: HTMLElement, replay: Replay, onSelect: (he
     },
 
     dispose() {
+      disposed = true;
       resize.disconnect();
       controls.dispose();
       renderer.dispose();

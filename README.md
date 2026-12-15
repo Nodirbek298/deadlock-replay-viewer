@@ -52,7 +52,7 @@ npm run check -- path/to/match.dem # also parse a real replay and sanity-check t
 
 - `src/replay/types.ts` defines the normalized `Replay` timeline: per-hero typed arrays of position, view angles and health at a fixed sample rate, plus kills, hits between heroes, ability casts and objectives. It also defines the `ReplayParser` interface.
 - `src/replay/deadem.ts` implements `ReplayParser` with [`@deademx/deadlock`](https://www.npmjs.com/package/@deademx/deadlock), the current name of the `deadem` npm package.
-- `src/replay/worker.ts` is the only file that names a backend. A Rust parser compiled to WASM ([boon](https://github.com/pnxenopoulos/boon) or [source2-demo](https://github.com/Rupas1k/source2-demo)) can replace it by implementing the same interface.
+- `src/replay/worker.ts` is the only file that names a backend. Another parser can replace it by implementing the same interface.
 - `src/replay/fights.ts` finds fights in a `Replay`: stretches where heroes lose health with an enemy hero close by.
 - `src/viewer/` renders a `Replay` and knows nothing about demo files. `src/viewer/map.ts` loads the map and `src/viewer/heroModel.ts` the heroes.
 
@@ -82,8 +82,6 @@ Add `--only map`, `--only heroes` or `--only abilities` to export one part. The 
 2. Real map geometry as Draco-compressed glTF (done, with material colors)
 3. Hero models with velocity-driven animations (done)
 4. Ability effects and fight markers (done, as hit tracers and ability names)
-
-Also planned: swapping the JavaScript parser for a Rust parser compiled to WASM.
 
 ## License
 

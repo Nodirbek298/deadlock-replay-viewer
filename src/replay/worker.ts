@@ -1,7 +1,7 @@
 import { deademParser } from './deadem.ts';
 import type { ReplayParser, WorkerMessage } from './types.ts';
 
-// The only place that names a backend; a WASM parser slots in here.
+// The only place that names a backend.
 const parser: ReplayParser = deademParser;
 
 const post = (message: WorkerMessage, transfer: Transferable[] = []) => self.postMessage(message, { transfer });

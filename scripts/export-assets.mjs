@@ -331,9 +331,12 @@ async function exportHeroes(temp) {
   const heroOutput = join(output, 'heroes');
   mkdirSync(heroOutput, { recursive: true });
 
-  for (const [id, name] of Object.entries(HERO_NAMES)) {
-    const model = models.get(Number(id));
-    if (!model) continue;
+  // Hero 0 is hero_base, the template the others inherit from.
+  models.delete(0);
+  for (const [id, model] of models) {
+    const name = HERO_NAMES[id] ?? `hero ${id}`;
+    // Unfinished heroes use this stand-in; the viewer shows a capsule for them instead.
+    if (model.includes('/gen_man/')) continue;
     const modelTemp = join(temp, 'model');
     try {
       runCli([
@@ -367,7 +370,7 @@ async function slimHero(document) {
     animation.dispose();
   }
   // Ability props such as Abrams's book.
-  for (const node of root.listNodes()) if (/book/i.test(node.getMesh()?.getName() ?? '')) node.dispose();
+  for (const node of root.listNodes()) if (/\.book_model$/.test(node.getMesh()?.getName() ?? '')) node.dispose();
 
   for (const material of root.listMaterials()) {
     const texture = material.getBaseColorTexture();

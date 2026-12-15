@@ -7,7 +7,7 @@ A 3D viewer for Deadlock `.dem` replay files that runs entirely in the browser. 
 ## Features
 
 - Drag and drop a `.dem` file, or pick one with the file dialog
-- The real map, untextured
+- The real map, with each surface in its material's average color
 - Team-colored blocks for Guardians, Walkers, Shrines, Patrons and the Mid Boss, placed from the replay itself
 - Heroes as team-colored capsules with hero name, player name and health, interpolated between samples, and visible through walls
 - Free orbit camera, and a follow camera on any hero
@@ -55,11 +55,13 @@ npm run check -- path/to/match.dem # also parse a real replay and sanity-check t
 
 ## Map
 
-`public/game/map.glb` is the map's collision mesh, cropped to the playable area and Draco-compressed, in the same coordinates as the replay. To re-export it after a game update, download `cli-windows-x64.zip` (or the build for your OS) from the [Source2Viewer releases](https://github.com/ValveResourceFormat/ValveResourceFormat/releases), unzip it, then run:
+`public/game/map.glb` is the map's visible geometry, simplified, cropped to the playable area and Draco-compressed, in the same coordinates as the replay. Each surface carries the average color of its material's color texture as a vertex color. To re-export it after a game update, download `cli-windows-x64.zip` (or the build for your OS) from the [Source2Viewer releases](https://github.com/ValveResourceFormat/ValveResourceFormat/releases), unzip it, then run:
 
 ```sh
 node scripts/export-assets.mjs --game "D:/SteamLibrary/steamapps/common/Deadlock" --cli path/to/Source2Viewer-CLI.exe
 ```
+
+This takes about 15 minutes and needs about 3 GiB of free disk space for intermediate files.
 
 `--heroes` also exports hero models for stage 3. That part is untested.
 
@@ -70,7 +72,7 @@ node scripts/export-assets.mjs --game "D:/SteamLibrary/steamapps/common/Deadlock
 ## Roadmap
 
 1. Replay playback on a placeholder map (done)
-2. Real map geometry as Draco-compressed glTF (done, untextured)
+2. Real map geometry as Draco-compressed glTF (done, with material colors)
 3. Hero models with velocity-driven animations
 4. Ability effects and fight markers
 

@@ -1,7 +1,7 @@
 // Exports the Deadlock map, hero models and ability names from a local install to public/game/ with
 // Source2Viewer-CLI (https://github.com/ValveResourceFormat/ValveResourceFormat).
 //
-//   npm run export-assets -- --game "<Steam>/steamapps/common/Deadlock" --cli <path to Source2Viewer-CLI> [--map dl_midtown] [--only map|heroes|abilities]
+//   npm run export-assets -- --game "<Steam>/steamapps/common/Deadlock" --cli <path to Source2Viewer-CLI> [--map dl_midtown] [--only map|heroes|objectives|abilities]
 //
 // Textured, the map is several GiB and each hero hundreds of MiB. Instead every material
 // becomes the average color of its color texture, and meshes are simplified.
@@ -56,6 +56,21 @@ const HERO_CLIPS = {
 const HERO_BODY = /^(pelvis|spine_\d|neck_\d|head$|clavicle_|arm_|hand_|leg_|ankle_|ball_|weapon)/;
 const HERO_TRIANGLES = 0.06;
 const HERO_TEXTURE = 512;
+const HERO = { clips: HERO_CLIPS, bones: HERO_BODY, triangles: HERO_TRIANGLES };
+
+// Objective models by the file the viewer loads, with the clip it plays as idle (null for none).
+const OBJECTIVE_MODELS = {
+  guardian: ['models/npc/boss_tier_01_brazier_guardian/boss_tier_01_brazier_guardian.vmdl', 'boss_tier1_stand_idle'],
+  walker: ['models/npc/boss_tier_02_sun_walker_v2/boss_tier_02_sun_walker.vmdl', 'unshielded_idle'],
+  base_guardian_amber: ['models/props_endgame/t3_watcher/t3_watcher_amber.vmdl', 'idle'],
+  base_guardian_sapphire: ['models/props_endgame/t3_watcher/t3_watcher_sapphire.vmdl', 'idle'],
+  shrine_amber: ['models/npc/shrine_amber/shrine_amber.vmdl', null],
+  shrine_sapphire: ['models/npc/shrine_sapphire/shrine_sapphire.vmdl', 'idle'],
+  patron_amber: ['models/npc/patron_amber/patron_amber.vmdl', 'idle'],
+  patron_sapphire: ['models/npc/patron_sapphire/patron_sapphire.vmdl', 'patron_sapphire_phase1_idle'],
+  midboss: ['models/npc/midboss/midboss.vmdl', 'idle'],
+};
+const OBJECTIVE_TRIANGLES = 0.1;
 
 function fail(message) {
   console.error(message);
@@ -65,7 +80,7 @@ function fail(message) {
 if (!options.game) fail('Pass --game <Deadlock install directory> or set DEADLOCK_DIR.');
 const citadel = join(options.game, 'game', 'citadel');
 if (!existsSync(citadel)) fail(`Not a Deadlock install: ${citadel} does not exist.`);
-const PARTS = { map: exportMap, heroes: exportHeroes, abilities: exportAbilityNames };
+const PARTS = { map: exportMap, heroes: exportHeroes, objectives: exportObjectives, abilities: exportAbilityNames };
 if (options.only && !(options.only in PARTS)) fail(`--only takes one of: ${Object.keys(PARTS).join(', ')}.`);
 
 const mapPackage = join(citadel, 'maps', `${options.map}.vpk`);
@@ -317,7 +332,7 @@ async function exportMap(temp) {
   console.log(`Wrote ${file} (${triangles} triangles, ${textures.size} textures, ${(statSync(file).size / 2 ** 20).toFixed(1)} MiB)`);
 }
 
-/** Exports public/game/heroes/<hero id>.glb: a flat-colored, simplified model with the HERO_CLIPS. */
+/** Exports public/game/heroes/<hero id>.glb: a textured, simplified model with the HERO_CLIPS. */
 async function exportHeroes(temp) {
   runCli(['--input', assetPackage, '--vpk_filepath', 'scripts/heroes.vdata_c', '--decompile', '--output', temp], { quiet: true });
   const vdata = readFileSync(join(temp, 'scripts', 'heroes.vdata'), 'utf8');
@@ -325,10 +340,6 @@ async function exportHeroes(temp) {
     [...vdata.matchAll(/m_HeroID = (\d+)\s+m_strModelName = resource_name:"([^"]+)"/g)].map(([, id, model]) => [Number(id), model]),
   );
 
-  await MeshoptEncoder.ready;
-  const io = new NodeIO()
-    .registerExtensions(ALL_EXTENSIONS)
-    .registerDependencies({ 'meshopt.decoder': MeshoptDecoder, 'meshopt.encoder': MeshoptEncoder });
   const heroOutput = join(output, 'heroes');
   mkdirSync(heroOutput, { recursive: true });
 
@@ -338,28 +349,46 @@ async function exportHeroes(temp) {
     const name = HERO_NAMES[id] ?? `hero ${id}`;
     // Unfinished heroes use this stand-in; the viewer shows a capsule for them instead.
     if (model.includes('/gen_man/')) continue;
-    const modelTemp = join(temp, 'model');
-    try {
-      runCli([
-        '--input', assetPackage, '--vpk_filepath', `${model}_c`, '--gltf_export_format', 'glb',
-        '--gltf_export_animations', '--gltf_export_materials', '--output', modelTemp,
-      ], { quiet: true });
-      const document = await io.read(join(modelTemp, model.replace(/\.vmdl$/, '.glb')));
-      await slimHero(document);
-      const file = join(heroOutput, `${id}.glb`);
-      await io.write(file, document);
-      console.log(`Wrote ${file} (${name}, ${(statSync(file).size / 1024).toFixed(0)} KiB)`);
-    } catch (error) {
-      console.warn(`Skipped ${name}: ${error.message}`);
-    } finally {
-      rmSync(modelTemp, { recursive: true, force: true });
-    }
+    await exportModel(temp, model, join(heroOutput, `${id}.glb`), name, HERO);
   }
 }
 
-async function slimHero(document) {
+/** Exports public/game/objectives/<name>.glb for each of the OBJECTIVE_MODELS, idling. */
+async function exportObjectives(temp) {
+  const objectiveOutput = join(output, 'objectives');
+  mkdirSync(objectiveOutput, { recursive: true });
+  for (const [name, [model, idle]] of Object.entries(OBJECTIVE_MODELS)) {
+    const clips = idle ? { idle } : {};
+    await exportModel(temp, model, join(objectiveOutput, `${name}.glb`), name, { clips, bones: /./, triangles: OBJECTIVE_TRIANGLES });
+  }
+}
+
+async function exportModel(temp, model, file, name, options) {
+  await MeshoptEncoder.ready;
+  const io = new NodeIO()
+    .registerExtensions(ALL_EXTENSIONS)
+    .registerDependencies({ 'meshopt.decoder': MeshoptDecoder, 'meshopt.encoder': MeshoptEncoder });
+  const modelTemp = join(temp, 'model');
+  try {
+    runCli([
+      '--input', assetPackage, '--vpk_filepath', `${model}_c`, '--gltf_export_format', 'glb',
+      '--gltf_export_animations', '--gltf_export_materials', '--output', modelTemp,
+    ], { quiet: true });
+    const document = await io.read(join(modelTemp, model.replace(/\.vmdl$/, '.glb')));
+    await slimModel(document, options);
+    await io.write(file, document);
+    console.log(`Wrote ${file} (${name}, ${(statSync(file).size / 1024).toFixed(0)} KiB)`);
+  } catch (error) {
+    console.warn(`Skipped ${name}: ${error.message}`);
+  } finally {
+    rmSync(modelTemp, { recursive: true, force: true });
+  }
+}
+
+/** Keeps `clips` (renamed to their keys) on the `bones` that move, simplified to the fraction `triangles`. */
+async function slimModel(document, { clips, bones, triangles }) {
   const root = document.getRoot();
-  const clipNames = new Map(Object.entries(HERO_CLIPS).map(([clip, source]) => [source, clip]));
+  const clipNames = new Map(Object.entries(clips).map(([clip, source]) => [source, clip]));
   for (const animation of root.listAnimations()) {
     if (clipNames.has(animation.getName())) {
       animation.setName(clipNames.get(animation.getName()));
@@ -372,6 +401,10 @@ async function slimHero(document) {
   }
   // Ability props such as Abrams's book.
   for (const node of root.listNodes()) if (/\.book_model$/.test(node.getMesh()?.getName() ?? '')) node.dispose();
+  // Parts the game never draws as-is: occlusion helpers and ability-only forms.
+  for (const mesh of root.listMeshes()) {
+    for (const primitive of mesh.listPrimitives()) if (/occluder|shadow_form/.test(primitive.getMaterial()?.getName() ?? '')) primitive.dispose();
+  }
 
   for (const material of root.listMaterials()) {
     material
@@ -388,7 +421,7 @@ async function slimHero(document) {
   await MeshoptSimplifier.ready;
   await document.transform(
     prune(), dedup(), weld(),
-    simplify({ simplifier: MeshoptSimplifier, ratio: HERO_TRIANGLES, error: 0.01 }),
+    simplify({ simplifier: MeshoptSimplifier, ratio: triangles, error: 0.01 }),
     resample(),
   );
 
@@ -397,7 +430,7 @@ async function slimHero(document) {
     for (const channel of animation.listChannels()) {
       const node = channel.getTargetNode(), path = channel.getTargetPath();
       const rest = { translation: node.getTranslation(), rotation: node.getRotation(), scale: node.getScale() }[path];
-      let drop = !HERO_BODY.test(node.getName());
+      let drop = !bones.test(node.getName());
       if (!drop && rest) {
         const values = channel.getSampler().getOutput().getArray();
         const tolerance = path === 'translation' ? 1e-3 : 1e-4;

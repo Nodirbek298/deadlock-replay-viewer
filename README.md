@@ -61,7 +61,7 @@ npm run check -- path/to/match.dem # also parse a real replay and sanity-check t
 node scripts/export-assets.mjs --game "D:/SteamLibrary/steamapps/common/Deadlock" --cli path/to/Source2Viewer-CLI.exe
 ```
 
-This takes about 15 minutes and needs about 3 GiB of free disk space for intermediate files.
+This takes about 15 minutes and needs about 5 GiB of free disk space and a few GiB of free memory.
 
 `--heroes` also exports hero models for stage 3. That part is untested.
 

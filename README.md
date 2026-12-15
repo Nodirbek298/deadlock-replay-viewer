@@ -7,7 +7,7 @@ A 3D viewer for Deadlock `.dem` replay files that runs entirely in the browser. 
 ## Features
 
 - Drag and drop a `.dem` file, or pick one with the file dialog
-- The real map with its own textures, under a golden-hour sky
+- The real map with its own textures and ambient occlusion, under a golden-hour sky
 - Team-colored blocks for Guardians, Walkers, Shrines, Patrons and the Mid Boss, placed from the replay itself
 - Animated hero models on team-colored rings, running, sprinting or idle by how they move, with hero name, player name, health and souls, and visible through walls
 - Tracers and floating damage numbers for every hit one hero lands on another, and the name of each ability or item a hero uses

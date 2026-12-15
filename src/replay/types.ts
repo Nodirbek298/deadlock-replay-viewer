@@ -16,7 +16,14 @@ export interface HeroTrack {
   maxHealth: Uint16Array;
   /** Souls earned so far (net worth), per sample. */
   souls: Uint32Array;
+  /** ON_GROUND, DUCKED and ZIPLINE bits per sample. */
+  moves: Uint8Array;
 }
+
+export const ON_GROUND = 1;
+/** Crouched or sliding. */
+export const DUCKED = 2;
+export const ZIPLINE = 4;
 
 export interface Kill {
   tick: number;
@@ -70,6 +77,45 @@ export interface Replay {
   casts: Cast[];
   objectives: Objective[];
   ziplines: Zipline[];
+  /** In order of tick. */
+  shots: Shot[];
+  unitStride: number;
+  units: Unit[];
+  projectiles: Projectile[];
+}
+
+/** One shot of a hero's or trooper's weapon. */
+export interface Shot {
+  tick: number;
+  /** Index into Replay.heroes, or -1 for a trooper. */
+  hero: number;
+  team: Team;
+  /** Muzzle position and aim, pitch and yaw in degrees. */
+  x: number;
+  y: number;
+  z: number;
+  pitch: number;
+  yaw: number;
+}
+
+/** A lane trooper's life, from spawn to death. */
+export interface Unit {
+  team: Team;
+  /** Index of its first sample; units are sampled every Replay.unitStride samples. */
+  start: number;
+  /** x, y, z, yaw in degrees, per sample. */
+  pos: Int16Array;
+}
+
+/** An ability's projectile, from launch to impact. */
+export interface Projectile {
+  team: Team;
+  /** Size of its effect, in Source units. */
+  radius: number;
+  /** Index of its first sample. */
+  start: number;
+  /** x, y, z per sample. */
+  pos: Float32Array;
 }
 
 /** A span of zipline cable between two nodes. */

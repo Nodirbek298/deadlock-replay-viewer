@@ -1,4 +1,4 @@
-import type { HeroTrack, Objective, Replay } from './types.ts';
+import type { HeroTrack, Objective, Projectile, Replay, Unit } from './types.ts';
 
 export interface HeroState {
   x: number;
@@ -38,6 +38,48 @@ export function sampleHero(replay: Replay, hero: HeroTrack, tick: number, out: H
   out.health = health[a];
   out.maxHealth = hero.maxHealth[a];
   out.souls = hero.souls[a];
+  return out;
+}
+
+export interface UnitState {
+  x: number;
+  y: number;
+  z: number;
+  yaw: number;
+  /** Units per second. */
+  speed: number;
+}
+
+/** A trooper's state at a fractional tick, or null before it spawns and after it dies. */
+export function sampleUnit(replay: Replay, unit: Unit, tick: number, out: UnitState): UnitState | null {
+  const step = replay.ticksPerSample * replay.unitStride;
+  const s = tick / step - unit.start;
+  const last = unit.pos.length / 4 - 1;
+  if (s < 0 || s > last) return null;
+  const a = Math.floor(s);
+  const b = Math.min(a + 1, last);
+  const t = s - a;
+  const { pos } = unit;
+  const dx = pos[b * 4] - pos[a * 4];
+  const dy = pos[b * 4 + 1] - pos[a * 4 + 1];
+  out.x = pos[a * 4] + dx * t;
+  out.y = pos[a * 4 + 1] + dy * t;
+  out.z = pos[a * 4 + 2] + (pos[b * 4 + 2] - pos[a * 4 + 2]) * t;
+  const yawDelta = ((pos[b * 4 + 3] - pos[a * 4 + 3] + 540) % 360) - 180;
+  out.yaw = pos[a * 4 + 3] + yawDelta * t;
+  out.speed = Math.hypot(dx, dy) / (step / replay.tickRate);
+  return out;
+}
+
+/** A projectile's position at a fractional tick, or null outside its flight. */
+export function sampleProjectile(replay: Replay, projectile: Projectile, tick: number, out: number[]): number[] | null {
+  const s = tick / replay.ticksPerSample - projectile.start;
+  const last = projectile.pos.length / 3 - 1;
+  if (s < 0 || s > last) return null;
+  const a = Math.floor(s);
+  const b = Math.min(a + 1, last);
+  const t = s - a;
+  for (let k = 0; k < 3; k++) out[k] = projectile.pos[a * 3 + k] + (projectile.pos[b * 3 + k] - projectile.pos[a * 3 + k]) * t;
   return out;
 }
 

@@ -7,6 +7,7 @@ import { deademParser } from '../src/replay/deadem.ts';
 import { findFights } from '../src/replay/fights.ts';
 import { formatClock, sampleHero } from '../src/replay/sample.ts';
 import type { HeroState } from '../src/replay/sample.ts';
+import { ON_GROUND, ZIPLINE } from '../src/replay/types.ts';
 import type { HeroTrack, Replay } from '../src/replay/types.ts';
 
 const state = {} as HeroState;
@@ -21,6 +22,7 @@ const hero: HeroTrack = {
   health: new Uint16Array([500, 400, 300, 0]),
   maxHealth: new Uint16Array([500, 500, 500, 500]),
   souls: new Uint32Array(4),
+  moves: new Uint8Array(4),
 };
 const synthetic: Replay = {
   tickRate: 64,
@@ -33,6 +35,10 @@ const synthetic: Replay = {
   casts: [],
   objectives: [],
   ziplines: [],
+  shots: [],
+  unitStride: 2,
+  units: [],
+  projectiles: [],
 };
 
 sampleHero(synthetic, hero, 2, state);
@@ -86,6 +92,12 @@ if (demoPath) {
     console.log(`  team ${h.team}  ${h.hero.padEnd(14)} ${h.player.padEnd(24)} alive ${((100 * alive) / replay.sampleCount).toFixed(0)}%`);
   }
   console.log(`  ${replay.kills.length} kills, ${replay.objectives.length} objectives, ${findFights(replay).length} fights, ${replay.hits.length} hits, ${replay.casts.length} casts, ${replay.ziplines.length} zipline spans`);
+  const samples = replay.heroes.reduce((sum, h) => sum + h.moves.length, 0);
+  const share = (bit: number) => `${((100 * replay.heroes.reduce((sum, h) => sum + h.moves.filter((m) => m & bit).length, 0)) / samples).toFixed(1)}%`;
+  const heroShots = replay.shots.filter((s) => s.hero >= 0).length;
+  const unitSeconds = replay.units.reduce((sum, u) => sum + u.pos.length / 4, 0) * replay.unitStride * replay.ticksPerSample / replay.tickRate;
+  console.log(`  ${heroShots} hero shots, ${replay.shots.length - heroShots} trooper shots, ${replay.units.length} troopers averaging ${(unitSeconds / replay.units.length).toFixed(0)}s, ${replay.projectiles.length} projectiles`);
+  console.log(`  heroes on the ground ${share(ON_GROUND)}, on a zipline ${share(ZIPLINE)}`);
 
   assert.ok(replay.sampleCount > 100);
   assert.ok(replay.heroes.length >= 2);
@@ -107,5 +119,10 @@ if (demoPath) {
   assert.ok(replay.objectives.every((o) => Number.isFinite(o.yaw)));
   assert.ok(replay.ziplines.length > 100, 'ziplines');
   assert.ok(replay.ziplines.every((z) => z.curve.length === 12 && z.curve.every(Number.isFinite)));
+  assert.ok(replay.heroes.every((h) => h.moves.length === replay.sampleCount));
+  assert.ok(replay.heroes.some((h) => h.moves.some((m) => m & ZIPLINE)), 'someone rides a zipline');
+  assert.ok(replay.shots.length > 1000 && replay.shots.every((s, i) => i === 0 || s.tick >= replay.shots[i - 1].tick));
+  assert.ok(replay.units.length > 100 && replay.units.every((u) => u.pos.length % 4 === 0 && u.pos.length > 0));
+  assert.ok(replay.projectiles.length > 10 && replay.projectiles.every((p) => p.pos.length % 3 === 0));
   console.log('replay ok');
 }

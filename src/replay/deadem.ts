@@ -2,10 +2,15 @@ import { InterceptorStage, Logger, MessagePacketType, Parser, ParserConfiguratio
 import type { Entity } from '@deademx/deadlock';
 
 import { HERO_NAMES } from './heroNames.ts';
-import type { Cast, Hit, Kill, Objective, Replay, ReplayParser, Team, Zipline } from './types.ts';
+import { DUCKED, ON_GROUND, ZIPLINE } from './types.ts';
+import type { Cast, Hit, Kill, Objective, Projectile, Replay, ReplayParser, Shot, Team, Unit, Zipline } from './types.ts';
 
 // 16 samples per second at the 64-tick server rate; the viewer interpolates between them.
 const TICKS_PER_SAMPLE = 4;
+// Troopers are sampled at 8 per second, which keeps a match's waves to a few megabytes.
+const UNIT_STRIDE = 2;
+// A trooper moving further than this between its samples was reused for a new trooper.
+const UNIT_JUMP = 1500;
 
 const GAME_STATE_IN_PROGRESS = 7;
 
@@ -29,6 +34,10 @@ const ROTATION = 'CBodyComponent.m_skeletonInstance.m_angRotation';
 // m_vecConnectionDir of a link to the node after this one; 2 links back.
 const ZIPLINE_NEXT = 3;
 
+// m_fFlags
+const FL_ONGROUND = 1;
+const FL_DUCKING = 2;
+
 const toTeam = (teamNum: number | undefined): Team => (teamNum === 2 ? 0 : teamNum === 3 ? 1 : -1);
 
 interface TrackBuilder {
@@ -41,29 +50,45 @@ interface TrackBuilder {
   health: number[];
   maxHealth: number[];
   souls: number[];
+  moves: number[];
+}
+
+interface UnitBuilder {
+  unit: Unit;
+  pos: number[];
+}
+
+interface ProjectileBuilder {
+  projectile: Projectile;
+  pos: number[];
 }
 
 export const deademParser: ReplayParser = {
   async parse(file, onProgress) {
-    const parser = new Parser(
-      new ParserConfiguration({
-        messagePacketTypes: [
-          MessagePacketType.SVC_PACKET_ENTITIES,
-          MessagePacketType.CITADEL_USER_MESSAGE_HERO_KILLED,
-          MessagePacketType.CITADEL_USER_MESSAGE_BOSS_KILLED,
-          MessagePacketType.CITADEL_USER_MESSAGE_DAMAGE,
-          MessagePacketType.CITADEL_USER_MESSAGE_IMPORTANT_ABILITY_USED,
-        ],
-        entityClasses: [
-          'CCitadelGameRulesProxy',
-          'CCitadelPlayerController',
-          'CCitadelPlayerPawn',
-          'CCitadelZipLineNode',
-          ...Object.keys(OBJECTIVE_KINDS),
-        ],
-      }),
-      Logger.CONSOLE_WARN,
-    );
+    const configuration = new ParserConfiguration({
+      messagePacketTypes: [
+        MessagePacketType.SVC_PACKET_ENTITIES,
+        MessagePacketType.CITADEL_USER_MESSAGE_HERO_KILLED,
+        MessagePacketType.CITADEL_USER_MESSAGE_BOSS_KILLED,
+        MessagePacketType.CITADEL_USER_MESSAGE_DAMAGE,
+        MessagePacketType.CITADEL_USER_MESSAGE_IMPORTANT_ABILITY_USED,
+        MessagePacketType.GE_FIRE_BULLETS,
+      ],
+      entityClasses: [
+        'CCitadelGameRulesProxy',
+        'CCitadelPlayerController',
+        'CCitadelPlayerPawn',
+        'CCitadelZipLineNode',
+        'CCitadel_Ability_ZipLine',
+        'CNPC_Trooper',
+        ...Object.keys(OBJECTIVE_KINDS),
+      ],
+    });
+    // Each hero's projectiles have their own class, and entityClasses only takes exact names.
+    const filter = configuration as unknown as { _entityClassFilter: (name: string) => boolean };
+    const listed = filter._entityClassFilter;
+    filter._entityClassFilter = (name) => listed(name) || name.includes('Projectile');
+    const parser = new Parser(configuration, Logger.CONSOLE_WARN);
     const demo = parser.getDemo();
 
     const tracks: TrackBuilder[] = [];
@@ -76,7 +101,65 @@ export const deademParser: ReplayParser = {
     const casts: Cast[] = [];
     const objectives: Objective[] = [];
     const ziplines: Zipline[] = [];
+    const shots: Shot[] = [];
+    const units: Unit[] = [];
+    const liveUnits = new Map<number, UnitBuilder>();
+    const projectiles: Projectile[] = [];
+    const liveProjectiles = new Map<string, ProjectileBuilder>();
     let tick = 0;
+
+    let projectileClasses: string[] = [];
+    const position = (entity: Entity) => [coord(entity, 0), coord(entity, 1), coord(entity, 2)];
+
+    const sampleUnits = (n: number) => {
+      const seen = new Set<number>();
+      for (const entity of demo.getEntitiesByClassName('CNPC_Trooper')) {
+        if (entity.getField('m_lifeState') !== 0 || !(entity.getField<number>('m_iHealth')! > 0)) continue;
+        const [x, y, z] = position(entity);
+        let live = liveUnits.get(entity.index);
+        if (live && Math.hypot(x - live.pos.at(-4)!, y - live.pos.at(-3)!) > UNIT_JUMP) {
+          endUnit(entity.index, live);
+          live = undefined;
+        }
+        if (!live) {
+          live = { unit: { team: toTeam(entity.getField('m_iTeamNum')), start: n, pos: new Int16Array() }, pos: [] };
+          liveUnits.set(entity.index, live);
+          units.push(live.unit);
+        }
+        live.pos.push(x, y, z, entity.getField<number[]>(ROTATION)?.[1] ?? 0);
+        seen.add(entity.index);
+      }
+      for (const [index, live] of liveUnits) if (!seen.has(index)) endUnit(index, live);
+    };
+    const endUnit = (index: number, live: UnitBuilder) => {
+      live.unit.pos = Int16Array.from(live.pos);
+      liveUnits.delete(index);
+    };
+
+    const sampleProjectiles = (n: number) => {
+      const seen = new Set<string>();
+      if (!projectileClasses.length) {
+        projectileClasses = demo.getClasses().map((c) => c.name).filter((name) => name.includes('Projectile'));
+      }
+      for (const entity of projectileClasses.flatMap((name) => demo.getEntitiesByClassName(name))) {
+        const key = `${entity.index}:${entity.getField('m_flCreateTime')}`;
+        let live = liveProjectiles.get(key);
+        if (!live) {
+          const team = toTeam(entity.getField('m_iTeamNum'));
+          const radius = entity.getField<number>('m_flParticleRadius') ?? 0;
+          live = { projectile: { team, radius, start: n, pos: new Float32Array() }, pos: [] };
+          liveProjectiles.set(key, live);
+          projectiles.push(live.projectile);
+        }
+        live.pos.push(...position(entity));
+        seen.add(key);
+      }
+      for (const [key, live] of liveProjectiles) {
+        if (seen.has(key)) continue;
+        live.projectile.pos = Float32Array.from(live.pos);
+        liveProjectiles.delete(key);
+      }
+    };
 
     // Ziplines do not move, so the first nodes seen are all of them.
     const readZiplines = () => {
@@ -125,6 +208,13 @@ export const deademParser: ReplayParser = {
       const n = clock.length;
       clock.push(matchClock());
 
+      const zipping = new Set<number>();
+      for (const ability of demo.getEntitiesByClassName('CCitadel_Ability_ZipLine')) {
+        if (ability.getField<number>('m_flTimeStartZipping')! <= ability.getField<number>('m_flTimeStopZipping')!) continue;
+        const pawn = demo.getEntityByHandle(ability.getField<number>('m_hOwnerEntity')!);
+        if (pawn) zipping.add(pawn.index);
+      }
+
       for (const controller of demo.getEntitiesByClassName('CCitadelPlayerController')) {
         let track = trackByController.get(controller.index);
         if (!track) {
@@ -141,6 +231,7 @@ export const deademParser: ReplayParser = {
             health: new Array(n).fill(0),
             maxHealth: new Array(n).fill(0),
             souls: new Array(n).fill(0),
+            moves: new Array(n).fill(0),
           };
           trackByController.set(controller.index, track);
           tracks.push(track);
@@ -154,6 +245,10 @@ export const deademParser: ReplayParser = {
         track.health.push(alive ? (controller.getField<number>('m_PlayerDataGlobal.m_iHealth') ?? 0) : 0);
         track.maxHealth.push(controller.getField<number>('m_PlayerDataGlobal.m_iHealthMax') ?? 0);
         track.souls.push(controller.getField<number>('m_PlayerDataGlobal.m_iGoldNetWorth') ?? 0);
+        const flags = pawn.getField<number>('m_fFlags') ?? 0;
+        track.moves.push(
+          (flags & FL_ONGROUND ? ON_GROUND : 0) | (flags & FL_DUCKING ? DUCKED : 0) | (zipping.has(pawn.index) ? ZIPLINE : 0),
+        );
       }
 
       // A hero without a pawn (disconnected, mid hero swap) holds its last position, dead.
@@ -164,7 +259,11 @@ export const deademParser: ReplayParser = {
         track.health.push(0);
         track.maxHealth.push(0);
         track.souls.push(n ? track.souls[n - 1] : 0);
+        track.moves.push(ON_GROUND);
       }
+
+      if (n % UNIT_STRIDE === 0) sampleUnits(n / UNIT_STRIDE);
+      sampleProjectiles(n);
 
       if (!ziplines.length) readZiplines();
 
@@ -213,6 +312,14 @@ export const deademParser: ReplayParser = {
         const pawn = demo.getEntityByHandle(caster);
         const hero = pawn ? heroOfPawn(pawn.index) : -1;
         if (hero >= 0 && abilityName) casts.push({ tick, hero, ability: abilityName });
+      } else if (messagePacket.is(MessagePacketType.GE_FIRE_BULLETS)) {
+        const { shooterEntity, origin, angles } = messagePacket.data;
+        if (shooterEntity === undefined || !origin || !angles) return;
+        const hero = heroOfPawn(shooterEntity);
+        const shooter = hero < 0 ? demo.getEntity(shooterEntity) : null;
+        if (hero < 0 && shooter?.class.name !== 'CNPC_Trooper') return;
+        const team = hero >= 0 ? tracks[hero].team : toTeam(shooter!.getField('m_iTeamNum'));
+        shots.push({ tick, hero, team, x: origin.x, y: origin.y, z: origin.z, pitch: angles.x, yaw: angles.y });
       } else if (messagePacket.is(MessagePacketType.CITADEL_USER_MESSAGE_BOSS_KILLED)) {
         const entity = demo.getEntityByHandle(messagePacket.data.entityKilled);
         const objective = entity && liveObjectives.get(entity.index);
@@ -246,6 +353,8 @@ export const deademParser: ReplayParser = {
     try {
       await parser.parse(counted);
       if (!demo.server || !tracks.length) throw new Error('No heroes found. Is this a Deadlock replay?');
+      for (const [index, live] of liveUnits) endUnit(index, live);
+      for (const live of liveProjectiles.values()) live.projectile.pos = Float32Array.from(live.pos);
 
       return {
         tickRate: demo.server.tickRate,
@@ -259,12 +368,17 @@ export const deademParser: ReplayParser = {
           health: new Uint16Array(track.health),
           maxHealth: new Uint16Array(track.maxHealth),
           souls: new Uint32Array(track.souls),
+          moves: new Uint8Array(track.moves),
         })),
         kills,
         hits,
         casts,
         objectives,
         ziplines,
+        shots,
+        unitStride: UNIT_STRIDE,
+        units,
+        projectiles: projectiles.filter((projectile) => projectile.pos.length),
       };
     } finally {
       await parser.dispose();

@@ -1,10 +1,10 @@
 // Exports the Deadlock map, hero models and ability names from a local install to public/game/ with
 // Source2Viewer-CLI (https://github.com/ValveResourceFormat/ValveResourceFormat).
 //
-//   npm run export-assets -- --game "<Steam>/steamapps/common/Deadlock" --cli <path to Source2Viewer-CLI> [--map dl_midtown] [--only map|heroes|objectives|troopers|abilities]
+//   npm run export-assets -- --game "<Steam>/steamapps/common/Deadlock" --cli <path to Source2Viewer-CLI> [--map dl_midtown] [--only map|heroes|objectives|troopers|abilities|icons] [--hero <hero id>] [--allow-mods]
 //
-// Textured, the map is several GiB and each hero hundreds of MiB. Instead every material
-// becomes the average color of its color texture, and meshes are simplified.
+// As the game ships them, the map is several GiB and each hero hundreds of MiB, so meshes are
+// simplified and textures scaled down.
 
 import { spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, readSync, rmSync, statSync, writeFileSync } from 'node:fs';
@@ -27,13 +27,15 @@ const { values: options } = parseArgs({
     cli: { type: 'string', default: 'Source2Viewer-CLI' },
     map: { type: 'string', default: 'dl_midtown' },
     only: { type: 'string' },
+    hero: { type: 'string' },
+    'allow-mods': { type: 'boolean', default: false },
   },
 });
 
 // Heroes reach about ±9,600 x and ±10,400 y on dl_midtown; past that is backdrop.
 const KEEP = { x: 11000, y: 12000, zMin: -3000, zMax: 9000 };
 // In Source units (inches).
-const SIMPLIFY_ERROR = 12;
+const SIMPLIFY_ERROR = 6;
 // Decals, effects, invisible helpers, and the skyline around the map, which hides the action.
 const SKIP = /_agg_overlay_|backdrop|cloud|flame|_fx|particle|tools|nodraw|_mt_|skybox|water_/;
 const UNKNOWN = { tint: [0.25, 0.25, 0.25], paint: false };
@@ -44,7 +46,7 @@ const FOLIAGE = [0.05, 0.12, 0.03];
 const FOLIAGE_TINT = [0.16, 0.36, 0.1];
 // Leaf cards do not simplify; this fraction of them is kept.
 const FOLIAGE_KEPT = 0.5;
-const MAP_TEXTURE = 256;
+const MAP_TEXTURE = 1024;
 
 // Hero clips the viewer plays, by the name it plays them under.
 // Each clip is the first of its source names the model has, as named or after a prefix such as
@@ -65,8 +67,8 @@ const UPPER_BODY = /^(spine_[1-9]|neck_|head$|clavicle_|arm_|hand_|weapon)/;
 const HERO_UPPER = { shoot: UPPER_BODY, cast: UPPER_BODY };
 // Bones that read at replay distance; face, finger and cloth bones are dropped from the clips.
 const HERO_BODY = /^(pelvis|spine_\d|neck_\d|head$|clavicle_|arm_|hand_|leg_|ankle_|ball_|weapon)/;
-const HERO_TRIANGLES = 0.06;
-const HERO_TEXTURE = 512;
+const HERO_TRIANGLES = 0.3;
+const HERO_TEXTURE = 1024;
 const HERO = { clips: HERO_CLIPS, bones: HERO_BODY, upper: HERO_UPPER, triangles: HERO_TRIANGLES };
 
 // Objective models by the file the viewer loads, with the clip it plays as idle (null for none).
@@ -81,10 +83,10 @@ const OBJECTIVE_MODELS = {
   patron_sapphire: ['models/npc/patron_sapphire/patron_sapphire.vmdl', 'patron_sapphire_phase1_idle'],
   midboss: ['models/npc/midboss/midboss.vmdl', 'idle'],
 };
-const OBJECTIVE_TRIANGLES = 0.1;
+const OBJECTIVE_TRIANGLES = 0.3;
 
 const TROOPER_CLIPS = { idle: 'primary_idle_no_target', run: 'no_target_run_n', shoot: 'primary_shoot' };
-const TROOPER_TRIANGLES = 0.04;
+const TROOPER_TRIANGLES = 0.25;
 
 function fail(message) {
   console.error(message);
@@ -94,7 +96,14 @@ function fail(message) {
 if (!options.game) fail('Pass --game <Deadlock install directory> or set DEADLOCK_DIR.');
 const citadel = join(options.game, 'game', 'citadel');
 if (!existsSync(citadel)) fail(`Not a Deadlock install: ${citadel} does not exist.`);
-const PARTS = { map: exportMap, heroes: exportHeroes, objectives: exportObjectives, troopers: exportTroopers, abilities: exportAbilityNames };
+// Source2Viewer-CLI reads the search paths in gameinfo.gi, which mod managers point at citadel/addons,
+// so enabled mods replace the game's own models and textures in the export.
+const addons = join(citadel, 'addons');
+const mods = existsSync(addons) ? readdirSync(addons).filter((name) => /^pak\d+_dir\.vpk$/.test(name)) : [];
+if (mods.length && !options['allow-mods']) {
+  fail(`Mods are enabled (${mods.join(', ')} in ${addons}) and would end up in the export. Disable them, or pass --allow-mods.`);
+}
+const PARTS = { map: exportMap, heroes: exportHeroes, objectives: exportObjectives, troopers: exportTroopers, abilities: exportAbilityNames, icons: exportIcons };
 if (options.only && !(options.only in PARTS)) fail(`--only takes one of: ${Object.keys(PARTS).join(', ')}.`);
 
 const mapPackage = join(citadel, 'maps', `${options.map}.vpk`);
@@ -208,11 +217,12 @@ async function exportMap(temp) {
     if (SKIP.test(meshName)) return;
     const key = materialKey(meshName);
     const material = infoFor(key) ?? UNKNOWN;
-    const group = groups.get(key) ?? { material, positions: [], uvs: [], colors: [], indices: [], vertexCount: 0 };
+    const group = groups.get(key) ?? { material, positions: [], normals: [], uvs: [], colors: [], indices: [], vertexCount: 0 };
     groups.set(key, group);
     const { array: source } = readAccessor(primitive.attributes.POSITION);
     const textured = material.texture && primitive.attributes.TEXCOORD_0 !== undefined;
     const uvSource = textured ? readAccessor(primitive.attributes.TEXCOORD_0).array : null;
+    const normalSource = primitive.attributes.NORMAL !== undefined ? readAccessor(primitive.attributes.NORMAL).array : null;
     const indices = primitive.indices !== undefined
       ? readAccessor(primitive.indices).array
       : Uint32Array.from({ length: source.length / 3 }, (_, i) => i);
@@ -220,7 +230,7 @@ async function exportMap(temp) {
 
     // The simplifier keeps UV seams intact on its own, as long as seam vertices share a position.
     const remap = new Map(), welded = new Map();
-    const positions = [], uvs = [], colors = [];
+    const positions = [], normals = [], uvs = [], colors = [];
     const local = new Uint32Array(indices.length);
     for (let i = 0; i < indices.length; i++) {
       const v = indices[i];
@@ -231,12 +241,21 @@ async function exportMap(temp) {
         // The exporter writes meters, Y up; replays use inches, Z up.
         const p = [world[2] / 0.0254, world[0] / 0.0254, world[1] / 0.0254];
         const uv = uvSource ? [uvSource[v * 2], uvSource[v * 2 + 1]] : [0, 0];
-        const weldKey = [...p.map((c) => Math.round(c * 4)), ...uv.map((c) => Math.round(c * 1024))].join();
+        let n = [0, 0, 1];
+        if (normalSource) {
+          const [nx, ny, nz] = [normalSource[v * 3], normalSource[v * 3 + 1], normalSource[v * 3 + 2]];
+          const turned = [0, 1, 2].map((k) => matrix[k] * nx + matrix[4 + k] * ny + matrix[8 + k] * nz);
+          const length = Math.hypot(...turned) || 1;
+          n = [turned[2] / length, turned[0] / length, turned[1] / length];
+        }
+        // Normals are part of the key, so hard edges stay hard.
+        const weldKey = [...p.map((c) => Math.round(c * 4)), ...uv.map((c) => Math.round(c * 1024)), ...n.map((c) => Math.round(c * 16))].join();
         r = welded.get(weldKey);
         if (r === undefined) {
           r = welded.size;
           welded.set(weldKey, r);
           positions.push(...p);
+          normals.push(...n);
           uvs.push(...uv);
           for (let k = 0; k < 3; k++) {
             const value = vertexColors?.array[v * vertexColors.size + k];
@@ -272,6 +291,7 @@ async function exportMap(temp) {
       if (r === undefined) {
         used.set(v, (r = used.size));
         group.positions.push(positions[v * 3], positions[v * 3 + 1], positions[v * 3 + 2]);
+        group.normals.push(normals[v * 3], normals[v * 3 + 1], normals[v * 3 + 2]);
         group.uvs.push(uvs[v * 2], uvs[v * 2 + 1]);
         group.colors.push(colors[v * 3], colors[v * 3 + 1], colors[v * 3 + 2]);
       }
@@ -319,6 +339,7 @@ async function exportMap(temp) {
     const primitive = document.createPrimitive()
       .setMaterial(material)
       .setAttribute('POSITION', accessor('VEC3', new Float32Array(group.positions)))
+      .setAttribute('NORMAL', accessor('VEC3', new Float32Array(group.normals)))
       .setAttribute('COLOR_0', accessor('VEC3', new Float32Array(group.colors)))
       .setIndices(accessor('SCALAR', indexArray));
     if (texture) {
@@ -335,7 +356,7 @@ async function exportMap(temp) {
   document.createExtension(KHRDracoMeshCompression).setRequired(true);
   document.createExtension(EXTTextureWebP).setRequired(true);
   // Tiling UVs span many repeats, so they need more bits than the default.
-  await document.transform(weld(), draco({ quantizePosition: 16, quantizeColor: 8, quantizeTexcoord: 14 }));
+  await document.transform(weld(), draco({ quantizePosition: 16, quantizeNormal: 10, quantizeColor: 8, quantizeTexcoord: 14 }));
 
   const io = new NodeIO()
     .registerExtensions([KHRDracoMeshCompression, EXTTextureWebP])
@@ -362,7 +383,7 @@ async function exportHeroes(temp) {
   for (const [id, model] of models) {
     const name = HERO_NAMES[id] ?? `hero ${id}`;
     // Unfinished heroes use this stand-in; the viewer shows a capsule for them instead.
-    if (model.includes('/gen_man/')) continue;
+    if (model.includes('/gen_man/') || (options.hero && options.hero !== String(id))) continue;
     await exportModel(temp, model, join(heroOutput, `${id}.glb`), name, HERO);
   }
 }
@@ -447,7 +468,7 @@ async function slimModel(document, { clips, bones, upper = {}, triangles }) {
 
   for (const material of root.listMaterials()) {
     material
-      .setNormalTexture(null).setOcclusionTexture(null)
+      .setOcclusionTexture(null)
       .setMetallicRoughnessTexture(null).setEmissiveTexture(null).setEmissiveFactor([0, 0, 0])
       .setMetallicFactor(0).setRoughnessFactor(1);
   }
@@ -512,6 +533,59 @@ async function exportAbilityNames(temp) {
   const file = join(output, 'abilities.json');
   writeFileSync(file, `${JSON.stringify(names, null, 0)}\n`);
   console.log(`Wrote ${file} (${Object.keys(names).length} names)`);
+}
+
+/**
+ * Writes public/game/icons/: each hero's top-bar portrait (heroes/<id>_top.webp) and icon (heroes/<id>.webp),
+ * the icons of their signature abilities (abilities/<ability>.webp), and heroes.json with those abilities
+ * and their cooldowns in seconds.
+ */
+async function exportIcons(temp) {
+  runCli(['--input', assetPackage, '--vpk_filepath', 'scripts/heroes.vdata_c,scripts/abilities.vdata_c', '--decompile', '--output', temp], { quiet: true });
+  // Top-level entries start one tab in, as in "\thero_inferno = ".
+  const entries = (file) => new Map(
+    readFileSync(join(temp, 'scripts', file), 'utf8').split(/^\t(?=\w+ =\s*$)/m).slice(1).map((body) => [body.match(/^\w+/)[0], body]),
+  );
+  const image = (body, field) => body.match(new RegExp(`${field} = panorama:"file://\\{images\\}/([^"]+\\.(?:psd|png))"`))?.[1];
+  const vtex = (path) => `panorama/images/${path.replace(/\.(\w+)$/, '_$1')}.vtex_c`;
+  const abilities = entries('abilities.vdata');
+
+  const heroes = {};
+  const images = new Map();
+  for (const body of entries('heroes.vdata').values()) {
+    const id = body.match(/m_HeroID = (\d+)/)?.[1];
+    const top = image(body, 'm_strTopBarVertical');
+    const icon = image(body, 'm_strIconImageSmall');
+    if (!id || id === '0' || !top || !icon) continue;
+    images.set(vtex(top), `heroes/${id}_top.webp`);
+    images.set(vtex(icon), `heroes/${id}.webp`);
+    const signature = [...body.matchAll(/ESlot_Signature_\d = "(\w+)"/g)].map(([, name]) => name);
+    const cooldowns = signature.map((name) => {
+      const ability = abilities.get(name) ?? '';
+      const art = image(ability, 'm_strAbilityImage');
+      if (art) images.set(vtex(art), `abilities/${name}.webp`);
+      return Number(ability.match(/AbilityCooldown =\s*\{\s*m_strValue = "?([\d.]+)/)?.[1] ?? 0);
+    });
+    heroes[id] = { abilities: signature, cooldowns };
+  }
+
+  const iconRoot = join(temp, 'icons');
+  const wanted = [...images.keys()];
+  // Batches keep the command line under the Windows limit.
+  for (let i = 0; i < wanted.length; i += 100) {
+    runCli(['--input', assetPackage, '--vpk_filepath', wanted.slice(i, i + 100).join(','), '--decompile', '--output', iconRoot], { quiet: true });
+  }
+  let written = 0;
+  for (const [source, target] of images) {
+    const png = join(iconRoot, source.replace(/\.vtex_c$/, '.png'));
+    if (!existsSync(png)) continue;
+    const file = join(output, 'icons', target);
+    mkdirSync(join(file, '..'), { recursive: true });
+    writeFileSync(file, await webp(png, 256, true));
+    written++;
+  }
+  writeFileSync(join(output, 'heroes.json'), `${JSON.stringify(heroes)}\n`);
+  console.log(`Wrote ${written} icons and heroes.json (${Object.keys(heroes).length} heroes)`);
 }
 
 for (const [part, run] of Object.entries(PARTS)) {

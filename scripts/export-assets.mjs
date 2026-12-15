@@ -32,11 +32,14 @@ const { values: options } = parseArgs({
 const KEEP = { x: 11000, y: 12000, zMin: -3000, zMax: 9000 };
 // In Source units (inches).
 const SIMPLIFY_ERROR = 12;
-// Decals, effects and invisible helpers.
-const SKIP = /_agg_overlay_|cloud|flame|_fx|particle|tools|nodraw|_mt_|skybox|water_/;
+// Decals, effects, invisible helpers, and the skyline around the map, which hides the action.
+const SKIP = /_agg_overlay_|backdrop|cloud|flame|_fx|particle|tools|nodraw|_mt_|skybox|water_/;
 const UNKNOWN = [0.25, 0.25, 0.25];
+const FOLIAGE_MATERIAL = /leaves|foliage|grass|ivy/;
 // Foliage is tinted by painted vertex colors, which the export does not carry.
 const FOLIAGE = [0.05, 0.12, 0.03];
+// Leaf cards do not simplify; this fraction of them is kept.
+const FOLIAGE_KEPT = 0.5;
 
 function fail(message) {
   console.error(message);
@@ -120,7 +123,7 @@ function materialColor(vmatFile, root, key) {
       for (let k = 0; k < 3; k++) sum[k] += toLinear(image.data[i * image.channels + Math.min(k, image.channels - 1)] / 255);
     }
     if (count) rgb = sum.map((s) => s / count);
-  } else if (/leaves|foliage|grass|ivy/.test(key)) {
+  } else if (FOLIAGE_MATERIAL.test(key)) {
     rgb = FOLIAGE;
   }
   return rgb && { rgb: rgb.map((c, k) => c * toLinear(tint[k])), paint };
@@ -226,8 +229,12 @@ try {
       const [x, y, z] = [positions[v * 3], positions[v * 3 + 1], positions[v * 3 + 2]];
       return Math.abs(x) <= KEEP.x && Math.abs(y) <= KEEP.y && z > KEEP.zMin && z < KEEP.zMax;
     };
+    // Leaf cards are quads, two triangles each, so thin them a quad at a time;
+    // stepping by the golden ratio spreads the kept ones evenly for any fraction.
+    const thin = FOLIAGE_MATERIAL.test(meshName);
     const kept = [];
     for (let i = 0; i < local.length; i += 3) {
+      if (thin && ((Math.floor(i / 6) * 0.618034) % 1) >= FOLIAGE_KEPT) continue;
       if (inside(local[i]) && inside(local[i + 1]) && inside(local[i + 2])) kept.push(local[i], local[i + 1], local[i + 2]);
     }
     if (!kept.length) return;

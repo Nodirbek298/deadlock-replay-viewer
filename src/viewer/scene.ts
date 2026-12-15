@@ -11,11 +11,11 @@ import { CSS2DObject, CSS2DRenderer } from 'three/addons/renderers/CSS2DRenderer
 
 import type { Fight } from '../replay/fights.ts';
 import { isStanding, sampleHero } from '../replay/sample.ts';
-import { createHeroModel, HERO_ORDER, XRAY_ORDER } from './heroModel.ts';
-import type { HeroModel } from './heroModel.ts';
+import { createHeroModel, createObjectiveModel, HERO_ORDER, XRAY_ORDER } from './heroModel.ts';
+import type { HeroModel, ObjectiveModel } from './heroModel.ts';
 import { createVitals } from './vitals.ts';
 import type { HeroState } from '../replay/sample.ts';
-import type { Replay, Team } from '../replay/types.ts';
+import type { Objective, Replay, Team } from '../replay/types.ts';
 
 const TEAM_COLORS = ['#e9a23b', '#4d8df0'];
 export const teamColor = (team: Team) => TEAM_COLORS[team] ?? '#aab1bd';
@@ -39,6 +39,8 @@ const HIT_SECONDS = 0.4;
 // Most hits drawn at once; a twelve-hero fight stays well under it.
 const MAX_HITS = 512;
 const CHEST_HEIGHT = 110;
+// Straight pieces per zipline span.
+const CABLE_STEPS = 16;
 // Damage to a hero within one window shows as one number, which rises and fades over DAMAGE_SECONDS.
 const DAMAGE_WINDOW_SECONDS = 0.25;
 const DAMAGE_SECONDS = 1;
@@ -51,6 +53,21 @@ const abilityNames: Promise<Record<string, string>> = fetch('game/abilities.json
   .then((response) => (response.ok ? response.json() : {}))
   .catch(() => ({}));
 const fallbackName = (ability: string) => ability.replace(/^(citadel_ability_|ability_|upgrade_)/, '').replaceAll('_', ' ');
+
+const TEAM_SUFFIX = ['amber', 'sapphire'];
+// Files in public/game/objectives/; those ending in _ differ by team.
+const OBJECTIVE_MODELS: Record<string, string> = {
+  Guardian: 'guardian',
+  Walker: 'walker',
+  'Base Guardian': 'base_guardian_',
+  Shrine: 'shrine_',
+  Patron: 'patron_',
+  'Mid Boss': 'midboss',
+};
+const objectiveModelName = ({ kind, team }: Objective) => {
+  const name = OBJECTIVE_MODELS[kind] ?? '';
+  return name.endsWith('_') ? name + (TEAM_SUFFIX[team] ?? TEAM_SUFFIX[0]) : name;
+};
 
 export function createView(container: HTMLElement, replay: Replay, fights: Fight[], onSelect: (hero: number) => void) {
   const renderer = new THREE.WebGLRenderer();
@@ -125,13 +142,42 @@ export function createView(container: HTMLElement, replay: Replay, fights: Fight
   );
   world.add(placeholder);
 
+  const cablePositions: number[] = [];
+  const cableColors: number[] = [];
+  const cableColor = new THREE.Color();
+  for (const { team, curve } of replay.ziplines) {
+    const [a, b, c, d] = [0, 3, 6, 9].map((i) => new THREE.Vector3(curve[i], curve[i + 1], curve[i + 2]));
+    const points = new THREE.CubicBezierCurve3(a, b, c, d).getPoints(CABLE_STEPS);
+    cableColor.set(team < 0 ? '#9a9a9a' : teamColor(team));
+    for (let i = 1; i < points.length; i++) {
+      cablePositions.push(...points[i - 1].toArray(), ...points[i].toArray());
+      cableColors.push(...cableColor.toArray(), ...cableColor.toArray());
+    }
+  }
+  const cableMaterial = new LineMaterial({ vertexColors: true, linewidth: 3 });
+  // A faint copy shows where cables run behind buildings and trees.
+  const hiddenCableMaterial = new LineMaterial({ vertexColors: true, linewidth: 2, transparent: true, opacity: 0.3, depthTest: false });
+  const cableGeometry = new LineSegmentsGeometry().setPositions(cablePositions).setColors(cableColors);
+  world.add(new LineSegments2(cableGeometry, cableMaterial), new LineSegments2(cableGeometry, hiddenCableMaterial));
+
   const objectiveGeometry = new THREE.BoxGeometry(220, 220, 380).translate(0, 0, 190);
+  const objectiveRing = new THREE.RingGeometry(170, 200, 64).translate(0, 0, 4);
+  const objectiveModels: ObjectiveModel[] = [];
   const objectives = replay.objectives.map((objective) => {
-    const color = new THREE.Color(teamColor(objective.team)).multiplyScalar(0.55);
-    const mesh = new THREE.Mesh(objectiveGeometry, new THREE.MeshLambertMaterial({ color }));
-    mesh.position.set(objective.x, objective.y, objective.z);
-    world.add(mesh);
-    return mesh;
+    const color = new THREE.Color(teamColor(objective.team));
+    const group = new THREE.Group();
+    group.position.set(objective.x, objective.y, objective.z);
+    group.rotation.z = THREE.MathUtils.degToRad(objective.yaw);
+    const block = new THREE.Mesh(objectiveGeometry, new THREE.MeshLambertMaterial({ color: color.clone().multiplyScalar(0.55) }));
+    group.add(block, new THREE.Mesh(objectiveRing, new THREE.MeshBasicMaterial({ color })));
+    world.add(group);
+    createObjectiveModel(objectiveModelName(objective)).then((model) => {
+      if (!model || disposed) return;
+      block.visible = false;
+      group.add(model.object);
+      objectiveModels.push(model);
+    });
+    return group;
   });
 
   // Drawn over the map so fights inside buildings and tunnels stay visible.
@@ -224,6 +270,8 @@ export function createView(container: HTMLElement, replay: Replay, fights: Fight
     damageCanvas.height = clientHeight * scale;
     damage.setTransform(scale, 0, 0, scale, 0, 0);
     hitMaterial.resolution.set(clientWidth, clientHeight);
+    cableMaterial.resolution.set(clientWidth, clientHeight);
+    hiddenCableMaterial.resolution.set(clientWidth, clientHeight);
     camera.aspect = clientWidth / clientHeight;
     camera.updateProjectionMatrix();
   });
@@ -353,6 +401,7 @@ export function createView(container: HTMLElement, replay: Replay, fights: Fight
       replay.objectives.forEach((objective, index) => {
         objectives[index].visible = isStanding(objective, tick);
       });
+      for (const model of objectiveModels) model.animate(dt);
       fights.forEach((fight, index) => {
         fightRings[index].visible = tick >= fight.startTick && tick <= fight.endTick;
       });

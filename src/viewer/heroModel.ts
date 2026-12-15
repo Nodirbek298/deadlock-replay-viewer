@@ -5,7 +5,7 @@ import type { GLTF } from 'three/addons/loaders/GLTFLoader.js';
 import { clone } from 'three/addons/utils/SkeletonUtils.js';
 
 const loader = new GLTFLoader().setMeshoptDecoder(MeshoptDecoder);
-const loaded = new Map<number, Promise<GLTF | null>>();
+const loaded = new Map<string, Promise<GLTF | null>>();
 
 // Units per second, from the spread of hero speeds in a match.
 const IDLE_BELOW = 60;
@@ -21,11 +21,39 @@ export const XRAY_ORDER = 1;
 export const HERO_ORDER = 2;
 
 /** Written by scripts/export-assets.mjs: meters, Y up, facing +Z. */
-function load(heroId: number) {
-  if (!loaded.has(heroId)) {
-    loaded.set(heroId, loader.loadAsync(`game/heroes/${heroId}.glb`).catch(() => null));
-  }
-  return loaded.get(heroId)!;
+function load(url: string) {
+  if (!loaded.has(url)) loaded.set(url, loader.loadAsync(url).catch(() => null));
+  return loaded.get(url)!;
+}
+
+/** Wraps a glTF model, which is in meters with Y up, so it stands in Source units facing +X. */
+function toSource(model: THREE.Object3D, scale: number) {
+  // glTF (x, y, z) is Source (y, z, x) in meters.
+  const units = scale / 0.0254;
+  const object = new THREE.Group().add(model);
+  object.matrixAutoUpdate = false;
+  object.matrix.set(0, 0, units, 0, units, 0, 0, 0, 0, units, 0, 0, 0, 0, 0, 1);
+  return object;
+}
+
+export interface ObjectiveModel {
+  object: THREE.Object3D;
+  animate(dt: number): void;
+}
+
+/** An objective's model, written by scripts/export-assets.mjs to game/objectives/, playing its idle clip if it has one. */
+export async function createObjectiveModel(name: string): Promise<ObjectiveModel | null> {
+  const gltf = await load(`game/objectives/${name}.glb`);
+  if (!gltf) return null;
+  const model = clone(gltf.scene);
+  model.traverse((object) => {
+    // Bounds do not follow the animation.
+    if (object instanceof THREE.SkinnedMesh) object.frustumCulled = false;
+  });
+  const mixer = new THREE.AnimationMixer(model);
+  const idle = gltf.animations.find((clip) => clip.name === 'idle');
+  if (idle) mixer.clipAction(idle).play();
+  return { object: toSource(model, 1), animate: (dt) => mixer.update(dt) };
 }
 
 export interface HeroModel {
@@ -39,7 +67,7 @@ export interface HeroModel {
  * Null when there is no model for the hero.
  */
 export async function createHeroModel(heroId: number, scale: number, xray: THREE.Material): Promise<HeroModel | null> {
-  const gltf = await load(heroId);
+  const gltf = await load(`game/heroes/${heroId}.glb`);
   if (!gltf) return null;
 
   const model = clone(gltf.scene);
@@ -60,11 +88,7 @@ export async function createHeroModel(heroId: number, scale: number, xray: THREE
     object.parent!.add(ghost);
   }
 
-  // glTF (x, y, z) is Source (y, z, x) in meters.
-  const units = scale / 0.0254;
-  const object = new THREE.Group().add(model);
-  object.matrixAutoUpdate = false;
-  object.matrix.set(0, 0, units, 0, units, 0, 0, 0, 0, units, 0, 0, 0, 0, 0, 1);
+  const object = toSource(model, scale);
 
   const mixer = new THREE.AnimationMixer(model);
   const actions = new Map(gltf.animations.map((clip) => [clip.name, mixer.clipAction(clip)]));

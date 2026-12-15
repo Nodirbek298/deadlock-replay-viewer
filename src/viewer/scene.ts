@@ -20,6 +20,8 @@ export const teamColor = (team: Team) => TEAM_COLORS[team] ?? '#aab1bd';
 export const MAP_EXTENT = 11000;
 
 const FOLLOW_DISTANCE = 1800;
+// Golden hour; keep HORIZON in sync with the sky gradient in style.css.
+const HORIZON = '#e3c39a';
 // Larger than life so heroes stay readable from the overview camera.
 const HERO_SCALE = 1.6;
 // Ticks either side of the current one used to estimate a hero's velocity.
@@ -43,8 +45,10 @@ const abilityNames: Promise<Record<string, string>> = fetch('game/abilities.json
 const fallbackName = (ability: string) => ability.replace(/^(citadel_ability_|ability_|upgrade_)/, '').replaceAll('_', ' ');
 
 export function createView(container: HTMLElement, replay: Replay, fights: Fight[], onSelect: (hero: number) => void) {
-  const renderer = new THREE.WebGLRenderer({ antialias: true });
+  // Transparent, so the sky is the page's CSS gradient behind the canvas.
+  const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
   renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+  renderer.toneMapping = THREE.ACESFilmicToneMapping;
   const labelRenderer = new CSS2DRenderer();
   labelRenderer.domElement.className = 'labels';
   const damageCanvas = document.createElement('canvas');
@@ -53,10 +57,10 @@ export function createView(container: HTMLElement, replay: Replay, fights: Fight
   container.append(renderer.domElement, labelRenderer.domElement, damageCanvas);
 
   const scene = new THREE.Scene();
-  scene.background = new THREE.Color('#12151b');
-  scene.add(new THREE.HemisphereLight('#ffffff', '#3a3f4a', 2.4));
-  const sun = new THREE.DirectionalLight('#ffffff', 1.4);
-  sun.position.set(0.4, 1, 0.6);
+  scene.fog = new THREE.Fog(HORIZON, 30000, 120000);
+  scene.add(new THREE.HemisphereLight('#d6e4f2', '#6e5642', 2.2));
+  const sun = new THREE.DirectionalLight('#ffd9a8', 3);
+  sun.position.set(0.7, 0.55, 0.35);
   scene.add(sun);
 
   const camera = new THREE.PerspectiveCamera(50, 1, 10, 200000);

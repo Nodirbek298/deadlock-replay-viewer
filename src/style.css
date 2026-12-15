@@ -52,6 +52,11 @@ body:not([data-state='loading']) #progress {
   inset: 0;
 }
 
+/* The sky; its horizon color matches the fog in scene.ts. */
+#viewport {
+  background: linear-gradient(#7d9bb4, #b9c3c4 45%, #e3c39a 75%);
+}
+
 /* CSS2DRenderer puts a z-index on every label; keep those below the panels. */
 #viewport {
   isolation: isolate;

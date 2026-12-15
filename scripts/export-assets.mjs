@@ -11,13 +11,13 @@ import { existsSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync
 import { tmpdir } from 'node:os';
 import { basename, join, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
-import { inflateSync } from 'node:zlib';
 
 import { Document, NodeIO } from '@gltf-transform/core';
-import { ALL_EXTENSIONS, KHRDracoMeshCompression } from '@gltf-transform/extensions';
+import { ALL_EXTENSIONS, EXTTextureWebP, KHRDracoMeshCompression } from '@gltf-transform/extensions';
 import { dedup, draco, meshopt, prune, quantize, resample, simplify, weld } from '@gltf-transform/functions';
 import draco3d from 'draco3dgltf';
 import { MeshoptDecoder, MeshoptEncoder, MeshoptSimplifier } from 'meshoptimizer';
+import sharp from 'sharp';
 
 import { HERO_NAMES } from '../src/replay/heroNames.ts';
 
@@ -36,12 +36,15 @@ const KEEP = { x: 11000, y: 12000, zMin: -3000, zMax: 9000 };
 const SIMPLIFY_ERROR = 12;
 // Decals, effects, invisible helpers, and the skyline around the map, which hides the action.
 const SKIP = /_agg_overlay_|backdrop|cloud|flame|_fx|particle|tools|nodraw|_mt_|skybox|water_/;
-const UNKNOWN = [0.25, 0.25, 0.25];
+const UNKNOWN = { tint: [0.25, 0.25, 0.25], paint: false };
 const FOLIAGE_MATERIAL = /leaves|foliage|grass|ivy/;
-// Foliage is tinted by painted vertex colors, which the export does not carry.
+// Foliage is tinted by painted vertex colors, which the export does not carry:
+// FOLIAGE stands in for an untextured leaf, FOLIAGE_TINT multiplies a grey leaf texture.
 const FOLIAGE = [0.05, 0.12, 0.03];
+const FOLIAGE_TINT = [0.16, 0.36, 0.1];
 // Leaf cards do not simplify; this fraction of them is kept.
 const FOLIAGE_KEPT = 0.5;
+const MAP_TEXTURE = 256;
 
 // Hero clips the viewer plays, by the name it plays them under.
 const HERO_CLIPS = {
@@ -52,6 +55,7 @@ const HERO_CLIPS = {
 // Bones that read at replay distance; face, finger and cloth bones are dropped from the clips.
 const HERO_BODY = /^(pelvis|spine_\d|neck_\d|head$|clavicle_|arm_|hand_|leg_|ankle_|ball_|weapon)/;
 const HERO_TRIANGLES = 0.06;
+const HERO_TEXTURE = 512;
 
 function fail(message) {
   console.error(message);
@@ -84,67 +88,33 @@ function runCli(args, { quiet = false } = {}) {
   return stdout;
 }
 
+/** A color texture as WebP, at most `size` texels on a side. */
+async function webp(input, size, keepAlpha) {
+  let image = sharp(input);
+  // Opaque Source 2 materials leave alpha at 0, and resizing premultiplies by it, so it goes first.
+  if (!keepAlpha) {
+    const { data, info } = await image.removeAlpha().raw().toBuffer({ resolveWithObject: true });
+    image = sharp(data, { raw: info });
+  }
+  const buffer = await image.resize(size, size, { fit: 'inside', withoutEnlargement: true }).webp({ quality: 80 }).toBuffer();
+  return new Uint8Array(buffer);
+}
+
 // Color textures are sRGB; vertex colors are linear.
 const toLinear = (c) => (c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4);
 
-/** Decodes an 8-bit, non-interlaced PNG, which is what Source2Viewer writes. Null for anything else. */
-function decodePng(file) {
-  if (file.readUInt32BE(0) !== 0x89504e47) return null;
-  let pos = 8, width, height, depth, colorType;
-  const idat = [];
-  while (pos < file.length) {
-    const length = file.readUInt32BE(pos), type = file.toString('latin1', pos + 4, pos + 8);
-    const data = file.subarray(pos + 8, pos + 8 + length);
-    if (type === 'IHDR') [width, height, depth, colorType] = [data.readUInt32BE(0), data.readUInt32BE(4), data[8], data[9]];
-    if (type === 'IDAT') idat.push(data);
-    pos += 12 + length;
-  }
-  const channels = { 0: 1, 2: 3, 4: 2, 6: 4 }[colorType];
-  if (depth !== 8 || !channels) return null;
-  const raw = inflateSync(Buffer.concat(idat));
-  const row = width * channels, data = Buffer.alloc(row * height);
-  for (let y = 0; y < height; y++) {
-    const filter = raw[y * (row + 1)], line = raw.subarray(y * (row + 1) + 1, (y + 1) * (row + 1));
-    for (let x = 0; x < row; x++) {
-      const a = x >= channels ? data[y * row + x - channels] : 0;
-      const b = y ? data[(y - 1) * row + x] : 0;
-      const c = x >= channels && y ? data[(y - 1) * row + x - channels] : 0;
-      const p = a + b - c, pa = Math.abs(p - a), pb = Math.abs(p - b), pc = Math.abs(p - c);
-      const predicted = [0, a, b, (a + b) >> 1, pa <= pb && pa <= pc ? a : pb <= pc ? b : c][filter];
-      data[y * row + x] = (line[x] + predicted) & 255;
-    }
-  }
-  return { width, height, channels, data };
-}
-
-/** Average linear color of a decoded image. Cutout images skip transparent texels, or leaf cards come out white. */
-function averageColor(image, cutout) {
-  const step = Math.max(1, Math.floor((image.width * image.height) / 65536));
-  const sum = [0, 0, 0];
-  let count = 0;
-  for (let i = 0; i < image.width * image.height; i += step) {
-    if (cutout && image.channels === 4 && image.data[i * 4 + 3] < 128) continue;
-    count++;
-    for (let k = 0; k < 3; k++) sum[k] += toLinear(image.data[i * image.channels + Math.min(k, image.channels - 1)] / 255);
-  }
-  return count ? sum.map((v) => v / count) : null;
-}
-
-/** The material's average color, linear RGB, and whether it is tinted by vertex colors. */
-function materialColor(vmatFile, root, key) {
+/** How the map draws a material: its color texture, if any, and a linear tint that multiplies it. */
+function materialInfo(vmatFile, root, key) {
   const text = readFileSync(vmatFile, 'utf8');
   const vector = (name) => text.match(new RegExp(`"${name}"\\s+"\\[([^\\]]+)\\]"`))?.[1].split(/\s+/).map(Number);
   const texture = text.match(/"TextureColor\w*"\s+"([^"]+\.png)"/)?.[1];
-  const tint = vector('g_vColorTint1?') ?? [1, 1, 1];
+  const tint = FOLIAGE_MATERIAL.test(key) ? FOLIAGE_TINT : (vector('g_vColorTint1?') ?? [1, 1, 1]).slice(0, 3).map(toLinear);
   const paint = /"F_PAINT_VERTEX_COLORS"\s+"1"/.test(text);
-  let rgb = vector('TextureColor\\w*')?.slice(0, 3).map(toLinear);
-  const image = texture && existsSync(join(root, texture)) && decodePng(readFileSync(join(root, texture)));
-  if (image) {
-    rgb = averageColor(image, /"F_(ALPHA_TEST|TRANSLUCENT)"\s+"1"/.test(text)) ?? rgb;
-  } else if (FOLIAGE_MATERIAL.test(key)) {
-    rgb = FOLIAGE;
+  if (texture && existsSync(join(root, texture))) {
+    return { texture: join(root, texture), tint, paint, cutout: /"F_(ALPHA_TEST|TRANSLUCENT)"\s+"1"/.test(text) };
   }
-  return rgb && { rgb: rgb.map((c, k) => c * toLinear(tint[k])), paint };
+  const rgb = vector('TextureColor\\w*')?.slice(0, 3).map(toLinear) ?? (FOLIAGE_MATERIAL.test(key) ? FOLIAGE : null);
+  return rgb && { tint: rgb.map((c, k) => c * tint[k]), paint };
 }
 
 /** World-geometry meshes are named after their material, e.g. n0_lr0_agg_merge_wood_rough_01_layer_4_fragment1. */
@@ -174,14 +144,14 @@ async function exportMap(temp) {
   }
   console.log(`Decompiled ${vmatFiles.size} materials for ${keys.size} material names`);
 
-  const colors = new Map();
-  const colorFor = (key) => {
+  const infos = new Map();
+  const infoFor = (key) => {
     if (!key) return null;
-    if (!colors.has(key)) {
+    if (!infos.has(key)) {
       const file = vmatFiles.get(key) ?? vmatFiles.get(key.replace(/_layer$/, ''));
-      colors.set(key, file && existsSync(file) ? materialColor(file, materialRoot, key) : null);
+      infos.set(key, file && existsSync(file) ? materialInfo(file, materialRoot, key) : null);
     }
-    return colors.get(key);
+    return infos.get(key);
   };
 
   const buffers = gltf.buffers.map((buffer) => openSync(join(temp, 'maps', buffer.uri), 'r'));
@@ -202,20 +172,26 @@ async function exportMap(temp) {
   }
 
   await MeshoptSimplifier.ready;
-  const out = { positions: [], colors: [], indices: [], vertexCount: 0 };
+  // One group, and in the end one primitive, per material.
+  const groups = new Map();
 
   function addPrimitive(meshName, primitive, matrix) {
     if (SKIP.test(meshName)) return;
-    const material = colorFor(materialKey(meshName)) ?? { rgb: UNKNOWN, paint: false };
+    const key = materialKey(meshName);
+    const material = infoFor(key) ?? UNKNOWN;
+    const group = groups.get(key) ?? { material, positions: [], uvs: [], colors: [], indices: [], vertexCount: 0 };
+    groups.set(key, group);
     const { array: source } = readAccessor(primitive.attributes.POSITION);
+    const textured = material.texture && primitive.attributes.TEXCOORD_0 !== undefined;
+    const uvSource = textured ? readAccessor(primitive.attributes.TEXCOORD_0).array : null;
     const indices = primitive.indices !== undefined
       ? readAccessor(primitive.indices).array
       : Uint32Array.from({ length: source.length / 3 }, (_, i) => i);
     const vertexColors = material.paint && primitive.attributes.COLOR_0 !== undefined ? readAccessor(primitive.attributes.COLOR_0) : null;
 
-    // Weld by position so UV seams do not stop simplification.
+    // The simplifier keeps UV seams intact on its own, as long as seam vertices share a position.
     const remap = new Map(), welded = new Map();
-    const positions = [], colors = [];
+    const positions = [], uvs = [], colors = [];
     const local = new Uint32Array(indices.length);
     for (let i = 0; i < indices.length; i++) {
       const v = indices[i];
@@ -225,16 +201,18 @@ async function exportMap(temp) {
         const world = [0, 1, 2].map((k) => matrix[k] * x + matrix[4 + k] * y + matrix[8 + k] * z + matrix[12 + k]);
         // The exporter writes meters, Y up; replays use inches, Z up.
         const p = [world[2] / 0.0254, world[0] / 0.0254, world[1] / 0.0254];
-        const key = p.map((c) => Math.round(c * 4)).join();
-        r = welded.get(key);
+        const uv = uvSource ? [uvSource[v * 2], uvSource[v * 2 + 1]] : [0, 0];
+        const weldKey = [...p.map((c) => Math.round(c * 4)), ...uv.map((c) => Math.round(c * 1024))].join();
+        r = welded.get(weldKey);
         if (r === undefined) {
           r = welded.size;
-          welded.set(key, r);
+          welded.set(weldKey, r);
           positions.push(...p);
+          uvs.push(...uv);
           for (let k = 0; k < 3; k++) {
             const value = vertexColors?.array[v * vertexColors.size + k];
-            const tint = value === undefined ? 1 : vertexColors.array instanceof Uint8Array ? toLinear(value / 255) : value;
-            colors.push(material.rgb[k] * tint);
+            const paint = value === undefined ? 1 : vertexColors.array instanceof Uint8Array ? toLinear(value / 255) : value;
+            colors.push(material.tint[k] * paint);
           }
         }
         remap.set(v, r);
@@ -260,16 +238,17 @@ async function exportMap(temp) {
       Uint32Array.from(kept), Float32Array.from(positions), 3, 0, SIMPLIFY_ERROR, ['ErrorAbsolute', 'Prune'],
     );
     const used = new Map();
-    out.indices.push(simplified.map((v) => {
+    group.indices.push(simplified.map((v) => {
       let r = used.get(v);
       if (r === undefined) {
         used.set(v, (r = used.size));
-        out.positions.push(positions[v * 3], positions[v * 3 + 1], positions[v * 3 + 2]);
-        out.colors.push(colors[v * 3], colors[v * 3 + 1], colors[v * 3 + 2]);
+        group.positions.push(positions[v * 3], positions[v * 3 + 1], positions[v * 3 + 2]);
+        group.uvs.push(uvs[v * 2], uvs[v * 2 + 1]);
+        group.colors.push(colors[v * 3], colors[v * 3 + 1], colors[v * 3 + 2]);
       }
-      return r + out.vertexCount;
+      return r + group.vertexCount;
     }));
-    out.vertexCount += used.size;
+    group.vertexCount += used.size;
   }
 
   const multiply = (a, b) => Array.from({ length: 16 }, (_, i) => {
@@ -298,23 +277,44 @@ async function exportMap(temp) {
   const document = new Document();
   const buffer = document.createBuffer();
   const accessor = (type, array) => document.createAccessor().setType(type).setArray(array).setBuffer(buffer);
-  const indexArray = new Uint32Array(out.indices.reduce((sum, part) => sum + part.length, 0));
-  out.indices.reduce((offset, part) => (indexArray.set(part, offset), offset + part.length), 0);
-  const primitive = document.createPrimitive()
-    .setAttribute('POSITION', accessor('VEC3', new Float32Array(out.positions)))
-    .setAttribute('COLOR_0', accessor('VEC3', new Float32Array(out.colors)))
-    .setIndices(accessor('SCALAR', indexArray));
-  document.createScene().addChild(document.createNode('map').setMesh(document.createMesh('map').addPrimitive(primitive)));
+  const mesh = document.createMesh('map');
+  const textures = new Map();
+  let triangles = 0;
+  for (const [key, group] of groups) {
+    if (!group.vertexCount) continue;
+    const { texture, cutout } = group.material;
+    const material = document.createMaterial(key ?? 'unknown').setMetallicFactor(0).setRoughnessFactor(1);
+    const indexArray = new Uint32Array(group.indices.reduce((sum, part) => sum + part.length, 0));
+    group.indices.reduce((offset, part) => (indexArray.set(part, offset), offset + part.length), 0);
+    triangles += indexArray.length / 3;
+    const primitive = document.createPrimitive()
+      .setMaterial(material)
+      .setAttribute('POSITION', accessor('VEC3', new Float32Array(group.positions)))
+      .setAttribute('COLOR_0', accessor('VEC3', new Float32Array(group.colors)))
+      .setIndices(accessor('SCALAR', indexArray));
+    if (texture) {
+      if (!textures.has(texture)) {
+        textures.set(texture, document.createTexture().setMimeType('image/webp').setImage(await webp(texture, MAP_TEXTURE, cutout)));
+      }
+      material.setBaseColorTexture(textures.get(texture));
+      if (cutout) material.setAlphaMode('MASK').setDoubleSided(true);
+      primitive.setAttribute('TEXCOORD_0', accessor('VEC2', new Float32Array(group.uvs)));
+    }
+    mesh.addPrimitive(primitive);
+  }
+  document.createScene().addChild(document.createNode('map').setMesh(mesh));
   document.createExtension(KHRDracoMeshCompression).setRequired(true);
-  await document.transform(weld(), draco({ quantizePosition: 16, quantizeColor: 8 }));
+  document.createExtension(EXTTextureWebP).setRequired(true);
+  // Tiling UVs span many repeats, so they need more bits than the default.
+  await document.transform(weld(), draco({ quantizePosition: 16, quantizeColor: 8, quantizeTexcoord: 14 }));
 
   const io = new NodeIO()
-    .registerExtensions([KHRDracoMeshCompression])
+    .registerExtensions([KHRDracoMeshCompression, EXTTextureWebP])
     .registerDependencies({ 'draco3d.encoder': await draco3d.createEncoderModule() });
   mkdirSync(output, { recursive: true });
   const file = join(output, 'map.glb');
   await io.write(file, document);
-  console.log(`Wrote ${file} (${indexArray.length / 3} triangles, ${(statSync(file).size / 2 ** 20).toFixed(1)} MiB)`);
+  console.log(`Wrote ${file} (${triangles} triangles, ${textures.size} textures, ${(statSync(file).size / 2 ** 20).toFixed(1)} MiB)`);
 }
 
 /** Exports public/game/heroes/<hero id>.glb: a flat-colored, simplified model with the HERO_CLIPS. */
@@ -374,18 +374,14 @@ async function slimHero(document) {
   for (const node of root.listNodes()) if (/\.book_model$/.test(node.getMesh()?.getName() ?? '')) node.dispose();
 
   for (const material of root.listMaterials()) {
-    const texture = material.getBaseColorTexture();
-    const image = texture?.getImage() && decodePng(Buffer.from(texture.getImage()));
-    const rgb = image && averageColor(image, material.getAlphaMode() !== 'OPAQUE');
-    if (rgb) material.setBaseColorFactor([...rgb.map((c, k) => c * material.getBaseColorFactor()[k]), 1]);
     material
-      .setBaseColorTexture(null).setNormalTexture(null).setOcclusionTexture(null)
+      .setNormalTexture(null).setOcclusionTexture(null)
       .setMetallicRoughnessTexture(null).setEmissiveTexture(null).setEmissiveFactor([0, 0, 0])
       .setMetallicFactor(0).setRoughnessFactor(1);
   }
   for (const mesh of root.listMeshes()) {
     for (const primitive of mesh.listPrimitives()) {
-      for (const semantic of primitive.listSemantics()) if (/^(TEXCOORD|TANGENT|COLOR|_)/.test(semantic)) primitive.setAttribute(semantic, null);
+      for (const semantic of primitive.listSemantics()) if (/^(TEXCOORD_[1-9]|TANGENT|COLOR|_)/.test(semantic)) primitive.setAttribute(semantic, null);
     }
   }
 
@@ -419,6 +415,14 @@ async function slimHero(document) {
     }
   }
   await document.transform(prune(), quantize(), meshopt({ encoder: MeshoptEncoder, level: 'high' }));
+
+  // Last, because prune() misreads WebP when it looks for single-color textures.
+  document.createExtension(EXTTextureWebP).setRequired(true);
+  for (const texture of root.listTextures()) {
+    // The viewer draws heroes in the transparent pass, where an opaque material's alpha would show.
+    const opaque = texture.listParents().every((parent) => parent.propertyType !== 'Material' || parent.getAlphaMode() === 'OPAQUE');
+    texture.setImage(await webp(Buffer.from(texture.getImage()), HERO_TEXTURE, !opaque)).setMimeType('image/webp');
+  }
 }
 
 /** Writes public/game/abilities.json: the English name of every ability and item, by internal name. */

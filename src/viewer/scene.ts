@@ -7,7 +7,7 @@ import { CSS2DObject, CSS2DRenderer } from 'three/addons/renderers/CSS2DRenderer
 
 import type { Fight } from '../replay/fights.ts';
 import { isStanding, sampleHero } from '../replay/sample.ts';
-import { createHeroModel } from './heroModel.ts';
+import { createHeroModel, HERO_ORDER, XRAY_ORDER } from './heroModel.ts';
 import type { HeroModel } from './heroModel.ts';
 import type { HeroState } from '../replay/sample.ts';
 import type { Replay, Team } from '../replay/types.ts';
@@ -111,26 +111,23 @@ export function createView(container: HTMLElement, replay: Replay, fights: Fight
   // Stands in until the hero's model loads, or for heroes without one.
   const bodyGeometry = new THREE.CapsuleGeometry(42, 76, 4, 12).rotateX(Math.PI / 2).translate(0, 0, 80);
   const visorGeometry = new THREE.BoxGeometry(30, 58, 20).translate(32, 0, 118);
-  const visorMaterial = new THREE.MeshLambertMaterial({ color: '#15181e' });
+  const visorMaterial = new THREE.MeshLambertMaterial({ color: '#15181e', transparent: true });
   const ringGeometry = new THREE.RingGeometry(50, 66, 32).translate(0, 0, 3);
 
   let disposed = false;
   const heroes = replay.heroes.map((hero, index) => {
     const group = new THREE.Group();
     const color = teamColor(hero.team);
-    // Drawn only where something is in front, so heroes behind buildings and under bridges stay visible.
-    // The offset keeps it from passing on the hero's own surface, which it shares.
+    // Drawn only where the map is in front, so heroes behind buildings and under bridges stay visible.
     const xrayMaterial = new THREE.MeshBasicMaterial({
       color, transparent: true, opacity: 0.45, depthWrite: false, depthFunc: THREE.GreaterDepth,
-      polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -8,
     });
     const xray = new THREE.Mesh(bodyGeometry, xrayMaterial);
-    xray.renderOrder = 1;
-    const capsule = new THREE.Group().add(
-      new THREE.Mesh(bodyGeometry, new THREE.MeshLambertMaterial({ color })),
-      new THREE.Mesh(visorGeometry, visorMaterial),
-      xray,
-    );
+    xray.renderOrder = XRAY_ORDER;
+    const body = new THREE.Mesh(bodyGeometry, new THREE.MeshLambertMaterial({ color, transparent: true }));
+    const visor = new THREE.Mesh(visorGeometry, visorMaterial);
+    body.renderOrder = visor.renderOrder = HERO_ORDER;
+    const capsule = new THREE.Group().add(body, visor, xray);
     group.add(capsule, new THREE.Mesh(ringGeometry, new THREE.MeshBasicMaterial({ color })));
 
     const element = document.createElement('button');

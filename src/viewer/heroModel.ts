@@ -15,6 +15,11 @@ const SPRINT_SPEED = 600;
 const FADE = 0.15;
 const DIRECTIONS = ['n', 'nw', 'w', 'sw', 's', 'se', 'e', 'ne'];
 
+// Heroes draw after the map and after their x-ray, in the transparent pass at full opacity, so the
+// x-ray is depth-tested against the map alone and never against the hero's own body.
+export const XRAY_ORDER = 1;
+export const HERO_ORDER = 2;
+
 /** Written by scripts/export-assets.mjs: meters, Y up, facing +Z. */
 function load(heroId: number) {
   if (!loaded.has(heroId)) {
@@ -46,10 +51,12 @@ export async function createHeroModel(heroId: number, scale: number, xray: THREE
   for (const object of meshes) {
     // Bounds do not follow the animation.
     object.frustumCulled = false;
+    (object.material as THREE.Material).transparent = true;
+    object.renderOrder = HERO_ORDER;
     const ghost = new THREE.SkinnedMesh(object.geometry, xray);
     ghost.bind(object.skeleton, object.bindMatrix);
     ghost.frustumCulled = false;
-    ghost.renderOrder = 1;
+    ghost.renderOrder = XRAY_ORDER;
     object.parent!.add(ghost);
   }
 

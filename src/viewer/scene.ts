@@ -1,5 +1,9 @@
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
+import { GTAOPass } from 'three/addons/postprocessing/GTAOPass.js';
+import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
+import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
 import { LineMaterial } from 'three/addons/lines/LineMaterial.js';
 import { LineSegments2 } from 'three/addons/lines/LineSegments2.js';
 import { LineSegmentsGeometry } from 'three/addons/lines/LineSegmentsGeometry.js';
@@ -20,8 +24,12 @@ export const teamColor = (team: Team) => TEAM_COLORS[team] ?? '#aab1bd';
 export const MAP_EXTENT = 11000;
 
 const FOLLOW_DISTANCE = 1800;
-// Golden hour; keep HORIZON in sync with the sky gradient in style.css.
+// Golden hour, top to bottom of the screen; the fog fades into the horizon.
+const SKY: [number, string][] = [[0, '#7d9bb4'], [0.45, '#b9c3c4'], [0.75, '#e3c39a']];
 const HORIZON = '#e3c39a';
+// Ambient occlusion reach and depth tolerance, in Source units (inches).
+const AO_RADIUS = 90;
+const AO_THICKNESS = 60;
 // Larger than life so heroes stay readable from the overview camera.
 const HERO_SCALE = 1.6;
 // Ticks either side of the current one used to estimate a hero's velocity.
@@ -45,8 +53,7 @@ const abilityNames: Promise<Record<string, string>> = fetch('game/abilities.json
 const fallbackName = (ability: string) => ability.replace(/^(citadel_ability_|ability_|upgrade_)/, '').replaceAll('_', ' ');
 
 export function createView(container: HTMLElement, replay: Replay, fights: Fight[], onSelect: (hero: number) => void) {
-  // Transparent, so the sky is the page's CSS gradient behind the canvas.
-  const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
+  const renderer = new THREE.WebGLRenderer();
   renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
   renderer.toneMapping = THREE.ACESFilmicToneMapping;
   const labelRenderer = new CSS2DRenderer();
@@ -57,6 +64,16 @@ export function createView(container: HTMLElement, replay: Replay, fights: Fight
   container.append(renderer.domElement, labelRenderer.domElement, damageCanvas);
 
   const scene = new THREE.Scene();
+  const sky = document.createElement('canvas');
+  sky.width = 1;
+  sky.height = 256;
+  const skyContext = sky.getContext('2d')!;
+  const gradient = skyContext.createLinearGradient(0, 0, 0, sky.height);
+  for (const [stop, color] of SKY) gradient.addColorStop(stop, color);
+  skyContext.fillStyle = gradient;
+  skyContext.fillRect(0, 0, 1, sky.height);
+  scene.background = new THREE.CanvasTexture(sky);
+  scene.background.colorSpace = THREE.SRGBColorSpace;
   scene.fog = new THREE.Fog(HORIZON, 30000, 120000);
   scene.add(new THREE.HemisphereLight('#d6e4f2', '#6e5642', 2.2));
   const sun = new THREE.DirectionalLight('#ffd9a8', 3);
@@ -65,6 +82,27 @@ export function createView(container: HTMLElement, replay: Replay, fights: Fight
 
   const camera = new THREE.PerspectiveCamera(50, 1, 10, 200000);
   camera.position.set(0, 17000, 20000);
+  // Multisampled, since the composer bypasses the canvas's own antialiasing.
+  const composer = new EffectComposer(
+    renderer,
+    new THREE.WebGLRenderTarget(1, 1, { type: THREE.HalfFloatType, samples: 4, depthTexture: new THREE.DepthTexture(1, 1) }),
+  );
+  composer.addPass(new RenderPass(scene, camera));
+  const ao = new GTAOPass(scene, camera);
+  ao.updateGtaoMaterial({ radius: AO_RADIUS, thickness: AO_THICKNESS, samples: 8 });
+  ao.updatePdMaterial({ samples: 8 });
+  // Half size is soft enough not to show.
+  const setAoSize = ao.setSize.bind(ao);
+  ao.setSize = (width, height) => setAoSize(width / 2, height / 2);
+  // Normals come from the depth of the scene as drawn, instead of from drawing all of it a second time.
+  const renderAo = ao.render.bind(ao);
+  ao.render = (renderer, writeBuffer, readBuffer, ...rest) => {
+    if (ao.depthTexture !== readBuffer.depthTexture) ao.setGBuffer(readBuffer.depthTexture ?? undefined);
+    renderAo(renderer, writeBuffer, readBuffer, ...rest);
+  };
+  composer.addPass(ao);
+  composer.addPass(new OutputPass());
+
   const controls = new OrbitControls(camera, renderer.domElement);
   controls.enableDamping = true;
   controls.minDistance = 200;
@@ -178,6 +216,8 @@ export function createView(container: HTMLElement, replay: Replay, fights: Fight
   const resize = new ResizeObserver(() => {
     const { clientWidth, clientHeight } = container;
     renderer.setSize(clientWidth, clientHeight);
+    composer.setPixelRatio(renderer.getPixelRatio());
+    composer.setSize(clientWidth, clientHeight);
     labelRenderer.setSize(clientWidth, clientHeight);
     const scale = Math.min(devicePixelRatio, 2);
     damageCanvas.width = clientWidth * scale;
@@ -325,7 +365,7 @@ export function createView(container: HTMLElement, replay: Replay, fights: Fight
         controls.target.copy(target);
       }
       controls.update();
-      renderer.render(scene, camera);
+      composer.render();
       labelRenderer.render(scene, camera);
     },
 
@@ -352,6 +392,8 @@ export function createView(container: HTMLElement, replay: Replay, fights: Fight
       disposed = true;
       resize.disconnect();
       controls.dispose();
+      composer.dispose();
+      ao.dispose();
       renderer.dispose();
       // Frees the GPU copy of the map now rather than whenever the browser collects the context.
       renderer.forceContextLoss();

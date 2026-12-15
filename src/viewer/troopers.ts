@@ -38,7 +38,8 @@ export function createTroopers(replay: Replay, parent: THREE.Object3D) {
   };
 
   return {
-    update(tick: number, dt: number) {
+    /** Places and animates the troopers alive at `tick`; those `inView` rejects are placed but not animated. */
+    update(tick: number, dt: number, inView: (position: THREE.Vector3) => boolean) {
       const hold = SHOOT_HOLD_SECONDS * replay.tickRate;
       while (firstShot > 0 && shots[firstShot - 1].tick >= tick - hold) firstShot--;
       while (firstShot < shots.length && shots[firstShot].tick < tick - hold) firstShot++;
@@ -62,6 +63,7 @@ export function createTroopers(replay: Replay, parent: THREE.Object3D) {
         }
         trooper.group.position.set(state.x, state.y, state.z);
         trooper.group.rotation.z = THREE.MathUtils.degToRad(state.yaw);
+        if (!inView(trooper.group.position)) return;
         let shooting = false;
         for (let s = firstShot; s < shots.length && shots[s].tick <= tick && !shooting; s++) {
           const shot = shots[s];

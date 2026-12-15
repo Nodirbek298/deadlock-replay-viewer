@@ -25,6 +25,20 @@ const TROOPER_RUN_SPEED = 400;
 const TROOPER_BOUNDS = new THREE.Sphere(new THREE.Vector3(0, 1, 0), 1.6);
 const DIRECTIONS = ['n', 'nw', 'w', 'sw', 's', 'se', 'e', 'ne'];
 
+/**
+ * Skinned meshes are culled by fixed bounds, since three.js does not follow the animation:
+ * the rest pose's, widened to hold the poses the clips reach.
+ */
+function animatedBounds(mesh: THREE.SkinnedMesh, slack: number) {
+  if (!mesh.geometry.boundingSphere) mesh.geometry.computeBoundingSphere();
+  const bounds = mesh.geometry.boundingSphere!.clone();
+  bounds.radius *= slack;
+  mesh.boundingSphere = bounds;
+}
+// Heroes slide, fly and fall well outside their rest pose; objectives only idle.
+const HERO_SLACK = 2;
+const OBJECTIVE_SLACK = 1.3;
+
 // Heroes draw after the map and after their x-ray, in the transparent pass at full opacity, so the
 // x-ray is depth-tested against the map alone and never against the hero's own body.
 export const XRAY_ORDER = 1;
@@ -57,8 +71,8 @@ export async function createObjectiveModel(name: string): Promise<ObjectiveModel
   if (!gltf) return null;
   const model = clone(gltf.scene);
   model.traverse((object) => {
-    // Bounds do not follow the animation.
-    if (object instanceof THREE.SkinnedMesh) object.frustumCulled = false;
+    if (object instanceof THREE.SkinnedMesh) animatedBounds(object, OBJECTIVE_SLACK);
+    object.castShadow = object.receiveShadow = object instanceof THREE.Mesh;
   });
   const mixer = new THREE.AnimationMixer(model);
   const idle = gltf.animations.find((clip) => clip.name === 'idle');
@@ -99,13 +113,13 @@ export async function createHeroModel(heroId: number, scale: number, xray: THREE
   });
   if (!meshes.length) return null;
   for (const object of meshes) {
-    // Bounds do not follow the animation.
-    object.frustumCulled = false;
+    animatedBounds(object, HERO_SLACK);
+    object.castShadow = object.receiveShadow = true;
     (object.material as THREE.Material).transparent = true;
     object.renderOrder = HERO_ORDER;
     const ghost = new THREE.SkinnedMesh(object.geometry, xray);
     ghost.bind(object.skeleton, object.bindMatrix);
-    ghost.frustumCulled = false;
+    ghost.boundingSphere = object.boundingSphere;
     ghost.renderOrder = XRAY_ORDER;
     object.parent!.add(ghost);
   }
@@ -188,7 +202,10 @@ export async function trooperFactory(team: Team): Promise<(() => TrooperModel) |
 function createTrooperModel(gltf: GLTF): TrooperModel {
   const model = clone(gltf.scene);
   model.traverse((object) => {
-    if (object instanceof THREE.SkinnedMesh) object.boundingSphere = TROOPER_BOUNDS;
+    if (object instanceof THREE.SkinnedMesh) {
+      object.boundingSphere = TROOPER_BOUNDS;
+      object.castShadow = object.receiveShadow = true;
+    }
   });
   const mixer = new THREE.AnimationMixer(model);
   const action = (name: string) => {

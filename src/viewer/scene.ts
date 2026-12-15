@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
 import { GTAOPass } from 'three/addons/postprocessing/GTAOPass.js';
+import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
 import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
 import { LineMaterial } from 'three/addons/lines/LineMaterial.js';
@@ -16,6 +17,7 @@ import type { HeroModel, HeroPose, ObjectiveModel } from './heroModel.ts';
 import { createShots } from './shots.ts';
 import { createTroopers } from './troopers.ts';
 import { createVitals } from './vitals.ts';
+import { createWalls } from './walls.ts';
 import type { HeroState } from '../replay/sample.ts';
 import type { Objective, Replay, Team } from '../replay/types.ts';
 
@@ -26,6 +28,28 @@ export const teamColor = (team: Team) => TEAM_COLORS[team] ?? '#aab1bd';
 export const MAP_EXTENT = 11000;
 
 const FOLLOW_DISTANCE = 1800;
+// The game's third-person camera, from the hero's eyes: back, right and up, in Source units.
+const SHOULDER_BACK = 150;
+const SHOULDER_RIGHT = 40;
+const SHOULDER_UP = 14;
+const EYE_HEIGHT = 64;
+// Kept between the camera and a wall behind the hero.
+const WALL_MARGIN = 16;
+const SHOULDER_FOV = 65;
+// Behind a hero the camera sees down streets but not across the whole map; haze hides where drawing stops.
+const SHOULDER_HAZE: [number, number] = [6000, 15000];
+const OVERVIEW_HAZE: [number, number] = [30000, 120000];
+const OVERVIEW_FAR = 200000;
+// Behind a hero's shoulder, other heroes' labels show within this range, about as far as they can be made out.
+const LABEL_RANGE = 3500;
+const LABEL_HEIGHT = 240;
+// Half the side of the sun's shadow box: tight behind a hero, wider as the orbit camera pulls back.
+const SHADOW_NEAR = 900;
+const SHADOW_FAR = 7000;
+const SHADOW_MAP = 2048;
+// Past this, extra pixels cost more frame time than they add sharpness.
+const MAX_PIXEL_RATIO = 1.5;
+const ORBIT_FOV = 50;
 // Golden hour, top to bottom of the screen; the fog fades into the horizon.
 const SKY: [number, string][] = [[0, '#7d9bb4'], [0.45, '#b9c3c4'], [0.75, '#e3c39a']];
 const HORIZON = '#e3c39a';
@@ -41,6 +65,8 @@ const HIT_SECONDS = 0.4;
 // Most hits drawn at once; a twelve-hero fight stays well under it.
 const MAX_HITS = 512;
 const CHEST_HEIGHT = 110;
+// Holds a trooper around its feet, for culling its animation.
+const TROOPER_REACH = 150;
 // How long a fallen hero lies where it died.
 const DEATH_SECONDS = 3;
 // Straight pieces per zipline span.
@@ -75,8 +101,10 @@ const objectiveModelName = ({ kind, team }: Objective) => {
 
 export function createView(container: HTMLElement, replay: Replay, fights: Fight[], onSelect: (hero: number) => void) {
   const renderer = new THREE.WebGLRenderer();
-  renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+  renderer.setPixelRatio(Math.min(devicePixelRatio, MAX_PIXEL_RATIO));
   renderer.toneMapping = THREE.ACESFilmicToneMapping;
+  renderer.shadowMap.enabled = true;
+  renderer.shadowMap.type = THREE.PCFShadowMap;
   const labelRenderer = new CSS2DRenderer();
   labelRenderer.domElement.className = 'labels';
   const damageCanvas = document.createElement('canvas');
@@ -95,13 +123,22 @@ export function createView(container: HTMLElement, replay: Replay, fights: Fight
   skyContext.fillRect(0, 0, 1, sky.height);
   scene.background = new THREE.CanvasTexture(sky);
   scene.background.colorSpace = THREE.SRGBColorSpace;
-  scene.fog = new THREE.Fog(HORIZON, 30000, 120000);
+  const fog = new THREE.Fog(HORIZON, ...OVERVIEW_HAZE);
+  scene.fog = fog;
+  // Lights heroes and troopers from all around, as the game's own image-based lighting does.
+  const environment = new THREE.PMREMGenerator(renderer).fromScene(new RoomEnvironment(), 0.04);
+  scene.environment = environment.texture;
+  scene.environmentIntensity = 0.7;
   scene.add(new THREE.HemisphereLight('#d6e4f2', '#6e5642', 2.2));
   const sun = new THREE.DirectionalLight('#ffd9a8', 3);
-  sun.position.set(0.7, 0.55, 0.35);
-  scene.add(sun);
+  const sunDirection = new THREE.Vector3(0.7, 0.55, 0.35).normalize();
+  sun.castShadow = true;
+  sun.shadow.mapSize.set(SHADOW_MAP, SHADOW_MAP);
+  sun.shadow.bias = -0.0004;
+  sun.shadow.normalBias = 2;
+  scene.add(sun, sun.target);
 
-  const camera = new THREE.PerspectiveCamera(50, 1, 10, 200000);
+  const camera = new THREE.PerspectiveCamera(ORBIT_FOV, 1, 4, OVERVIEW_FAR);
   camera.position.set(0, 17000, 20000);
   // Multisampled, since the composer bypasses the canvas's own antialiasing.
   const composer = new EffectComposer(
@@ -162,7 +199,8 @@ export function createView(container: HTMLElement, replay: Replay, fights: Fight
   // A faint copy shows where cables run behind buildings and trees.
   const hiddenCableMaterial = new LineMaterial({ vertexColors: true, linewidth: 2, transparent: true, opacity: 0.3, depthTest: false });
   const cableGeometry = new LineSegmentsGeometry().setPositions(cablePositions).setColors(cableColors);
-  world.add(new LineSegments2(cableGeometry, cableMaterial), new LineSegments2(cableGeometry, hiddenCableMaterial));
+  const hiddenCables = new LineSegments2(cableGeometry, hiddenCableMaterial);
+  world.add(new LineSegments2(cableGeometry, cableMaterial), hiddenCables);
 
   const objectiveGeometry = new THREE.BoxGeometry(220, 220, 380).translate(0, 0, 190);
   const objectiveRing = new THREE.RingGeometry(170, 200, 64).translate(0, 0, 4);
@@ -217,6 +255,9 @@ export function createView(container: HTMLElement, replay: Replay, fights: Fight
   const ringGeometry = new THREE.RingGeometry(50, 66, 32).translate(0, 0, 3);
 
   let disposed = false;
+  // Kept apart from the heroes, so the label renderer walks a dozen labels rather than every bone in the scene.
+  const labels = new THREE.Scene();
+  world.add(labels);
   const heroes = replay.heroes.map((hero, index) => {
     const group = new THREE.Group();
     const color = teamColor(hero.team);
@@ -248,9 +289,8 @@ export function createView(container: HTMLElement, replay: Replay, fights: Fight
     element.addEventListener('click', () => onSelect(index));
 
     const label = new CSS2DObject(element);
-    label.position.set(0, 0, 240);
     label.center.set(0.5, 1);
-    group.add(label);
+    labels.add(label);
     world.add(group);
 
     const casts = replay.casts.filter((c) => c.hero === index);
@@ -267,6 +307,10 @@ export function createView(container: HTMLElement, replay: Replay, fights: Fight
   });
 
   const troopers = createTroopers(replay, world);
+  const frustum = new THREE.Frustum();
+  const projection = new THREE.Matrix4();
+  const spot = new THREE.Vector3();
+  const seen = new THREE.Sphere();
   const chest = new THREE.Vector3();
   const shots = createShots(replay, world, teamColor, (hero) => {
     const { group } = heroes[hero];
@@ -322,6 +366,48 @@ export function createView(container: HTMLElement, replay: Replay, fights: Fight
   const target = new THREE.Vector3();
   const offset = new THREE.Vector3();
   let followed = -1;
+  let shoulder = true;
+  let wallDistance: ReturnType<typeof createWalls> | null = null;
+  const eye = new THREE.Vector3();
+  const forward = new THREE.Vector3();
+  const right = new THREE.Vector3();
+  const up = new THREE.Vector3();
+  const look = new THREE.Vector3();
+
+  /** Puts the camera behind the followed hero's eyes, short of any wall in between. */
+  function placeShoulderCamera(tick: number) {
+    const hero = heroes[followed];
+    sampleHero(replay, replay.heroes[followed], tick, state);
+    const pitch = THREE.MathUtils.degToRad(state.pitch);
+    const yaw = THREE.MathUtils.degToRad(state.yaw);
+    forward.set(Math.cos(pitch) * Math.cos(yaw), Math.cos(pitch) * Math.sin(yaw), -Math.sin(pitch));
+    right.set(Math.sin(yaw), -Math.cos(yaw), 0);
+    up.crossVectors(right, forward);
+    eye.copy(hero.group.position).setZ(hero.group.position.z + EYE_HEIGHT);
+    look.copy(eye).addScaledVector(forward, 2000);
+    offset.copy(forward).multiplyScalar(-SHOULDER_BACK).addScaledVector(right, SHOULDER_RIGHT).addScaledVector(up, SHOULDER_UP);
+    world.localToWorld(eye);
+    world.localToWorld(look);
+    offset.transformDirection(world.matrixWorld).multiplyScalar(Math.hypot(SHOULDER_BACK, SHOULDER_RIGHT, SHOULDER_UP));
+    let distance = offset.length();
+    offset.normalize();
+    const wall = wallDistance?.(eye, offset, distance) ?? distance;
+    if (wall < distance) distance = Math.max(wall - WALL_MARGIN, 0);
+    camera.position.copy(eye).addScaledVector(offset, distance);
+    camera.lookAt(look);
+  }
+
+  /** Heroes are drawn larger than life for the overview, and life-size behind a hero's shoulder. */
+  function setViewScale() {
+    const close = followed >= 0 && shoulder;
+    for (const hero of heroes) hero.group.scale.setScalar(close ? 1 / HERO_SCALE : 1);
+    hiddenCables.visible = !close;
+    camera.fov = close ? SHOULDER_FOV : ORBIT_FOV;
+    [fog.near, fog.far] = close ? SHOULDER_HAZE : OVERVIEW_HAZE;
+    camera.far = fog.far;
+    camera.updateProjectionMatrix();
+    controls.enabled = !close;
+  }
   let currentMap: THREE.Object3D | null = null;
 
   const totals = new Map<number, { victim: number; amount: number; age: number }>();
@@ -388,7 +474,9 @@ export function createView(container: HTMLElement, replay: Replay, fights: Fight
         const alive = state.health > 0;
         const fell = alive || !model?.canDie ? -1 : lastAlive(hero.health, tick);
         group.visible = alive || fell >= 0;
-        ring.visible = label.visible = alive;
+        const close = followed >= 0 && shoulder;
+        ring.visible = alive && !close;
+        label.visible = alive && (!close || (index !== followed && group.position.distanceTo(heroes[followed].group.position) < LABEL_RANGE));
         if (fell >= 0) {
           group.position.set(hero.pos[fell * 3], hero.pos[fell * 3 + 1], hero.pos[fell * 3 + 2]);
         } else {
@@ -409,6 +497,7 @@ export function createView(container: HTMLElement, replay: Replay, fights: Fight
           model.animate(vx * Math.cos(yaw) + vy * Math.sin(yaw), vy * Math.cos(yaw) - vx * Math.sin(yaw), pose, dt);
         }
         vitals.update(state);
+        label.position.copy(group.position).setZ(group.position.z + LABEL_HEIGHT * group.scale.z);
 
         const entry = heroes[index];
         let shown = -1;
@@ -427,6 +516,7 @@ export function createView(container: HTMLElement, replay: Replay, fights: Fight
         }
       });
 
+
       let drawn = 0;
       const fade = HIT_SECONDS * replay.tickRate;
       for (let h = firstHitAfter(tick - fade); h < replay.hits.length && drawn < MAX_HITS; h++) {
@@ -442,7 +532,10 @@ export function createView(container: HTMLElement, replay: Replay, fights: Fight
         drawn++;
       }
       hitGeometry.instanceCount = drawn;
-      troopers.update(tick, dt);
+
+      frustum.setFromProjectionMatrix(projection.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse));
+      troopers.update(tick, dt, (position) => frustum.intersectsSphere(seen.set(world.localToWorld(spot.copy(position)), TROOPER_REACH)));
+
       shots.update(tick);
       drawDamage(tick);
       (hitGeometry.attributes.instanceStart as THREE.InterleavedBufferAttribute).data.needsUpdate = true;
@@ -456,26 +549,59 @@ export function createView(container: HTMLElement, replay: Replay, fights: Fight
       });
       fightMaterial.opacity = 0.3 + 0.15 * Math.sin((tick / replay.tickRate) * 4);
 
-      if (followed >= 0) {
-        // Shift camera and orbit target together so the user's orbit around the hero is kept.
-        offset.subVectors(heroPosition(followed), controls.target);
-        camera.position.add(offset);
-        controls.target.copy(target);
+
+      if (followed >= 0 && shoulder) {
+        placeShoulderCamera(tick);
+      } else {
+        if (followed >= 0) {
+          // Shift camera and orbit target together so the user's orbit around the hero is kept.
+          offset.subVectors(heroPosition(followed), controls.target);
+          camera.position.add(offset);
+          controls.target.copy(target);
+        }
+        controls.update();
       }
-      controls.update();
+      // The shadow box follows what the camera looks at, sized to how much of the map is in view.
+      const focus = followed >= 0 && shoulder ? eye : controls.target;
+      const half = THREE.MathUtils.clamp(camera.position.distanceTo(focus) * 0.8, SHADOW_NEAR, SHADOW_FAR);
+      const shadow = sun.shadow.camera;
+      if (shadow.right !== half) {
+        shadow.left = shadow.bottom = -half;
+        shadow.right = shadow.top = half;
+        shadow.near = 10;
+        shadow.far = 30000;
+        shadow.updateProjectionMatrix();
+      }
+      sun.target.position.copy(focus);
+      sun.position.copy(sun.target.position).addScaledVector(sunDirection, 15000);
+
       composer.render();
-      labelRenderer.render(scene, camera);
+      labelRenderer.render(labels, camera);
     },
 
     /** Follow a hero, or pass -1 to release the camera where it is. */
     follow(index: number) {
+      const left = followed >= 0 && shoulder ? followed : -1;
       followed = index;
       heroes.forEach((hero, i) => hero.element.classList.toggle('selected', i === index));
-      if (index < 0) return;
+      setViewScale();
+      if (index < 0 && left < 0) return;
+      const around = index >= 0 ? index : left;
       offset.subVectors(camera.position, controls.target);
-      offset.setLength(Math.min(offset.length(), FOLLOW_DISTANCE));
-      controls.target.copy(heroPosition(index));
+      // Leaving the shoulder camera starts the orbit above and behind where the hero looked.
+      if (left >= 0) offset.subVectors(camera.position, heroPosition(left)).setY(0).normalize().setY(0.8);
+      offset.setLength(left >= 0 ? FOLLOW_DISTANCE : Math.min(offset.length(), FOLLOW_DISTANCE));
+      controls.target.copy(heroPosition(around));
       camera.position.copy(target).add(offset);
+    },
+
+    /** Over the followed hero's shoulder, as the player saw the game, or a free orbit around them. */
+    setShoulder(on: boolean) {
+      if (on === shoulder) return;
+      const index = followed;
+      if (index >= 0) this.follow(-1);
+      shoulder = on;
+      if (index >= 0) this.follow(index);
     },
 
     /** Shows a map in replay coordinates in place of the placeholder ground, or the placeholder for null. */
@@ -483,7 +609,13 @@ export function createView(container: HTMLElement, replay: Replay, fights: Fight
       if (currentMap) world.remove(currentMap);
       currentMap = map;
       placeholder.visible = !map;
-      if (map) world.add(map);
+      wallDistance = null;
+      if (!map) return;
+      world.add(map);
+      map.traverse((object) => {
+        object.castShadow = object.receiveShadow = object instanceof THREE.Mesh;
+      });
+      wallDistance = createWalls(map);
     },
 
     dispose() {
@@ -491,6 +623,7 @@ export function createView(container: HTMLElement, replay: Replay, fights: Fight
       resize.disconnect();
       controls.dispose();
       composer.dispose();
+      environment.dispose();
       ao.dispose();
       renderer.dispose();
       // Frees the GPU copy of the map now rather than whenever the browser collects the context.

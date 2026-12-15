@@ -12,7 +12,9 @@ import { CSS2DObject, CSS2DRenderer } from 'three/addons/renderers/CSS2DRenderer
 import type { Fight } from '../replay/fights.ts';
 import { isStanding, sampleHero } from '../replay/sample.ts';
 import { createHeroModel, createObjectiveModel, HERO_ORDER, XRAY_ORDER } from './heroModel.ts';
-import type { HeroModel, ObjectiveModel } from './heroModel.ts';
+import type { HeroModel, HeroPose, ObjectiveModel } from './heroModel.ts';
+import { createShots } from './shots.ts';
+import { createTroopers } from './troopers.ts';
 import { createVitals } from './vitals.ts';
 import type { HeroState } from '../replay/sample.ts';
 import type { Objective, Replay, Team } from '../replay/types.ts';
@@ -39,6 +41,8 @@ const HIT_SECONDS = 0.4;
 // Most hits drawn at once; a twelve-hero fight stays well under it.
 const MAX_HITS = 512;
 const CHEST_HEIGHT = 110;
+// How long a fallen hero lies where it died.
+const DEATH_SECONDS = 3;
 // Straight pieces per zipline span.
 const CABLE_STEPS = 16;
 // Damage to a hero within one window shows as one number, which rises and fades over DAMAGE_SECONDS.
@@ -226,7 +230,8 @@ export function createView(container: HTMLElement, replay: Replay, fights: Fight
     const visor = new THREE.Mesh(visorGeometry, visorMaterial);
     body.renderOrder = visor.renderOrder = HERO_ORDER;
     const capsule = new THREE.Group().add(body, visor, xray);
-    group.add(capsule, new THREE.Mesh(ringGeometry, new THREE.MeshBasicMaterial({ color })));
+    const ring = new THREE.Mesh(ringGeometry, new THREE.MeshBasicMaterial({ color }));
+    group.add(capsule, ring);
 
     const element = document.createElement('button');
     element.className = 'label';
@@ -249,7 +254,9 @@ export function createView(container: HTMLElement, replay: Replay, fights: Fight
     world.add(group);
 
     const casts = replay.casts.filter((c) => c.hero === index);
-    const entry = { group, element, vitals, cast, casts, shownCast: -1, model: null as HeroModel | null };
+    const shotTicks = replay.shots.filter((s) => s.hero === index).map((s) => s.tick);
+    const castTicks = casts.map((c) => c.tick);
+    const entry = { group, ring, label, element, vitals, cast, casts, castTicks, shotTicks, shownCast: -1, model: null as HeroModel | null };
     createHeroModel(hero.heroId, HERO_SCALE, xrayMaterial).then((model) => {
       if (!model || disposed) return;
       capsule.visible = false;
@@ -257,6 +264,13 @@ export function createView(container: HTMLElement, replay: Replay, fights: Fight
       entry.model = model;
     });
     return entry;
+  });
+
+  const troopers = createTroopers(replay, world);
+  const chest = new THREE.Vector3();
+  const shots = createShots(replay, world, teamColor, (hero) => {
+    const { group } = heroes[hero];
+    return group.visible ? chest.copy(group.position).setZ(group.position.z + CHEST_HEIGHT) : null;
   });
 
   const resize = new ResizeObserver(() => {
@@ -272,12 +286,34 @@ export function createView(container: HTMLElement, replay: Replay, fights: Fight
     hitMaterial.resolution.set(clientWidth, clientHeight);
     cableMaterial.resolution.set(clientWidth, clientHeight);
     hiddenCableMaterial.resolution.set(clientWidth, clientHeight);
+    shots.setResolution(clientWidth, clientHeight);
     camera.aspect = clientWidth / clientHeight;
     camera.updateProjectionMatrix();
   });
   resize.observe(container);
 
   const state = {} as HeroState;
+  const pose = {} as HeroPose;
+
+  /** Seconds since the last of these ticks at or before `tick`, or Infinity. */
+  const since = (ticks: number[], tick: number) => {
+    let lo = 0;
+    let hi = ticks.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1;
+      if (ticks[mid] <= tick) lo = mid + 1;
+      else hi = mid;
+    }
+    return lo ? (tick - ticks[lo - 1]) / replay.tickRate : Infinity;
+  };
+
+  /** The sample a hero who is dead at `tick` was last alive, if it died within DEATH_SECONDS. */
+  const lastAlive = (health: Uint16Array, tick: number) => {
+    const now = Math.floor(tick / replay.ticksPerSample);
+    const window = (DEATH_SECONDS * replay.tickRate) / replay.ticksPerSample;
+    for (let s = now; s >= 0 && s > now - window; s--) if (health[s] > 0) return s;
+    return -1;
+  };
   const before = {} as HeroState;
   const after = {} as HeroState;
   let lastTick = 0;
@@ -347,19 +383,30 @@ export function createView(container: HTMLElement, replay: Replay, fights: Fight
       const dt = THREE.MathUtils.clamp((tick - lastTick) / replay.tickRate, 0, 0.25);
       lastTick = tick;
       replay.heroes.forEach((hero, index) => {
-        const { group, vitals, model } = heroes[index];
+        const { group, ring, label, vitals, model } = heroes[index];
         sampleHero(replay, hero, tick, state);
-        group.visible = state.health > 0;
-        group.position.set(state.x, state.y, state.z);
-        const yaw = THREE.MathUtils.degToRad(state.yaw);
-        group.rotation.z = yaw;
+        const alive = state.health > 0;
+        const fell = alive || !model?.canDie ? -1 : lastAlive(hero.health, tick);
+        group.visible = alive || fell >= 0;
+        ring.visible = label.visible = alive;
+        if (fell >= 0) {
+          group.position.set(hero.pos[fell * 3], hero.pos[fell * 3 + 1], hero.pos[fell * 3 + 2]);
+        } else {
+          group.position.set(state.x, state.y, state.z);
+          group.rotation.z = THREE.MathUtils.degToRad(state.yaw);
+        }
+        const yaw = group.rotation.z;
         if (model && group.visible) {
           sampleHero(replay, hero, tick - VELOCITY_WINDOW, before);
           sampleHero(replay, hero, tick + VELOCITY_WINDOW, after);
           const seconds = (2 * VELOCITY_WINDOW) / replay.tickRate;
-          const vx = (after.x - before.x) / seconds;
-          const vy = (after.y - before.y) / seconds;
-          model.animate(vx * Math.cos(yaw) + vy * Math.sin(yaw), vy * Math.cos(yaw) - vx * Math.sin(yaw), dt);
+          const vx = alive ? (after.x - before.x) / seconds : 0;
+          const vy = alive ? (after.y - before.y) / seconds : 0;
+          pose.moves = hero.moves[Math.min(Math.floor(tick / replay.ticksPerSample), replay.sampleCount - 1)];
+          pose.sinceShot = since(heroes[index].shotTicks, tick);
+          pose.sinceCast = since(heroes[index].castTicks, tick);
+          pose.sinceDeath = fell >= 0 ? (tick - (fell + 1) * replay.ticksPerSample) / replay.tickRate : Infinity;
+          model.animate(vx * Math.cos(yaw) + vy * Math.sin(yaw), vy * Math.cos(yaw) - vx * Math.sin(yaw), pose, dt);
         }
         vitals.update(state);
 
@@ -395,6 +442,8 @@ export function createView(container: HTMLElement, replay: Replay, fights: Fight
         drawn++;
       }
       hitGeometry.instanceCount = drawn;
+      troopers.update(tick, dt);
+      shots.update(tick);
       drawDamage(tick);
       (hitGeometry.attributes.instanceStart as THREE.InterleavedBufferAttribute).data.needsUpdate = true;
       (hitGeometry.attributes.instanceColorStart as THREE.InterleavedBufferAttribute).data.needsUpdate = true;

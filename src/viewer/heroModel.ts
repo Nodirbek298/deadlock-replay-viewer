@@ -4,6 +4,9 @@ import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import type { GLTF } from 'three/addons/loaders/GLTFLoader.js';
 import { clone } from 'three/addons/utils/SkeletonUtils.js';
 
+import { DUCKED, ON_GROUND, ZIPLINE } from '../replay/types.ts';
+import type { Team } from '../replay/types.ts';
+
 const loader = new GLTFLoader().setMeshoptDecoder(MeshoptDecoder);
 const loaded = new Map<string, Promise<GLTF | null>>();
 
@@ -13,6 +16,13 @@ const SPRINT_ABOVE = 480;
 const RUN_SPEED = 300;
 const SPRINT_SPEED = 600;
 const FADE = 0.15;
+// Upper-body clips weigh this much against the run or idle under them, which still moves the hips.
+const OVERLAY_WEIGHT = 4;
+// How long the shoot clip holds after the last shot, in seconds.
+const SHOOT_HOLD = 0.3;
+const TROOPER_RUN_SPEED = 400;
+// Holds a trooper in any pose, in its model's meters with Y up, so off-screen troopers are culled.
+const TROOPER_BOUNDS = new THREE.Sphere(new THREE.Vector3(0, 1, 0), 1.6);
 const DIRECTIONS = ['n', 'nw', 'w', 'sw', 's', 'se', 'e', 'ne'];
 
 // Heroes draw after the map and after their x-ray, in the transparent pass at full opacity, so the
@@ -56,10 +66,22 @@ export async function createObjectiveModel(name: string): Promise<ObjectiveModel
   return { object: toSource(model, 1), animate: (dt) => mixer.update(dt) };
 }
 
+/** What a hero is doing besides moving. */
+export interface HeroPose {
+  /** ON_GROUND, DUCKED and ZIPLINE bits. */
+  moves: number;
+  /** Seconds since the hero last fired, its last signature cast, and its death; Infinity for never. */
+  sinceShot: number;
+  sinceCast: number;
+  sinceDeath: number;
+}
+
 export interface HeroModel {
   object: THREE.Object3D;
-  /** Plays the clip for this velocity, in Source units per second, relative to the hero's facing. */
-  animate(forward: number, left: number, dt: number): void;
+  /** Whether the model has a death clip to play where the hero fell. */
+  canDie: boolean;
+  /** Plays the clips for this pose and velocity, in Source units per second, relative to the hero's facing. */
+  animate(forward: number, left: number, pose: HeroPose, dt: number): void;
 }
 
 /**
@@ -93,14 +115,39 @@ export async function createHeroModel(heroId: number, scale: number, xray: THREE
   const mixer = new THREE.AnimationMixer(model);
   const actions = new Map(gltf.animations.map((clip) => [clip.name, mixer.clipAction(clip)]));
   let current: THREE.AnimationAction | undefined;
+  const shoot = actions.get('shoot')?.setEffectiveWeight(OVERLAY_WEIGHT).play();
+  if (shoot) shoot.enabled = false;
+  const cast = actions.get('cast')?.setLoop(THREE.LoopOnce, 1);
+  const death = actions.get('death')?.setLoop(THREE.LoopOnce, 1);
+  if (death) death.clampWhenFinished = true;
 
   return {
     object,
-    animate(forward, left, dt) {
+    canDie: !!death,
+    animate(forward, left, { moves, sinceShot, sinceCast, sinceDeath }, dt) {
+      if (sinceDeath < Infinity && death) {
+        if (current !== death) {
+          death.reset().play();
+          current?.stop();
+          current = death;
+        }
+        if (shoot) shoot.enabled = false;
+        cast?.stop();
+        death.time = Math.min(sinceDeath, death.getClip().duration);
+        mixer.update(0);
+        return;
+      }
+
       const speed = Math.hypot(forward, left);
       let name = 'idle';
       let rate = 1;
-      if (speed >= IDLE_BELOW) {
+      if (moves & ZIPLINE && actions.has('zipline')) {
+        name = 'zipline';
+      } else if (!(moves & ON_GROUND) && actions.has('air')) {
+        name = 'air';
+      } else if (moves & DUCKED && speed >= IDLE_BELOW && actions.has('slide')) {
+        name = 'slide';
+      } else if (speed >= IDLE_BELOW) {
         const sprint = speed > SPRINT_ABOVE && actions.has('sprint') && forward > speed * 0.7;
         const sector = Math.round(Math.atan2(left, forward) / (Math.PI / 4));
         name = sprint ? 'sprint' : `run_${DIRECTIONS[(sector + 8) % 8]}`;
@@ -113,6 +160,57 @@ export async function createHeroModel(heroId: number, scale: number, xray: THREE
         current = next;
       }
       if (current) current.timeScale = rate;
+
+      if (shoot) shoot.enabled = sinceShot < SHOOT_HOLD;
+      if (cast) {
+        const playing = sinceCast < cast.getClip().duration;
+        if (playing && !cast.isRunning()) cast.reset().setEffectiveWeight(OVERLAY_WEIGHT).play();
+        if (playing) cast.time = sinceCast;
+        else cast.stop();
+      }
+      mixer.update(dt);
+    },
+  };
+}
+
+export interface TrooperModel {
+  object: THREE.Object3D;
+  /** Runs at this speed in Source units per second, or idles, shooting if `shooting`. */
+  animate(speed: number, shooting: boolean, dt: number): void;
+}
+
+/** Makes lane troopers of this team, written by scripts/export-assets.mjs to game/troopers/. */
+export async function trooperFactory(team: Team): Promise<(() => TrooperModel) | null> {
+  const gltf = await load(`game/troopers/${team === 1 ? 'sapphire' : 'amber'}.glb`);
+  return gltf && (() => createTrooperModel(gltf));
+}
+
+function createTrooperModel(gltf: GLTF): TrooperModel {
+  const model = clone(gltf.scene);
+  model.traverse((object) => {
+    if (object instanceof THREE.SkinnedMesh) object.boundingSphere = TROOPER_BOUNDS;
+  });
+  const mixer = new THREE.AnimationMixer(model);
+  const action = (name: string) => {
+    const clip = gltf.animations.find((c) => c.name === name);
+    return clip ? mixer.clipAction(clip) : undefined;
+  };
+  const idle = action('idle')?.play();
+  const run = action('run')?.play();
+  const shoot = action('shoot')?.setEffectiveWeight(OVERLAY_WEIGHT).play();
+  // Troopers start their clips at different points, or a wave moves in step.
+  mixer.setTime(Math.random() * 2);
+  return {
+    object: toSource(model, 1.1),
+    animate(speed, shooting, dt) {
+      const running = speed >= IDLE_BELOW;
+      // Disabled actions cost nothing, where a weight of 0 is still sampled.
+      if (idle) idle.enabled = !running;
+      if (run) {
+        run.enabled = running;
+        run.timeScale = THREE.MathUtils.clamp(speed / TROOPER_RUN_SPEED, 0.5, 1.6);
+      }
+      if (shoot) shoot.enabled = shooting;
       mixer.update(dt);
     },
   };

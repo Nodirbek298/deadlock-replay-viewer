@@ -32,6 +32,7 @@ const synthetic: Replay = {
   hits: [],
   casts: [],
   objectives: [],
+  ziplines: [],
 };
 
 sampleHero(synthetic, hero, 2, state);
@@ -84,7 +85,7 @@ if (demoPath) {
     const alive = h.health.reduce((count, hp) => count + (hp > 0 ? 1 : 0), 0);
     console.log(`  team ${h.team}  ${h.hero.padEnd(14)} ${h.player.padEnd(24)} alive ${((100 * alive) / replay.sampleCount).toFixed(0)}%`);
   }
-  console.log(`  ${replay.kills.length} kills, ${replay.objectives.length} objectives, ${findFights(replay).length} fights, ${replay.hits.length} hits, ${replay.casts.length} casts`);
+  console.log(`  ${replay.kills.length} kills, ${replay.objectives.length} objectives, ${findFights(replay).length} fights, ${replay.hits.length} hits, ${replay.casts.length} casts, ${replay.ziplines.length} zipline spans`);
 
   assert.ok(replay.sampleCount > 100);
   assert.ok(replay.heroes.length >= 2);
@@ -103,5 +104,8 @@ if (demoPath) {
     assert.ok(replay.heroes[kill.victim]);
   }
   assert.ok(replay.objectives.length > 0);
+  assert.ok(replay.objectives.every((o) => Number.isFinite(o.yaw)));
+  assert.ok(replay.ziplines.length > 100, 'ziplines');
+  assert.ok(replay.ziplines.every((z) => z.curve.length === 12 && z.curve.every(Number.isFinite)));
   console.log('replay ok');
 }

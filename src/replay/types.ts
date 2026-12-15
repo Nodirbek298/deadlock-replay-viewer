@@ -49,6 +49,8 @@ export interface Objective {
   x: number;
   y: number;
   z: number;
+  /** Facing, in degrees about Z. */
+  yaw: number;
   spawnTick: number;
   destroyedTick: number | null;
 }
@@ -67,6 +69,14 @@ export interface Replay {
   /** Signature abilities only, in order of tick. */
   casts: Cast[];
   objectives: Objective[];
+  ziplines: Zipline[];
+}
+
+/** A span of zipline cable between two nodes. */
+export interface Zipline {
+  team: Team;
+  /** A cubic Bézier: start, two control points and end, x, y, z each. */
+  curve: number[];
 }
 
 export interface ReplayParser {

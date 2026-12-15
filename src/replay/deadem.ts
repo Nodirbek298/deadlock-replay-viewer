@@ -2,7 +2,7 @@ import { InterceptorStage, Logger, MessagePacketType, Parser, ParserConfiguratio
 import type { Entity } from '@deademx/deadlock';
 
 import { HERO_NAMES } from './heroNames.ts';
-import type { Cast, Hit, Kill, Objective, Replay, ReplayParser, Team } from './types.ts';
+import type { Cast, Hit, Kill, Objective, Replay, ReplayParser, Team, Zipline } from './types.ts';
 
 // 16 samples per second at the 64-tick server rate; the viewer interpolates between them.
 const TICKS_PER_SAMPLE = 4;
@@ -24,6 +24,10 @@ const AXES = ['X', 'Y', 'Z'].map((axis) => [`${ORIGIN}.m_cell${axis}`, `${ORIGIN
 // The origin is networked as a 512-unit cell index (64 is world zero) plus an offset.
 const coord = (entity: Entity, axis: number) =>
   (entity.getField<number>(AXES[axis][0])! - 64) * 512 + entity.getField<number>(AXES[axis][1])!;
+
+const ROTATION = 'CBodyComponent.m_skeletonInstance.m_angRotation';
+// m_vecConnectionDir of a link to the node after this one; 2 links back.
+const ZIPLINE_NEXT = 3;
 
 const toTeam = (teamNum: number | undefined): Team => (teamNum === 2 ? 0 : teamNum === 3 ? 1 : -1);
 
@@ -54,6 +58,7 @@ export const deademParser: ReplayParser = {
           'CCitadelGameRulesProxy',
           'CCitadelPlayerController',
           'CCitadelPlayerPawn',
+          'CCitadelZipLineNode',
           ...Object.keys(OBJECTIVE_KINDS),
         ],
       }),
@@ -70,7 +75,30 @@ export const deademParser: ReplayParser = {
     const lastHit = new Map<number, Hit>();
     const casts: Cast[] = [];
     const objectives: Objective[] = [];
+    const ziplines: Zipline[] = [];
     let tick = 0;
+
+    // Ziplines do not move, so the first nodes seen are all of them.
+    const readZiplines = () => {
+      for (const node of demo.getEntitiesByClassName('CCitadelZipLineNode')) {
+        const from = [0, 1, 2].map((axis) => coord(node, axis));
+        const out = node.getField<number[]>('m_vTangentOut')!;
+        for (let i = 0; ; i++) {
+          const slot = String(i).padStart(4, '0');
+          const handle = node.getField<number>(`m_vecConnections.${slot}`);
+          if (handle === undefined) break;
+          if (node.getField<number>(`m_vecConnectionDir.${slot}`) !== ZIPLINE_NEXT) continue;
+          const next = demo.getEntityByHandle(handle);
+          if (!next) continue;
+          const to = [0, 1, 2].map((axis) => coord(next, axis));
+          const into = next.getField<number[]>('m_vTangentIn')!;
+          ziplines.push({
+            team: toTeam(node.getField('m_iTeamNum')),
+            curve: [...from, ...from.map((c, k) => c + out[k]), ...to.map((c, k) => c + into[k]), ...to],
+          });
+        }
+      }
+    };
 
     const matchClock = () => {
       const rules = demo.getEntitiesByClassName('CCitadelGameRulesProxy')[0];
@@ -138,6 +166,8 @@ export const deademParser: ReplayParser = {
         track.souls.push(n ? track.souls[n - 1] : 0);
       }
 
+      if (!ziplines.length) readZiplines();
+
       for (const className in OBJECTIVE_KINDS) {
         for (const entity of demo.getEntitiesByClassName(className)) {
           // Health guards against re-adding a corpse that lingers after its kill message.
@@ -148,6 +178,7 @@ export const deademParser: ReplayParser = {
             x: coord(entity, 0),
             y: coord(entity, 1),
             z: coord(entity, 2),
+            yaw: entity.getField<number[]>(ROTATION)?.[1] ?? 0,
             spawnTick: tick,
             destroyedTick: null,
           };
@@ -233,6 +264,7 @@ export const deademParser: ReplayParser = {
         hits,
         casts,
         objectives,
+        ziplines,
       };
     } finally {
       await parser.dispose();

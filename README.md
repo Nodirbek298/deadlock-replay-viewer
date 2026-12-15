@@ -10,8 +10,10 @@ A 3D viewer for Deadlock `.dem` replay files that runs entirely in the browser. 
 - The real map, with each surface in its material's average color
 - Team-colored blocks for Guardians, Walkers, Shrines, Patrons and the Mid Boss, placed from the replay itself
 - Animated hero models on team-colored rings, running, sprinting or idle by how they move, with hero name, player name and health, and visible through walls
+- Tracers for every hit one hero lands on another, and the name of each ability or item a hero uses
+- Fights found from where heroes take damage, circled on the map and minimap and marked on the timeline
 - Free orbit camera, and a follow camera on any hero
-- Timeline with play/pause, scrubbing, 0.5× to 8× speed, and markers for kills and destroyed objectives
+- Timeline with play/pause, scrubbing, 0.5× to 8× speed, and markers for fights, kills and destroyed objectives
 - Minimap overlay
 
 ## Controls
@@ -23,7 +25,7 @@ A 3D viewer for Deadlock `.dem` replay files that runs entirely in the browser. 
 | `Space` | Play / pause |
 | `←` / `→` | Seek 5 seconds |
 | `Esc` | Release the follow camera |
-| Click a timeline marker | Jump to just before that kill or objective |
+| Click a timeline marker | Jump to just before that fight, kill or objective |
 
 ## Getting started
 
@@ -38,7 +40,7 @@ Replays you download in game are saved to `<Steam>/steamapps/common/Deadlock/gam
 
 ```sh
 npm run build                      # type-check and build into dist/
-npm run check                      # interpolation self-check
+npm run check                      # interpolation and fight detection self-checks
 npm run check -- path/to/match.dem # also parse a real replay and sanity-check the result
 ```
 
@@ -48,9 +50,10 @@ npm run check -- path/to/match.dem # also parse a real replay and sanity-check t
 .dem file ──▶ Web Worker ──▶ ReplayParser ──▶ Replay timeline ──▶ Three.js scene, minimap, timeline
 ```
 
-- `src/replay/types.ts` defines the normalized `Replay` timeline: per-hero typed arrays of position, view angles and health at a fixed sample rate, plus kills and objectives. It also defines the `ReplayParser` interface.
+- `src/replay/types.ts` defines the normalized `Replay` timeline: per-hero typed arrays of position, view angles and health at a fixed sample rate, plus kills, hits between heroes, ability casts and objectives. It also defines the `ReplayParser` interface.
 - `src/replay/deadem.ts` implements `ReplayParser` with [`@deademx/deadlock`](https://www.npmjs.com/package/@deademx/deadlock), the current name of the `deadem` npm package.
 - `src/replay/worker.ts` is the only file that names a backend. A Rust parser compiled to WASM ([boon](https://github.com/pnxenopoulos/boon) or [source2-demo](https://github.com/Rupas1k/source2-demo)) can replace it by implementing the same interface.
+- `src/replay/fights.ts` finds fights in a `Replay`: stretches where heroes lose health with an enemy hero close by.
 - `src/viewer/` renders a `Replay` and knows nothing about demo files. `src/viewer/map.ts` loads the map and `src/viewer/heroModel.ts` the heroes.
 
 ## Game assets
@@ -59,13 +62,15 @@ npm run check -- path/to/match.dem # also parse a real replay and sanity-check t
 
 `public/game/heroes/<hero id>.glb` holds each released hero: the model simplified and flat-colored the same way, with its idle, eight-way run and sprint animations on the body bones only.
 
+`public/game/abilities.json` maps each ability and item's internal name to its English name, from the game's localization files.
+
 To re-export them after a game update, download `cli-windows-x64.zip` (or the build for your OS) from the [Source2Viewer releases](https://github.com/ValveResourceFormat/ValveResourceFormat/releases), unzip it, then run:
 
 ```sh
 npm run export-assets -- --game "D:/SteamLibrary/steamapps/common/Deadlock" --cli path/to/Source2Viewer-CLI.exe
 ```
 
-Add `--only map` or `--only heroes` to export one part. The map takes about 15 minutes and the heroes about a minute each. The export needs about 5 GiB of free disk space and up to 8 GiB of free memory.
+Add `--only map`, `--only heroes` or `--only abilities` to export one part. The map takes about 15 minutes and the heroes about a minute each. The export needs about 5 GiB of free disk space and up to 8 GiB of free memory.
 
 ## Deploying
 
@@ -76,7 +81,7 @@ Add `--only map` or `--only heroes` to export one part. The map takes about 15 m
 1. Replay playback on a placeholder map (done)
 2. Real map geometry as Draco-compressed glTF (done, with material colors)
 3. Hero models with velocity-driven animations (done)
-4. Ability effects and fight markers
+4. Ability effects and fight markers (done, as hit tracers and ability names)
 
 Also planned: swapping the JavaScript parser for a Rust parser compiled to WASM.
 

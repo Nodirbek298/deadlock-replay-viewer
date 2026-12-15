@@ -24,6 +24,23 @@ export interface Kill {
   killer: number;
 }
 
+/** Damage one hero dealt another within one sample. */
+export interface Hit {
+  tick: number;
+  /** Indices into Replay.heroes. */
+  attacker: number;
+  victim: number;
+  damage: number;
+}
+
+export interface Cast {
+  tick: number;
+  /** Index into Replay.heroes. */
+  hero: number;
+  /** The game's internal name, e.g. citadel_ability_chrono_pulse_grenade. */
+  ability: string;
+}
+
 export interface Objective {
   kind: string;
   team: Team;
@@ -43,6 +60,10 @@ export interface Replay {
   clock: Float32Array;
   heroes: HeroTrack[];
   kills: Kill[];
+  /** In order of tick. */
+  hits: Hit[];
+  /** Signature abilities only, in order of tick. */
+  casts: Cast[];
   objectives: Objective[];
 }
 

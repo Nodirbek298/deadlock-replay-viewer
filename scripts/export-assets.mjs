@@ -1,13 +1,13 @@
-// Exports the Deadlock map and hero models from a local install to public/game/ with
+// Exports the Deadlock map, hero models and ability names from a local install to public/game/ with
 // Source2Viewer-CLI (https://github.com/ValveResourceFormat/ValveResourceFormat).
 //
-//   npm run export-assets -- --game "<Steam>/steamapps/common/Deadlock" --cli <path to Source2Viewer-CLI> [--map dl_midtown] [--only map|heroes]
+//   npm run export-assets -- --game "<Steam>/steamapps/common/Deadlock" --cli <path to Source2Viewer-CLI> [--map dl_midtown] [--only map|heroes|abilities]
 //
 // Textured, the map is several GiB and each hero hundreds of MiB. Instead every material
 // becomes the average color of its color texture, and meshes are simplified.
 
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, readSync, rmSync, statSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, readSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, join, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
@@ -61,7 +61,8 @@ function fail(message) {
 if (!options.game) fail('Pass --game <Deadlock install directory> or set DEADLOCK_DIR.');
 const citadel = join(options.game, 'game', 'citadel');
 if (!existsSync(citadel)) fail(`Not a Deadlock install: ${citadel} does not exist.`);
-if (options.only && !['map', 'heroes'].includes(options.only)) fail('--only takes "map" or "heroes".');
+const PARTS = { map: exportMap, heroes: exportHeroes, abilities: exportAbilityNames };
+if (options.only && !(options.only in PARTS)) fail(`--only takes one of: ${Object.keys(PARTS).join(', ')}.`);
 
 const mapPackage = join(citadel, 'maps', `${options.map}.vpk`);
 if (!existsSync(mapPackage)) {
@@ -420,7 +421,24 @@ async function slimHero(document) {
   await document.transform(prune(), quantize(), meshopt({ encoder: MeshoptEncoder, level: 'high' }));
 }
 
-for (const [part, run] of [['map', exportMap], ['heroes', exportHeroes]]) {
+/** Writes public/game/abilities.json: the English name of every ability and item, by internal name. */
+async function exportAbilityNames(temp) {
+  runCli(['--input', assetPackage, '--vpk_filepath', 'scripts/abilities.vdata_c', '--decompile', '--output', temp], { quiet: true });
+  const keys = readFileSync(join(temp, 'scripts', 'abilities.vdata'), 'utf8').matchAll(/^\t(\w+) =\s*$/gm);
+  const localization = join(citadel, 'resource', 'localization');
+  const strings = new Map();
+  for (const file of ['citadel_heroes/citadel_heroes_english.txt', 'citadel_gc_mod_names/citadel_gc_mod_names_english.txt']) {
+    for (const [, key, value] of readFileSync(join(localization, file), 'utf8').matchAll(/^\s*"([^"]+)"\s+"([^"]*)"/gm)) {
+      strings.set(key.toLowerCase(), value);
+    }
+  }
+  const names = Object.fromEntries([...keys].flatMap(([, key]) => (strings.get(key) ? [[key, strings.get(key)]] : [])));
+  const file = join(output, 'abilities.json');
+  writeFileSync(file, `${JSON.stringify(names, null, 0)}\n`);
+  console.log(`Wrote ${file} (${Object.keys(names).length} names)`);
+}
+
+for (const [part, run] of Object.entries(PARTS)) {
   if (options.only && options.only !== part) continue;
   const temp = mkdtempSync(join(tmpdir(), 'deadlock-export-'));
   try {

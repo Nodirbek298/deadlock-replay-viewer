@@ -2,7 +2,7 @@ import { InterceptorStage, Logger, MessagePacketType, Parser, ParserConfiguratio
 import type { Entity } from '@deademx/deadlock';
 
 import { HERO_NAMES } from './heroNames.ts';
-import type { Kill, Objective, Replay, ReplayParser, Team } from './types.ts';
+import type { Cast, Hit, Kill, Objective, Replay, ReplayParser, Team } from './types.ts';
 
 // 16 samples per second at the 64-tick server rate; the viewer interpolates between them.
 const TICKS_PER_SAMPLE = 4;
@@ -46,6 +46,8 @@ export const deademParser: ReplayParser = {
           MessagePacketType.SVC_PACKET_ENTITIES,
           MessagePacketType.CITADEL_USER_MESSAGE_HERO_KILLED,
           MessagePacketType.CITADEL_USER_MESSAGE_BOSS_KILLED,
+          MessagePacketType.CITADEL_USER_MESSAGE_DAMAGE,
+          MessagePacketType.CITADEL_USER_MESSAGE_IMPORTANT_ABILITY_USED,
         ],
         entityClasses: [
           'CCitadelGameRulesProxy',
@@ -63,6 +65,9 @@ export const deademParser: ReplayParser = {
     const liveObjectives = new Map<number, Objective>();
     const clock: number[] = [];
     const kills: Kill[] = [];
+    const hits: Hit[] = [];
+    const lastHit = new Map<number, Hit>();
+    const casts: Cast[] = [];
     const objectives: Objective[] = [];
     let tick = 0;
 
@@ -78,10 +83,12 @@ export const deademParser: ReplayParser = {
       return atUpdate + (demo.serverTick - updateTick) * demo.server.tickInterval;
     };
 
-    const heroOfPawn = (pawnIndex: number) => {
-      const pawn = demo.getEntity(pawnIndex);
+    /** Index into tracks of the hero whose pawn has this entity index, or -1 for anything else. */
+    const heroOfPawn = (pawnIndex: number | undefined) => {
+      const pawn = pawnIndex === undefined ? null : demo.getEntity(pawnIndex);
+      if (pawn?.class.name !== 'CCitadelPlayerPawn') return -1;
       // m_hController is cleared while the hero is dead; the owner handle is not.
-      const controller = pawn && demo.getEntityByHandle(pawn.getField<number>('m_hOwnerEntity')!);
+      const controller = demo.getEntityByHandle(pawn.getField<number>('m_hOwnerEntity')!);
       return controller ? tracks.indexOf(trackByController.get(controller.index)!) : -1;
     };
 
@@ -151,6 +158,26 @@ export const deademParser: ReplayParser = {
         const { entindexVictim, entindexScorer, entindexAttacker } = messagePacket.data;
         const victim = heroOfPawn(entindexVictim);
         if (victim >= 0) kills.push({ tick, victim, killer: heroOfPawn(entindexScorer ?? entindexAttacker) });
+      } else if (messagePacket.is(MessagePacketType.CITADEL_USER_MESSAGE_DAMAGE)) {
+        const { entindexAttacker, entindexVictim, damage } = messagePacket.data;
+        const attacker = heroOfPawn(entindexAttacker);
+        const victim = heroOfPawn(entindexVictim);
+        if (attacker < 0 || victim < 0 || attacker === victim || !damage) return;
+        // Weapons hit many times a second; one hit per pair per sample is plenty to draw.
+        const key = attacker * 64 + victim;
+        const previous = lastHit.get(key);
+        if (previous && Math.floor(previous.tick / TICKS_PER_SAMPLE) === Math.floor(tick / TICKS_PER_SAMPLE)) {
+          previous.damage += damage;
+        } else {
+          const hit = { tick, attacker, victim, damage };
+          hits.push(hit);
+          lastHit.set(key, hit);
+        }
+      } else if (messagePacket.is(MessagePacketType.CITADEL_USER_MESSAGE_IMPORTANT_ABILITY_USED)) {
+        const { caster, abilityName } = messagePacket.data;
+        const pawn = demo.getEntityByHandle(caster);
+        const hero = pawn ? heroOfPawn(pawn.index) : -1;
+        if (hero >= 0 && abilityName) casts.push({ tick, hero, ability: abilityName });
       } else if (messagePacket.is(MessagePacketType.CITADEL_USER_MESSAGE_BOSS_KILLED)) {
         const entity = demo.getEntityByHandle(messagePacket.data.entityKilled);
         const objective = entity && liveObjectives.get(entity.index);
@@ -198,6 +225,8 @@ export const deademParser: ReplayParser = {
           maxHealth: new Uint16Array(track.maxHealth),
         })),
         kills,
+        hits,
+        casts,
         objectives,
       };
     } finally {

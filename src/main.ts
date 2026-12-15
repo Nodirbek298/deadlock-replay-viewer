@@ -1,5 +1,7 @@
 import './style.css';
 
+import { findFights } from './replay/fights.ts';
+import type { Fight } from './replay/fights.ts';
 import { formatClock, sampleHero } from './replay/sample.ts';
 import type { Object3D } from 'three';
 
@@ -69,11 +71,12 @@ function start(next: Replay) {
   scrub.max = String(lastTick);
   // The canvas must be laid out before the minimap reads its size.
   document.body.dataset.state = 'ready';
-  view = createView(viewport, replay, select);
+  const fights = findFights(replay);
+  view = createView(viewport, replay, fights, select);
   view.setMap(map);
-  drawMinimap = createMinimap(minimap, replay);
+  drawMinimap = createMinimap(minimap, replay, fights);
   buildRoster(replay);
-  buildMarkers(replay);
+  buildMarkers(replay, fights);
   setPlaying(true);
 }
 
@@ -103,7 +106,7 @@ function buildRoster({ heroes }: Replay) {
   );
 }
 
-function buildMarkers({ heroes, kills, objectives, tickRate }: Replay) {
+function buildMarkers({ heroes, kills, objectives, tickRate }: Replay, fights: Fight[]) {
   const marker = (at: number, className: string, scoringTeam: number, text: string) => {
     const button = el('button');
     button.className = className;
@@ -117,6 +120,16 @@ function buildMarkers({ heroes, kills, objectives, tickRate }: Replay) {
   const describe = (index: number) => (heroes[index] ? `${heroes[index].hero} (${heroes[index].player})` : 'The map');
 
   markers.replaceChildren(
+    ...fights.map((fight) => {
+      const button = marker(
+        fight.startTick,
+        'fight',
+        fight.damage[0] < fight.damage[1] ? 0 : 1,
+        `Fight: ${fight.heroes.length} heroes, ${fight.kills.length} kills`,
+      );
+      button.style.width = `${(100 * (fight.endTick - fight.startTick)) / lastTick}%`;
+      return button;
+    }),
     ...kills.map((kill) =>
       marker(kill.tick, 'kill', 1 - heroes[kill.victim].team, `${describe(kill.killer)} killed ${describe(kill.victim)}`),
     ),

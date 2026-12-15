@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import { openAsBlob } from 'node:fs';
 
 import { deademParser } from '../src/replay/deadem.ts';
+import { findFights } from '../src/replay/fights.ts';
 import { formatClock, sampleHero } from '../src/replay/sample.ts';
 import type { HeroState } from '../src/replay/sample.ts';
 import type { HeroTrack, Replay } from '../src/replay/types.ts';
@@ -27,6 +28,8 @@ const synthetic: Replay = {
   clock: new Float32Array(4),
   heroes: [hero],
   kills: [],
+  hits: [],
+  casts: [],
   objectives: [],
 };
 
@@ -41,6 +44,32 @@ assert.equal(formatClock(75), '1:15');
 assert.equal(formatClock(-30), '-0:30');
 console.log('interpolation ok');
 
+// Two enemies trade at close range until one dies; a third hero, alone, takes damage far away.
+const samples = 40;
+const track = (team: number, x: number, health: (i: number) => number): HeroTrack => ({
+  player: '', heroId: 1, hero: '', team,
+  pos: new Float32Array(samples * 3).map((_, k) => (k % 3 === 0 ? x : 0)),
+  ang: new Float32Array(samples * 2),
+  health: new Uint16Array(samples).map((_, i) => health(i)),
+  maxHealth: new Uint16Array(samples).fill(3000),
+});
+const duel: Replay = {
+  ...synthetic,
+  sampleCount: samples,
+  clock: new Float32Array(samples),
+  heroes: [
+    track(0, 0, (i) => Math.max(0, 3000 - i * 200)),
+    track(1, 600, () => 3000),
+    track(1, 9000, (i) => 3000 - i * 50),
+  ],
+  kills: [{ tick: 15 * 4, victim: 0, killer: 1 }],
+};
+const fights = findFights(duel);
+assert.equal(fights.length, 1, 'one fight');
+assert.deepEqual(fights[0].heroes, [0, 1], 'the lone hero is not in it');
+assert.deepEqual(fights[0].kills, [0]);
+console.log('fights ok');
+
 const demoPath = process.argv[2];
 if (demoPath) {
   const started = performance.now();
@@ -53,7 +82,7 @@ if (demoPath) {
     const alive = h.health.reduce((count, hp) => count + (hp > 0 ? 1 : 0), 0);
     console.log(`  team ${h.team}  ${h.hero.padEnd(14)} ${h.player.padEnd(24)} alive ${((100 * alive) / replay.sampleCount).toFixed(0)}%`);
   }
-  console.log(`  ${replay.kills.length} kills, ${replay.objectives.length} objectives`);
+  console.log(`  ${replay.kills.length} kills, ${replay.objectives.length} objectives, ${findFights(replay).length} fights, ${replay.hits.length} hits, ${replay.casts.length} casts`);
 
   assert.ok(replay.sampleCount > 100);
   assert.ok(replay.heroes.length >= 2);

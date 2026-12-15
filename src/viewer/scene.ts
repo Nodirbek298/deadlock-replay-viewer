@@ -297,6 +297,8 @@ export function createView(container: HTMLElement, replay: Replay, fights: Fight
       resize.disconnect();
       controls.dispose();
       renderer.dispose();
+      // Frees the GPU copy of the map now rather than whenever the browser collects the context.
+      renderer.forceContextLoss();
       container.replaceChildren();
     },
   };

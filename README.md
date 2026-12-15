@@ -9,7 +9,7 @@ A 3D viewer for Deadlock `.dem` replay files that runs entirely in the browser. 
 - Drag and drop a `.dem` file, or pick one with the file dialog
 - The real map, with each surface in its material's average color
 - Team-colored blocks for Guardians, Walkers, Shrines, Patrons and the Mid Boss, placed from the replay itself
-- Heroes as team-colored capsules with hero name, player name and health, interpolated between samples, and visible through walls
+- Animated hero models on team-colored rings, running, sprinting or idle by how they move, with hero name, player name and health, and visible through walls
 - Free orbit camera, and a follow camera on any hero
 - Timeline with play/pause, scrubbing, 0.5× to 8× speed, and markers for kills and destroyed objectives
 - Minimap overlay
@@ -51,19 +51,21 @@ npm run check -- path/to/match.dem # also parse a real replay and sanity-check t
 - `src/replay/types.ts` defines the normalized `Replay` timeline: per-hero typed arrays of position, view angles and health at a fixed sample rate, plus kills and objectives. It also defines the `ReplayParser` interface.
 - `src/replay/deadem.ts` implements `ReplayParser` with [`@deademx/deadlock`](https://www.npmjs.com/package/@deademx/deadlock), the current name of the `deadem` npm package.
 - `src/replay/worker.ts` is the only file that names a backend. A Rust parser compiled to WASM ([boon](https://github.com/pnxenopoulos/boon) or [source2-demo](https://github.com/Rupas1k/source2-demo)) can replace it by implementing the same interface.
-- `src/viewer/` renders a `Replay` and knows nothing about demo files. `src/viewer/map.ts` loads the map.
+- `src/viewer/` renders a `Replay` and knows nothing about demo files. `src/viewer/map.ts` loads the map and `src/viewer/heroModel.ts` the heroes.
 
-## Map
+## Game assets
 
-`public/game/map.glb` is the map's visible geometry, simplified, cropped to the playable area and Draco-compressed, in the same coordinates as the replay. Each surface carries the average color of its material's color texture as a vertex color. To re-export it after a game update, download `cli-windows-x64.zip` (or the build for your OS) from the [Source2Viewer releases](https://github.com/ValveResourceFormat/ValveResourceFormat/releases), unzip it, then run:
+`public/game/map.glb` is the map's visible geometry, simplified, cropped to the playable area and Draco-compressed, in the same coordinates as the replay. Each surface carries the average color of its material's color texture as a vertex color.
+
+`public/game/heroes/<hero id>.glb` holds each released hero: the model simplified and flat-colored the same way, with its idle, eight-way run and sprint animations on the body bones only.
+
+To re-export them after a game update, download `cli-windows-x64.zip` (or the build for your OS) from the [Source2Viewer releases](https://github.com/ValveResourceFormat/ValveResourceFormat/releases), unzip it, then run:
 
 ```sh
-node scripts/export-assets.mjs --game "D:/SteamLibrary/steamapps/common/Deadlock" --cli path/to/Source2Viewer-CLI.exe
+npm run export-assets -- --game "D:/SteamLibrary/steamapps/common/Deadlock" --cli path/to/Source2Viewer-CLI.exe
 ```
 
-This takes about 15 minutes and needs about 5 GiB of free disk space and a few GiB of free memory.
-
-`--heroes` also exports hero models for stage 3. That part is untested.
+Add `--only map` or `--only heroes` to export one part. The map takes about 15 minutes and the heroes about a minute each. The export needs about 5 GiB of free disk space and up to 8 GiB of free memory.
 
 ## Deploying
 
@@ -73,7 +75,7 @@ This takes about 15 minutes and needs about 5 GiB of free disk space and a few G
 
 1. Replay playback on a placeholder map (done)
 2. Real map geometry as Draco-compressed glTF (done, with material colors)
-3. Hero models with velocity-driven animations
+3. Hero models with velocity-driven animations (done)
 4. Ability effects and fight markers
 
 Also planned: swapping the JavaScript parser for a Rust parser compiled to WASM.

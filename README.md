@@ -8,7 +8,8 @@ A 3D viewer for Deadlock `.dem` replay files that runs entirely in the browser. 
 
 - Drag and drop a `.dem` file, or pick one with the file dialog
 - The real map with its own textures and ambient occlusion, under a golden-hour sky
-- Team-colored blocks for Guardians, Walkers, Shrines, Patrons and the Mid Boss, placed from the replay itself
+- The game's own models for Guardians, Walkers, Base Guardians, Shrines, Patrons and the Mid Boss, idling on team-colored rings, placed and turned from the replay itself
+- Zipline cables, team-colored, traced from the replay's zipline nodes and faintly visible through buildings
 - Animated hero models on team-colored rings, running, sprinting or idle by how they move, with hero name, player name, health and souls, and visible through walls
 - Tracers and floating damage numbers for every hit one hero lands on another, and the name of each ability or item a hero uses
 - Fights found from where heroes take damage, circled on the map and minimap and marked on the timeline
@@ -54,13 +55,15 @@ npm run check -- path/to/match.dem # also parse a real replay and sanity-check t
 - `src/replay/deadem.ts` implements `ReplayParser` with [`@deademx/deadlock`](https://www.npmjs.com/package/@deademx/deadlock), the current name of the `deadem` npm package.
 - `src/replay/worker.ts` is the only file that names a backend. Another parser can replace it by implementing the same interface.
 - `src/replay/fights.ts` finds fights in a `Replay`: stretches where heroes lose health with an enemy hero close by.
-- `src/viewer/` renders a `Replay` and knows nothing about demo files. `src/viewer/map.ts` loads the map and `src/viewer/heroModel.ts` the heroes.
+- `src/viewer/` renders a `Replay` and knows nothing about demo files. `src/viewer/map.ts` loads the map and `src/viewer/heroModel.ts` the hero and objective models.
 
 ## Game assets
 
 `public/game/map.glb` is the map's visible geometry, simplified, cropped to the playable area and Draco-compressed, in the same coordinates as the replay. Each material keeps its color texture, scaled down to 256 pixels as WebP, with its tint as a vertex color.
 
 `public/game/heroes/<hero id>.glb` holds each released hero: the model simplified, with its color textures as 512-pixel WebP, with its idle, eight-way run and sprint animations on the body bones only.
+
+`public/game/objectives/<name>.glb` holds each objective's model the same way, with its idle animation; Base Guardians, Shrines and Patrons have one per team.
 
 `public/game/abilities.json` maps each ability and item's internal name to its English name, from the game's localization files.
 

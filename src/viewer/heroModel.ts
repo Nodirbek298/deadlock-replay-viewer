@@ -38,8 +38,12 @@ export async function createHeroModel(heroId: number, scale: number, xray: THREE
   if (!gltf) return null;
 
   const model = clone(gltf.scene);
+  const meshes: THREE.SkinnedMesh[] = [];
   model.traverse((object) => {
-    if (!(object instanceof THREE.SkinnedMesh)) return;
+    if (object instanceof THREE.SkinnedMesh) meshes.push(object);
+  });
+  if (!meshes.length) return null;
+  for (const object of meshes) {
     // Bounds do not follow the animation.
     object.frustumCulled = false;
     const ghost = new THREE.SkinnedMesh(object.geometry, xray);
@@ -47,7 +51,7 @@ export async function createHeroModel(heroId: number, scale: number, xray: THREE
     ghost.frustumCulled = false;
     ghost.renderOrder = 1;
     object.parent!.add(ghost);
-  });
+  }
 
   // glTF (x, y, z) is Source (y, z, x) in meters.
   const units = scale / 0.0254;

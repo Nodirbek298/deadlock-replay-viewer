@@ -7,7 +7,7 @@ A 3D viewer for Deadlock `.dem` replay files that runs entirely in the browser. 
 ## Features
 
 - Drag and drop a `.dem` file, or pick one with the file dialog
-- The real map, with each surface in its material's average color
+- The real map with its own textures, under a golden-hour sky
 - Team-colored blocks for Guardians, Walkers, Shrines, Patrons and the Mid Boss, placed from the replay itself
 - Animated hero models on team-colored rings, running, sprinting or idle by how they move, with hero name, player name, health and souls, and visible through walls
 - Tracers and floating damage numbers for every hit one hero lands on another, and the name of each ability or item a hero uses
@@ -58,9 +58,9 @@ npm run check -- path/to/match.dem # also parse a real replay and sanity-check t
 
 ## Game assets
 
-`public/game/map.glb` is the map's visible geometry, simplified, cropped to the playable area and Draco-compressed, in the same coordinates as the replay. Each surface carries the average color of its material's color texture as a vertex color.
+`public/game/map.glb` is the map's visible geometry, simplified, cropped to the playable area and Draco-compressed, in the same coordinates as the replay. Each material keeps its color texture, scaled down to 256 pixels as WebP, with its tint as a vertex color.
 
-`public/game/heroes/<hero id>.glb` holds each released hero: the model simplified and flat-colored the same way, with its idle, eight-way run and sprint animations on the body bones only.
+`public/game/heroes/<hero id>.glb` holds each released hero: the model simplified, with its color textures as 512-pixel WebP, with its idle, eight-way run and sprint animations on the body bones only.
 
 `public/game/abilities.json` maps each ability and item's internal name to its English name, from the game's localization files.
 
@@ -79,7 +79,7 @@ Add `--only map`, `--only heroes` or `--only abilities` to export one part. The 
 ## Roadmap
 
 1. Replay playback on a placeholder map (done)
-2. Real map geometry as Draco-compressed glTF (done, with material colors)
+2. Real map geometry as Draco-compressed glTF (done, with material textures)
 3. Hero models with velocity-driven animations (done)
 4. Ability effects and fight markers (done, as hit tracers and ability names)
 

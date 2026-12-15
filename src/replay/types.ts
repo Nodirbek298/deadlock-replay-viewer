@@ -14,6 +14,8 @@ export interface HeroTrack {
   /** 0 while dead or not yet spawned. */
   health: Uint16Array;
   maxHealth: Uint16Array;
+  /** Souls earned so far (net worth), per sample. */
+  souls: Uint32Array;
 }
 
 export interface Kill {

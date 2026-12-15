@@ -13,7 +13,7 @@ self.onmessage = async ({ data: file }: MessageEvent<Blob>) => {
       const next = Math.floor(fraction * 100);
       if (next !== percent) post({ type: 'progress', percent: (percent = next) });
     });
-    const arrays = [replay.clock, ...replay.heroes.flatMap((h) => [h.pos, h.ang, h.health, h.maxHealth])];
+    const arrays = [replay.clock, ...replay.heroes.flatMap((h) => [h.pos, h.ang, h.health, h.maxHealth, h.souls])];
     post({ type: 'done', replay }, arrays.map((array) => array.buffer));
   } catch (error) {
     post({ type: 'error', message: error instanceof Error ? error.message : String(error) });

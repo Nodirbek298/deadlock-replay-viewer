@@ -20,6 +20,7 @@ const hero: HeroTrack = {
   ang: new Float32Array([0, 350, 0, 10, 0, 10, 0, 10]),
   health: new Uint16Array([500, 400, 300, 0]),
   maxHealth: new Uint16Array([500, 500, 500, 500]),
+  souls: new Uint32Array(4),
 };
 const synthetic: Replay = {
   tickRate: 64,
@@ -52,6 +53,7 @@ const track = (team: number, x: number, health: (i: number) => number): HeroTrac
   ang: new Float32Array(samples * 2),
   health: new Uint16Array(samples).map((_, i) => health(i)),
   maxHealth: new Uint16Array(samples).fill(3000),
+  souls: new Uint32Array(samples),
 });
 const duel: Replay = {
   ...synthetic,
@@ -91,6 +93,8 @@ if (demoPath) {
     assert.equal(h.pos.length, replay.sampleCount * 3);
     assert.equal(h.ang.length, replay.sampleCount * 2);
     assert.equal(h.health.length, replay.sampleCount);
+    assert.equal(h.souls.length, replay.sampleCount);
+    assert.ok(h.souls[replay.sampleCount - 1] > 0, `${h.hero} earns souls`);
     assert.ok(h.pos.every((v) => Math.abs(v) < 16384), `${h.hero} stays inside the world`);
     assert.ok(h.health.some((hp) => hp > 0), `${h.hero} is alive at some point`);
   }

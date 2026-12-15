@@ -36,6 +36,7 @@ interface TrackBuilder {
   ang: number[];
   health: number[];
   maxHealth: number[];
+  souls: number[];
 }
 
 export const deademParser: ReplayParser = {
@@ -111,6 +112,7 @@ export const deademParser: ReplayParser = {
             ang: new Array(n * 2).fill(0),
             health: new Array(n).fill(0),
             maxHealth: new Array(n).fill(0),
+            souls: new Array(n).fill(0),
           };
           trackByController.set(controller.index, track);
           tracks.push(track);
@@ -123,6 +125,7 @@ export const deademParser: ReplayParser = {
         track.ang.push(eye?.[0] ?? 0, eye?.[1] ?? 0);
         track.health.push(alive ? (controller.getField<number>('m_PlayerDataGlobal.m_iHealth') ?? 0) : 0);
         track.maxHealth.push(controller.getField<number>('m_PlayerDataGlobal.m_iHealthMax') ?? 0);
+        track.souls.push(controller.getField<number>('m_PlayerDataGlobal.m_iGoldNetWorth') ?? 0);
       }
 
       // A hero without a pawn (disconnected, mid hero swap) holds its last position, dead.
@@ -132,6 +135,7 @@ export const deademParser: ReplayParser = {
         track.ang.push(...(n ? track.ang.slice(-2) : [0, 0]));
         track.health.push(0);
         track.maxHealth.push(0);
+        track.souls.push(n ? track.souls[n - 1] : 0);
       }
 
       for (const className in OBJECTIVE_KINDS) {
@@ -223,6 +227,7 @@ export const deademParser: ReplayParser = {
           ang: new Float32Array(track.ang),
           health: new Uint16Array(track.health),
           maxHealth: new Uint16Array(track.maxHealth),
+          souls: new Uint32Array(track.souls),
         })),
         kills,
         hits,

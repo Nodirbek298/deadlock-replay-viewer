@@ -8,6 +8,7 @@ export interface HeroState {
   yaw: number;
   health: number;
   maxHealth: number;
+  souls: number;
 }
 
 // Faster than any hero moves; a bigger jump between samples is a teleport or respawn.
@@ -36,6 +37,7 @@ export function sampleHero(replay: Replay, hero: HeroTrack, tick: number, out: H
   out.yaw = ang[a * 2 + 1] + yawDelta * t;
   out.health = health[a];
   out.maxHealth = hero.maxHealth[a];
+  out.souls = hero.souls[a];
   return out;
 }
 

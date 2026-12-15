@@ -1,10 +1,10 @@
-// Exports the Deadlock map from a local install to public/game/map.glb with
+// Exports the Deadlock map and hero models from a local install to public/game/ with
 // Source2Viewer-CLI (https://github.com/ValveResourceFormat/ValveResourceFormat).
 //
-//   node scripts/export-assets.mjs --game "<Steam>/steamapps/common/Deadlock" --cli <path to Source2Viewer-CLI> [--map dl_midtown] [--heroes]
+//   npm run export-assets -- --game "<Steam>/steamapps/common/Deadlock" --cli <path to Source2Viewer-CLI> [--map dl_midtown] [--only map|heroes]
 //
-// Textured, the map is several GiB. Instead each surface gets the average color of its
-// material's color texture as a vertex color, and the meshes are simplified.
+// Textured, the map is several GiB and each hero hundreds of MiB. Instead every material
+// becomes the average color of its color texture, and meshes are simplified.
 
 import { spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, readSync, rmSync, statSync } from 'node:fs';
@@ -14,17 +14,19 @@ import { parseArgs } from 'node:util';
 import { inflateSync } from 'node:zlib';
 
 import { Document, NodeIO } from '@gltf-transform/core';
-import { KHRDracoMeshCompression } from '@gltf-transform/extensions';
-import { draco, weld } from '@gltf-transform/functions';
+import { ALL_EXTENSIONS, KHRDracoMeshCompression } from '@gltf-transform/extensions';
+import { dedup, draco, meshopt, prune, quantize, resample, simplify, weld } from '@gltf-transform/functions';
 import draco3d from 'draco3dgltf';
-import { MeshoptSimplifier } from 'meshoptimizer';
+import { MeshoptDecoder, MeshoptEncoder, MeshoptSimplifier } from 'meshoptimizer';
+
+import { HERO_NAMES } from '../src/replay/heroNames.ts';
 
 const { values: options } = parseArgs({
   options: {
     game: { type: 'string', default: process.env.DEADLOCK_DIR },
     cli: { type: 'string', default: 'Source2Viewer-CLI' },
     map: { type: 'string', default: 'dl_midtown' },
-    heroes: { type: 'boolean', default: false },
+    only: { type: 'string' },
   },
 });
 
@@ -41,6 +43,16 @@ const FOLIAGE = [0.05, 0.12, 0.03];
 // Leaf cards do not simplify; this fraction of them is kept.
 const FOLIAGE_KEPT = 0.5;
 
+// Hero clips the viewer plays, by the name it plays them under.
+const HERO_CLIPS = {
+  idle: 'primary_stand_idle',
+  sprint: 'primary_sprint_n',
+  ...Object.fromEntries(['n', 'ne', 'e', 'se', 's', 'sw', 'w', 'nw'].map((d) => [`run_${d}`, `primary_run_${d}`])),
+};
+// Bones that read at replay distance; face, finger and cloth bones are dropped from the clips.
+const HERO_BODY = /^(pelvis|spine_\d|neck_\d|head$|clavicle_|arm_|hand_|leg_|ankle_|ball_|weapon)/;
+const HERO_TRIANGLES = 0.06;
+
 function fail(message) {
   console.error(message);
   process.exit(1);
@@ -49,6 +61,7 @@ function fail(message) {
 if (!options.game) fail('Pass --game <Deadlock install directory> or set DEADLOCK_DIR.');
 const citadel = join(options.game, 'game', 'citadel');
 if (!existsSync(citadel)) fail(`Not a Deadlock install: ${citadel} does not exist.`);
+if (options.only && !['map', 'heroes'].includes(options.only)) fail('--only takes "map" or "heroes".');
 
 const mapPackage = join(citadel, 'maps', `${options.map}.vpk`);
 if (!existsSync(mapPackage)) {
@@ -73,8 +86,9 @@ function runCli(args, { quiet = false } = {}) {
 // Color textures are sRGB; vertex colors are linear.
 const toLinear = (c) => (c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4);
 
-/** Decodes an 8-bit, non-interlaced PNG, which is what Source2Viewer writes. */
+/** Decodes an 8-bit, non-interlaced PNG, which is what Source2Viewer writes. Null for anything else. */
 function decodePng(file) {
+  if (file.readUInt32BE(0) !== 0x89504e47) return null;
   let pos = 8, width, height, depth, colorType;
   const idat = [];
   while (pos < file.length) {
@@ -102,6 +116,19 @@ function decodePng(file) {
   return { width, height, channels, data };
 }
 
+/** Average linear color of a decoded image. Cutout images skip transparent texels, or leaf cards come out white. */
+function averageColor(image, cutout) {
+  const step = Math.max(1, Math.floor((image.width * image.height) / 65536));
+  const sum = [0, 0, 0];
+  let count = 0;
+  for (let i = 0; i < image.width * image.height; i += step) {
+    if (cutout && image.channels === 4 && image.data[i * 4 + 3] < 128) continue;
+    count++;
+    for (let k = 0; k < 3; k++) sum[k] += toLinear(image.data[i * image.channels + Math.min(k, image.channels - 1)] / 255);
+  }
+  return count ? sum.map((v) => v / count) : null;
+}
+
 /** The material's average color, linear RGB, and whether it is tinted by vertex colors. */
 function materialColor(vmatFile, root, key) {
   const text = readFileSync(vmatFile, 'utf8');
@@ -112,17 +139,7 @@ function materialColor(vmatFile, root, key) {
   let rgb = vector('TextureColor\\w*')?.slice(0, 3).map(toLinear);
   const image = texture && existsSync(join(root, texture)) && decodePng(readFileSync(join(root, texture)));
   if (image) {
-    // Average over opaque texels only, or leaf cards come out white.
-    const cutout = image.channels === 4 && /"F_(ALPHA_TEST|TRANSLUCENT)"\s+"1"/.test(text);
-    const step = Math.max(1, Math.floor((image.width * image.height) / 65536));
-    const sum = [0, 0, 0];
-    let count = 0;
-    for (let i = 0; i < image.width * image.height; i += step) {
-      if (cutout && image.data[i * 4 + 3] < 128) continue;
-      count++;
-      for (let k = 0; k < 3; k++) sum[k] += toLinear(image.data[i * image.channels + Math.min(k, image.channels - 1)] / 255);
-    }
-    if (count) rgb = sum.map((s) => s / count);
+    rgb = averageColor(image, /"F_(ALPHA_TEST|TRANSLUCENT)"\s+"1"/.test(text)) ?? rgb;
   } else if (FOLIAGE_MATERIAL.test(key)) {
     rgb = FOLIAGE;
   }
@@ -132,8 +149,7 @@ function materialColor(vmatFile, root, key) {
 /** World-geometry meshes are named after their material, e.g. n0_lr0_agg_merge_wood_rough_01_layer_4_fragment1. */
 const materialKey = (meshName) => meshName.match(/^n\d+_lr\d+_agg_(?:merge|prop)_(.+?)_\d+_fragment\d+$/)?.[1];
 
-const temp = mkdtempSync(join(tmpdir(), 'deadlock-export-'));
-try {
+async function exportMap(temp) {
   runCli(['--input', mapPackage, '--vpk_filepath', `maps/${options.map}.vmap_c`, '--gltf_export_format', 'gltf', '--output', temp]);
   const gltf = JSON.parse(readFileSync(join(temp, 'maps', `${options.map}.gltf`), 'utf8'));
 
@@ -298,20 +314,115 @@ try {
   const file = join(output, 'map.glb');
   await io.write(file, document);
   console.log(`Wrote ${file} (${indexArray.length / 3} triangles, ${(statSync(file).size / 2 ** 20).toFixed(1)} MiB)`);
+}
 
-  // TODO: stage 3 hero models. Untested beyond the CLI options parsing.
-  if (options.heroes) {
-    runCli([
-      '--input', assetPackage,
-      '--vpk_filepath', 'models/heroes',
-      '--vpk_extensions', 'vmdl_c',
-      '--gltf_export_format', 'glb',
-      '--gltf_export_animations',
-      '--gltf_export_materials',
-      '--gltf_textures_adapt',
-      '--output', join(output, 'heroes'),
-    ]);
+/** Exports public/game/heroes/<hero id>.glb: a flat-colored, simplified model with the HERO_CLIPS. */
+async function exportHeroes(temp) {
+  runCli(['--input', assetPackage, '--vpk_filepath', 'scripts/heroes.vdata_c', '--decompile', '--output', temp], { quiet: true });
+  const vdata = readFileSync(join(temp, 'scripts', 'heroes.vdata'), 'utf8');
+  const models = new Map(
+    [...vdata.matchAll(/m_HeroID = (\d+)\s+m_strModelName = resource_name:"([^"]+)"/g)].map(([, id, model]) => [Number(id), model]),
+  );
+
+  await MeshoptEncoder.ready;
+  const io = new NodeIO()
+    .registerExtensions(ALL_EXTENSIONS)
+    .registerDependencies({ 'meshopt.decoder': MeshoptDecoder, 'meshopt.encoder': MeshoptEncoder });
+  const heroOutput = join(output, 'heroes');
+  mkdirSync(heroOutput, { recursive: true });
+
+  for (const [id, name] of Object.entries(HERO_NAMES)) {
+    const model = models.get(Number(id));
+    if (!model) continue;
+    const modelTemp = join(temp, 'model');
+    try {
+      runCli([
+        '--input', assetPackage, '--vpk_filepath', `${model}_c`, '--gltf_export_format', 'glb',
+        '--gltf_export_animations', '--gltf_export_materials', '--output', modelTemp,
+      ], { quiet: true });
+      const document = await io.read(join(modelTemp, model.replace(/\.vmdl$/, '.glb')));
+      await slimHero(document);
+      const file = join(heroOutput, `${id}.glb`);
+      await io.write(file, document);
+      console.log(`Wrote ${file} (${name}, ${(statSync(file).size / 1024).toFixed(0)} KiB)`);
+    } catch (error) {
+      console.warn(`Skipped ${name}: ${error.message}`);
+    } finally {
+      rmSync(modelTemp, { recursive: true, force: true });
+    }
   }
-} finally {
-  rmSync(temp, { recursive: true, force: true });
+}
+
+async function slimHero(document) {
+  const root = document.getRoot();
+  const clipNames = new Map(Object.entries(HERO_CLIPS).map(([clip, source]) => [source, clip]));
+  for (const animation of root.listAnimations()) {
+    if (clipNames.has(animation.getName())) {
+      animation.setName(clipNames.get(animation.getName()));
+      continue;
+    }
+    // Disposing an animation leaves its samplers, and with them their keyframes, alive.
+    for (const sampler of animation.listSamplers()) sampler.dispose();
+    for (const channel of animation.listChannels()) channel.dispose();
+    animation.dispose();
+  }
+  // Ability props such as Abrams's book.
+  for (const node of root.listNodes()) if (/book/i.test(node.getMesh()?.getName() ?? '')) node.dispose();
+
+  for (const material of root.listMaterials()) {
+    const texture = material.getBaseColorTexture();
+    const image = texture?.getImage() && decodePng(Buffer.from(texture.getImage()));
+    const rgb = image && averageColor(image, material.getAlphaMode() !== 'OPAQUE');
+    if (rgb) material.setBaseColorFactor([...rgb.map((c, k) => c * material.getBaseColorFactor()[k]), 1]);
+    material
+      .setBaseColorTexture(null).setNormalTexture(null).setOcclusionTexture(null)
+      .setMetallicRoughnessTexture(null).setEmissiveTexture(null).setEmissiveFactor([0, 0, 0])
+      .setMetallicFactor(0).setRoughnessFactor(1);
+  }
+  for (const mesh of root.listMeshes()) {
+    for (const primitive of mesh.listPrimitives()) {
+      for (const semantic of primitive.listSemantics()) if (/^(TEXCOORD|TANGENT|COLOR|_)/.test(semantic)) primitive.setAttribute(semantic, null);
+    }
+  }
+
+  await MeshoptSimplifier.ready;
+  await document.transform(
+    prune(), dedup(), weld(),
+    simplify({ simplifier: MeshoptSimplifier, ratio: HERO_TRIANGLES, error: 0.01 }),
+    resample(),
+  );
+
+  // Most of a hero's size is per-bone tracks: drop those of small bones and those that hold the rest pose.
+  for (const animation of root.listAnimations()) {
+    for (const channel of animation.listChannels()) {
+      const node = channel.getTargetNode(), path = channel.getTargetPath();
+      const rest = { translation: node.getTranslation(), rotation: node.getRotation(), scale: node.getScale() }[path];
+      let drop = !HERO_BODY.test(node.getName());
+      if (!drop && rest) {
+        const values = channel.getSampler().getOutput().getArray();
+        const tolerance = path === 'translation' ? 1e-3 : 1e-4;
+        drop = true;
+        for (let i = 0; drop && i < values.length; i += rest.length) {
+          // q and -q are the same rotation.
+          const sign = path === 'rotation' && Math.sign(values[i + 3]) !== Math.sign(rest[3]) ? -1 : 1;
+          drop = rest.every((r, k) => Math.abs(values[i + k] * sign - r) <= tolerance);
+        }
+      }
+      if (!drop) continue;
+      const sampler = channel.getSampler();
+      channel.dispose();
+      if (!sampler.listParents().some((parent) => parent.propertyType === 'AnimationChannel')) sampler.dispose();
+    }
+  }
+  await document.transform(prune(), quantize(), meshopt({ encoder: MeshoptEncoder, level: 'high' }));
+}
+
+for (const [part, run] of [['map', exportMap], ['heroes', exportHeroes]]) {
+  if (options.only && options.only !== part) continue;
+  const temp = mkdtempSync(join(tmpdir(), 'deadlock-export-'));
+  try {
+    await run(temp);
+  } finally {
+    rmSync(temp, { recursive: true, force: true });
+  }
 }

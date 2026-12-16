@@ -8,6 +8,8 @@ const MAP_URL = 'game/map.glb';
 // triangles stay whole, so the overview, which sees every tile, does not drown in draw calls.
 const TILE = 4000;
 const TILED_ABOVE = 20000;
+// Lamps, neon, lit windows and the like, by material name: the export keeps no self-illumination.
+const GLOWS = /illum|neon|glow|emissive|bulb|lightbox|stringlights|search_light|lamp_02_light|light_(glass|ball|caged|mounted|01)/;
 
 const loader = new GLTFLoader().setDRACOLoader(new DRACOLoader());
 
@@ -62,13 +64,14 @@ export async function loadMap(): Promise<THREE.Object3D | null> {
       if (object instanceof THREE.Mesh) meshes.push(object);
     });
     for (const mesh of meshes) {
-      const { map, alphaTest, side } = mesh.material as THREE.MeshStandardMaterial;
+      const { map, alphaTest, side, name, color } = mesh.material as THREE.MeshStandardMaterial;
       if (map) map.anisotropy = 8;
       // Older exports have no normals, and are lit from their faces; shadows still need normals
       // for their offset, without which they speckle.
       const flatShading = !mesh.geometry.attributes.normal;
       if (flatShading) mesh.geometry.computeVertexNormals();
       mesh.material = new THREE.MeshLambertMaterial({ map, alphaTest, side, vertexColors: true, flatShading });
+      if (GLOWS.test(name)) Object.assign(mesh.material, { emissive: color, emissiveMap: map });
       const pieces = tile(mesh);
       if (pieces[0] === mesh) continue;
       mesh.parent!.add(...pieces);

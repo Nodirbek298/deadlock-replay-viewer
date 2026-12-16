@@ -142,9 +142,10 @@ export function createView(container: HTMLElement, replay: Replay, fights: Fight
   // Lights heroes and troopers from all around, as the game's own image-based lighting does.
   const environment = new THREE.PMREMGenerator(renderer).fromScene(new RoomEnvironment(), 0.04);
   scene.environment = environment.texture;
-  scene.environmentIntensity = 0.7;
-  scene.add(new THREE.HemisphereLight('#d6e4f2', '#6e5642', 2.2));
-  const sun = new THREE.DirectionalLight('#ffd9a8', 3);
+  // It lights the map's materials too, evenly from all sides: much more and the sun's shading is lost.
+  scene.environmentIntensity = 0.25;
+  scene.add(new THREE.HemisphereLight('#d6e4f2', '#5a4636', 1.9));
+  const sun = new THREE.DirectionalLight('#ffd9a8', 4);
   const sunDirection = new THREE.Vector3(0.7, 0.55, 0.35).normalize();
   sun.castShadow = true;
   sun.shadow.mapSize.set(SHADOW_MAP, SHADOW_MAP);

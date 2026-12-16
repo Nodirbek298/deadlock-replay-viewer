@@ -142,11 +142,18 @@ async function webp(input, size, keepAlpha) {
 const toLinear = (c) => (c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4);
 
 /** How the map draws a material: its color texture, if any, and a linear tint that multiplies it. */
-function materialInfo(vmatFile, root, key) {
+async function materialInfo(vmatFile, root, key) {
   const text = readFileSync(vmatFile, 'utf8');
   const vector = (name) => text.match(new RegExp(`"${name}"\\s+"\\[([^\\]]+)\\]"`))?.[1].split(/\s+/).map(Number);
-  const texture = text.match(/"TextureColor\w*"\s+"([^"]+\.png)"/)?.[1];
-  const tint = FOLIAGE_MATERIAL.test(key) ? FOLIAGE_TINT : (vector('g_vColorTint1?') ?? [1, 1, 1]).slice(0, 3).map(toLinear);
+  // Blend materials number their layers; the first layer with a color texture stands for the material, with its own tint.
+  const [, layer = '', texture] = text.match(/"TextureColor(\d*)"\s+"([^"]+\.png)"/) ?? [];
+  let tint = FOLIAGE_MATERIAL.test(key) ? FOLIAGE_TINT : (vector(`g_vColorTint${layer}`) ?? vector('g_vColorTint') ?? [1, 1, 1]).slice(0, 3).map(toLinear);
+  // A world overlay is blended over the layers in overlay mode, which its average color stands in for.
+  const overlay = text.match(/"TextureColorWorldOverlay"\s+"([^"]+\.png)"/)?.[1];
+  if (overlay && existsSync(join(root, overlay))) {
+    const { channels } = await sharp(join(root, overlay)).stats();
+    tint = tint.map((c, k) => c * toLinear(Math.min(1, (2 * channels[k].mean) / 255)));
+  }
   const paint = /"F_PAINT_VERTEX_COLORS"\s+"1"/.test(text);
   if (texture && existsSync(join(root, texture))) {
     return { texture: join(root, texture), tint, paint, cutout: /"F_(ALPHA_TEST|TRANSLUCENT)"\s+"1"/.test(text) };
@@ -159,11 +166,13 @@ function materialInfo(vmatFile, root, key) {
 const materialKey = (meshName) => meshName.match(/^n\d+_lr\d+_agg_(?:merge|prop)_(.+?)_\d+_fragment\d+$/)?.[1];
 
 async function exportMap(temp) {
-  runCli(['--input', mapPackage, '--vpk_filepath', `maps/${options.map}.vmap_c`, '--gltf_export_format', 'gltf', '--output', temp]);
+  // Materials are exported only for their names: world geometry is also named after its material, but placed models are not.
+  runCli(['--input', mapPackage, '--vpk_filepath', `maps/${options.map}.vmap_c`, '--gltf_export_format', 'gltf', '--gltf_export_materials', '--output', temp]);
   const gltf = JSON.parse(readFileSync(join(temp, 'maps', `${options.map}.gltf`), 'utf8'));
+  const keyOf = (meshName, primitive) => gltf.materials?.[primitive.material]?.name ?? materialKey(meshName);
 
   // Decompile the materials the map uses, which also writes their textures as PNG.
-  const keys = new Set(gltf.meshes.map((mesh) => materialKey(mesh.name)).filter(Boolean));
+  const keys = new Set(gltf.meshes.flatMap((mesh) => mesh.primitives.map((primitive) => keyOf(mesh.name, primitive))).filter(Boolean));
   const materialRoot = join(temp, 'materials');
   const vmatFiles = new Map();
   const wanted = [];
@@ -183,14 +192,11 @@ async function exportMap(temp) {
   console.log(`Decompiled ${vmatFiles.size} materials for ${keys.size} material names`);
 
   const infos = new Map();
-  const infoFor = (key) => {
-    if (!key) return null;
-    if (!infos.has(key)) {
-      const file = vmatFiles.get(key) ?? vmatFiles.get(key.replace(/_layer$/, ''));
-      infos.set(key, file && existsSync(file) ? materialInfo(file, materialRoot, key) : null);
-    }
-    return infos.get(key);
-  };
+  for (const key of keys) {
+    const file = vmatFiles.get(key) ?? vmatFiles.get(key.replace(/_layer$/, ''));
+    infos.set(key, file && existsSync(file) ? await materialInfo(file, materialRoot, key) : null);
+  }
+  const infoFor = (key) => infos.get(key) ?? null;
 
   const buffers = gltf.buffers.map((buffer) => openSync(join(temp, 'maps', buffer.uri), 'r'));
   const TYPES = { 5121: Uint8Array, 5123: Uint16Array, 5125: Uint32Array, 5126: Float32Array };
@@ -214,8 +220,8 @@ async function exportMap(temp) {
   const groups = new Map();
 
   function addPrimitive(meshName, primitive, matrix) {
-    if (SKIP.test(meshName)) return;
-    const key = materialKey(meshName);
+    const key = keyOf(meshName, primitive);
+    if (SKIP.test(meshName) || SKIP.test(key ?? '')) return;
     const material = infoFor(key) ?? UNKNOWN;
     const group = groups.get(key) ?? { material, positions: [], normals: [], uvs: [], colors: [], indices: [], vertexCount: 0 };
     groups.set(key, group);
@@ -226,7 +232,9 @@ async function exportMap(temp) {
     const indices = primitive.indices !== undefined
       ? readAccessor(primitive.indices).array
       : Uint32Array.from({ length: source.length / 3 }, (_, i) => i);
-    const vertexColors = material.paint && primitive.attributes.COLOR_0 !== undefined ? readAccessor(primitive.attributes.COLOR_0) : null;
+    // World geometry carries each placed piece's tint in its vertex colors.
+    const tinted = material.paint || /_agg_/.test(meshName);
+    const vertexColors = tinted && primitive.attributes.COLOR_0 !== undefined ? readAccessor(primitive.attributes.COLOR_0) : null;
 
     // The simplifier keeps UV seams intact on its own, as long as seam vertices share a position.
     const remap = new Map(), welded = new Map();

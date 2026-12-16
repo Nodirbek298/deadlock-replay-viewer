@@ -49,6 +49,17 @@ const SHADOW_FAR = 7000;
 const SHADOW_MAP = 2048;
 // Past this, extra pixels cost more frame time than they add sharpness.
 const MAX_PIXEL_RATIO = 1.5;
+// When frames keep arriving slower than SLOW_FRAME ms, well after the CPU finished its part, the GPU
+// is behind and the resolution drops a step; after a run of frames faster than FAST_FRAME it rises.
+const MIN_PIXEL_RATIO = 0.6;
+const PIXEL_RATIO_STEP = 0.15;
+const SLOW_FRAME = 24;
+const FAST_FRAME = 18;
+const GPU_BEHIND = 6;
+const SLOW_RUN = 30;
+const FAST_RUN = 180;
+// Longer gaps are a hidden tab or a pause, not a slow frame.
+const STALLED = 250;
 const ORBIT_FOV = 50;
 // Golden hour, top to bottom of the screen; the fog fades into the horizon.
 const SKY: [number, string][] = [[0, '#7d9bb4'], [0.45, '#b9c3c4'], [0.75, '#e3c39a']];
@@ -105,6 +116,9 @@ export function createView(container: HTMLElement, replay: Replay, fights: Fight
   renderer.toneMapping = THREE.ACESFilmicToneMapping;
   renderer.shadowMap.enabled = true;
   renderer.shadowMap.type = THREE.PCFShadowMap;
+  // Redrawn every other frame, which halves its cost and does not show at replay speeds.
+  renderer.shadowMap.autoUpdate = false;
+  let frame = 0;
   const labelRenderer = new CSS2DRenderer();
   labelRenderer.domElement.className = 'labels';
   const damageCanvas = document.createElement('canvas');
@@ -171,6 +185,10 @@ export function createView(container: HTMLElement, replay: Replay, fights: Fight
   const world = new THREE.Group();
   world.rotation.x = -Math.PI / 2;
   scene.add(world);
+  // Neither moves. A parent that recomputes its matrix forces every descendant to as well, which
+  // would undo the map's and off-screen troopers' opting out of matrix updates.
+  world.updateMatrix();
+  world.matrixAutoUpdate = scene.matrixAutoUpdate = false;
 
   // Translucent so fights in the mid-boss pit and tunnels stay visible from above.
   const ground = new THREE.Mesh(
@@ -316,6 +334,32 @@ export function createView(container: HTMLElement, replay: Replay, fights: Fight
     const { group } = heroes[hero];
     return group.visible ? chest.copy(group.position).setZ(group.position.z + CHEST_HEIGHT) : null;
   });
+
+  let lastFrame = 0;
+  let slowFrames = 0;
+  let fastFrames = 0;
+  const setResolution = (ratio: number) => {
+    renderer.setPixelRatio(ratio);
+    composer.setPixelRatio(ratio);
+    composer.setSize(container.clientWidth, container.clientHeight);
+  };
+  const adaptResolution = (started: number) => {
+    const gap = started - lastFrame;
+    lastFrame = started;
+    if (gap > STALLED) return;
+    const cpu = performance.now() - started;
+    slowFrames = gap > SLOW_FRAME && gap - cpu > GPU_BEHIND ? slowFrames + 1 : 0;
+    fastFrames = gap < FAST_FRAME ? fastFrames + 1 : 0;
+    const ratio = renderer.getPixelRatio();
+    const best = Math.min(devicePixelRatio, MAX_PIXEL_RATIO);
+    if (slowFrames >= SLOW_RUN && ratio > MIN_PIXEL_RATIO) {
+      setResolution(Math.max(MIN_PIXEL_RATIO, ratio - PIXEL_RATIO_STEP));
+      slowFrames = 0;
+    } else if (fastFrames >= FAST_RUN && ratio < best) {
+      setResolution(Math.min(best, ratio + PIXEL_RATIO_STEP));
+      fastFrames = 0;
+    }
+  };
 
   const resize = new ResizeObserver(() => {
     const { clientWidth, clientHeight } = container;
@@ -465,6 +509,7 @@ export function createView(container: HTMLElement, replay: Replay, fights: Fight
 
   return {
     update(tick: number) {
+      const started = performance.now();
       // Replay time, so animations follow the playback speed and stop when paused or scrubbed back.
       const dt = THREE.MathUtils.clamp((tick - lastTick) / replay.tickRate, 0, 0.25);
       lastTick = tick;
@@ -575,8 +620,10 @@ export function createView(container: HTMLElement, replay: Replay, fights: Fight
       sun.target.position.copy(focus);
       sun.position.copy(sun.target.position).addScaledVector(sunDirection, 15000);
 
+      renderer.shadowMap.needsUpdate = frame++ % 2 === 0;
       composer.render();
       labelRenderer.render(labels, camera);
+      adaptResolution(started);
     },
 
     /** Follow a hero, or pass -1 to release the camera where it is. */
@@ -612,6 +659,9 @@ export function createView(container: HTMLElement, replay: Replay, fights: Fight
       wallDistance = null;
       if (!map) return;
       world.add(map);
+      // The map never moves, so its matrices are worked out once rather than every frame.
+      map.updateWorldMatrix(true, true);
+      map.matrixWorldAutoUpdate = false;
       map.traverse((object) => {
         object.castShadow = object.receiveShadow = object instanceof THREE.Mesh;
       });

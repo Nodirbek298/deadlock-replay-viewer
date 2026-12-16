@@ -49,7 +49,7 @@ export function createTroopers(replay: Replay, parent: THREE.Object3D) {
         let trooper = active.get(index);
         if (!sampleUnit(replay, unit, tick, state)) {
           if (trooper) {
-            trooper.group.visible = false;
+            trooper.group.visible = trooper.group.matrixWorldAutoUpdate = false;
             free[team].push(trooper);
             active.delete(index);
           }
@@ -58,12 +58,14 @@ export function createTroopers(replay: Replay, parent: THREE.Object3D) {
         if (!trooper) {
           trooper = take(team) ?? undefined;
           if (!trooper) return;
-          trooper.group.visible = true;
           active.set(index, trooper);
         }
         trooper.group.position.set(state.x, state.y, state.z);
         trooper.group.rotation.z = THREE.MathUtils.degToRad(state.yaw);
-        if (!inView(trooper.group.position)) return;
+        // Off-screen troopers are neither drawn nor posed: walking their bones every frame is most of their cost.
+        const seen = inView(trooper.group.position);
+        trooper.group.visible = trooper.group.matrixWorldAutoUpdate = seen;
+        if (!seen) return;
         let shooting = false;
         for (let s = firstShot; s < shots.length && shots[s].tick <= tick && !shooting; s++) {
           const shot = shots[s];

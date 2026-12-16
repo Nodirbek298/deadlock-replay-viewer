@@ -37,7 +37,7 @@ const KEEP = { x: 11000, y: 12000, zMin: -3000, zMax: 9000 };
 // In Source units (inches).
 const SIMPLIFY_ERROR = 6;
 // Decals, effects, invisible helpers, and the skyline around the map, which hides the action.
-const SKIP = /_agg_overlay_|backdrop|cloud|flame|_fx|particle|tools|nodraw|_mt_|skybox|water_/;
+const SKIP = /_agg_overlay_|backdrop|cloud|flame|_fx|particle|tools|nodraw|_mt_|skybox|water_|ghosts_passive/;
 const UNKNOWN = { tint: [0.25, 0.25, 0.25], paint: false };
 const FOLIAGE_MATERIAL = /leaves|foliage|grass|ivy/;
 // Foliage is tinted by painted vertex colors, which the export does not carry:
@@ -265,9 +265,12 @@ async function exportMap(temp) {
           positions.push(...p);
           normals.push(...n);
           uvs.push(...uv);
+          const rgb = vertexColors?.array.subarray(v * vertexColors.size, v * vertexColors.size + 3);
+          // Black marks a piece placed without a tint.
+          const painted = rgb && rgb.some((value) => value > 0);
           for (let k = 0; k < 3; k++) {
-            const value = vertexColors?.array[v * vertexColors.size + k];
-            const paint = value === undefined ? 1 : vertexColors.array instanceof Uint8Array ? toLinear(value / 255) : value;
+            const value = rgb?.[k];
+            const paint = !painted ? 1 : vertexColors.array instanceof Uint8Array ? toLinear(value / 255) : value;
             colors.push(material.tint[k] * paint);
           }
         }

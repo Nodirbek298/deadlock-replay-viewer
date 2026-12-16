@@ -21,23 +21,53 @@ const OVERLAY_WEIGHT = 4;
 // How long the shoot clip holds after the last shot, in seconds.
 const SHOOT_HOLD = 0.3;
 const TROOPER_RUN_SPEED = 400;
-// Holds a trooper in any pose, in its model's meters with Y up, so off-screen troopers are culled.
-const TROOPER_BOUNDS = new THREE.Sphere(new THREE.Vector3(0, 1, 0), 1.6);
 const DIRECTIONS = ['n', 'nw', 'w', 'sw', 's', 'se', 'e', 'ne'];
 
 /**
- * Skinned meshes are culled by fixed bounds, since three.js does not follow the animation:
- * the rest pose's, widened to hold the poses the clips reach.
+ * Skinned meshes are culled by fixed bounds, since three.js does not follow the animation. All parts
+ * of a model share one: the skinned rest pose's, widened to hold the poses the clips reach. Parts
+ * such as hair or props wander far from their own rest bounds, and the raw geometry's are no use at
+ * all, as its vertices are not in the space the skeleton puts them in.
  */
-function animatedBounds(mesh: THREE.SkinnedMesh, slack: number) {
-  if (!mesh.geometry.boundingSphere) mesh.geometry.computeBoundingSphere();
-  const bounds = mesh.geometry.boundingSphere!.clone();
+function fitBounds(model: THREE.Object3D, slack: number) {
+  model.updateMatrixWorld(true);
+  const meshes = skinnedMeshes(model);
+  const box = new THREE.Box3();
+  for (const mesh of meshes) {
+    mesh.computeBoundingBox();
+    box.union(mesh.boundingBox!);
+  }
+  const bounds = box.getBoundingSphere(new THREE.Sphere());
   bounds.radius *= slack;
-  mesh.boundingSphere = bounds;
+  for (const mesh of meshes) mesh.boundingSphere = bounds;
 }
-// Heroes slide, fly and fall well outside their rest pose; objectives only idle.
-const HERO_SLACK = 2;
-const OBJECTIVE_SLACK = 1.3;
+function skinnedMeshes(model: THREE.Object3D) {
+  const meshes: THREE.SkinnedMesh[] = [];
+  model.traverse((object) => {
+    if (object instanceof THREE.SkinnedMesh) meshes.push(object);
+  });
+  return meshes;
+}
+
+/**
+ * Each part of a loaded model has a skeleton of its own over the same bones, and three.js works out
+ * and uploads every skeleton's bone matrices each frame; parts that bind the bones alike share one.
+ */
+function shareSkeletons(model: THREE.Object3D) {
+  const shared: THREE.Skeleton[] = [];
+  for (const mesh of skinnedMeshes(model)) {
+    const { bones, boneInverses } = mesh.skeleton;
+    const same = shared.find((skeleton) => skeleton.bones.length === bones.length
+      && skeleton.bones.every((bone, i) => bone === bones[i] && skeleton.boneInverses[i].equals(boneInverses[i])));
+    if (same) mesh.skeleton = same;
+    else shared.push(mesh.skeleton);
+  }
+}
+
+// Some hero clips carry the whole body well away from the rest pose; troopers and objectives stay close to it.
+const HERO_SLACK = 4;
+const TROOPER_SLACK = 1.5;
+const OBJECTIVE_SLACK = 1.5;
 
 // Heroes draw after the map and after their x-ray, in the transparent pass at full opacity, so the
 // x-ray is depth-tested against the map alone and never against the hero's own body.
@@ -70,8 +100,9 @@ export async function createObjectiveModel(name: string): Promise<ObjectiveModel
   const gltf = await load(`game/objectives/${name}.glb`);
   if (!gltf) return null;
   const model = clone(gltf.scene);
+  shareSkeletons(model);
+  fitBounds(model, OBJECTIVE_SLACK);
   model.traverse((object) => {
-    if (object instanceof THREE.SkinnedMesh) animatedBounds(object, OBJECTIVE_SLACK);
     object.castShadow = object.receiveShadow = object instanceof THREE.Mesh;
   });
   const mixer = new THREE.AnimationMixer(model);
@@ -112,8 +143,9 @@ export async function createHeroModel(heroId: number, scale: number, xray: THREE
     if (object instanceof THREE.SkinnedMesh) meshes.push(object);
   });
   if (!meshes.length) return null;
+  shareSkeletons(model);
+  fitBounds(model, HERO_SLACK);
   for (const object of meshes) {
-    animatedBounds(object, HERO_SLACK);
     object.castShadow = object.receiveShadow = true;
     (object.material as THREE.Material).transparent = true;
     object.renderOrder = HERO_ORDER;
@@ -201,11 +233,11 @@ export async function trooperFactory(team: Team): Promise<(() => TrooperModel) |
 
 function createTrooperModel(gltf: GLTF): TrooperModel {
   const model = clone(gltf.scene);
+  shareSkeletons(model);
+  fitBounds(model, TROOPER_SLACK);
+  // Dozens of troopers would each be drawn again into the shadow map, for shadows too small to matter.
   model.traverse((object) => {
-    if (object instanceof THREE.SkinnedMesh) {
-      object.boundingSphere = TROOPER_BOUNDS;
-      object.castShadow = object.receiveShadow = true;
-    }
+    object.receiveShadow = object instanceof THREE.SkinnedMesh;
   });
   const mixer = new THREE.AnimationMixer(model);
   const action = (name: string) => {

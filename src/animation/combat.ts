@@ -9,7 +9,7 @@ export function castMotion(ability: string) {
   if (/kinetic_carbine|unloadgun/.test(ability)) return 'weapon';
   if (/uppercut|cripplingslash|killing_blow|goatflip|kickflip|ratnibble|punkgoat_ult/.test(ability)) return 'strike';
   if (/dash|bull_charge|maulingleap|bull_leap|tornado|sand_phantom|werewolf_leap|familiar_attach/.test(ability)) return 'rush';
-  if (/storm_cloud|bamboogrove|fissure_wall|time_wall|aoemagic|riot_protocol|standard_bearer|chessmaster_queen|luminousstrike|familiar_helpinghands|synth_affliction/.test(ability)) return 'raise';
+  if (/mirage_teleport|storm_cloud|bamboogrove|fissure_wall|time_wall|aoemagic|riot_protocol|standard_bearer|chessmaster_queen|luminousstrike|familiar_helpinghands|synth_affliction/.test(ability)) return 'raise';
   if (/barrier|guard|armor|high_alert|power_surge|defer_damage|knightbuff|stone_form|bull_heal/.test(ability)) return 'guard';
   if (/bomb|grenade|flashbang|dagger|throwbishop|beartrap|shieldedsentry|mobile_resupply|crowd_control|familiar_ability02|tengu_urn|synth_pulse/.test(ability)) return 'throw';
   if (/beam|tether|life_drain|hook|lock_down|health_swap|chrono_swap|static_charge|doorman_doorway/.test(ability)) return 'reach';

@@ -519,7 +519,7 @@ assert.equal(fired(unit, 2), Infinity, 'rewind before firing');
 const barrel = new THREE.Object3D();
 barrel.position.set(15, 24, 8);
 const gun = { object: barrel, muzzle: barrel, rearExtent: 0, animate() {} };
-const blocked = createShots(bullet, rangeWorld, () => '#fff', [{ model: gun }]);
+const blocked = createShots(bullet, rangeWorld, () => '#fff', [{ model: gun, group: rangeWorld, timeline }]);
 rangeWorld.add(barrel);
 const tracers = (rangeWorld.children[0] as THREE.Mesh).geometry as THREE.InstancedBufferGeometry;
 let tests = 0;
@@ -552,6 +552,19 @@ assert.ok(tracers.getAttribute('instanceEnd').getY(0) > 200, 'unloading the map 
 const confirmed = createShots({ ...bullet, hits: [{ ...beam, impact: { weapon: 1, x: 0, y: 350, z: 0 } }] }, rangeWorld, () => '#fff');
 confirmed.setWalls(() => assert.fail('a confirmed hit determines its own range'));
 confirmed.update(3);
+const winds = new THREE.Group();
+const traveler = { ...pose, ability: 'mirage_teleport', sinceCast: 1, channelSeconds: 2 };
+const wind = createShots(synthetic, winds, () => '#fff', [{ model: null, group: new THREE.Group(), timeline: { pose: traveler } }]);
+const windTrails = (winds.children[0] as THREE.Mesh).geometry as THREE.InstancedBufferGeometry;
+wind.update(64);
+const gust = windTrails.getAttribute('instanceStart').getX(0);
+assert.ok(windTrails.instanceCount > 0);
+traveler.sinceCast = 2;
+wind.update(128);
+assert.equal(windTrails.instanceCount, 0, 'canceled travel does not keep playing');
+traveler.sinceCast = 1;
+wind.update(64);
+assert.equal(windTrails.getAttribute('instanceStart').getX(0), gust, 'travel effects rewind with the cast');
 const effects = new THREE.Group();
 const flight = { team: 0 as const, radius: 0, pos: Float32Array.of(0, 0, 0, 16, 0, 8) };
 const testShots = createShots({

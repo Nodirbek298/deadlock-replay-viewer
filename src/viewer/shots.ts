@@ -5,6 +5,7 @@ import { LineSegmentsGeometry } from 'three/addons/lines/LineSegmentsGeometry.js
 
 import { sampleProjectile } from '../replay/sample.ts';
 import { firstAtOrAfter } from '../replay/timeline.ts';
+import type { HeroPose } from '../replay/timeline.ts';
 import type { Replay } from '../replay/types.ts';
 import type { HeroModel } from './heroModel.ts';
 import type { createWalls } from './walls.ts';
@@ -44,7 +45,7 @@ function effectColor(ability: string, fallback: THREE.Color) {
 
 /** Bullet tracers for every shot, and ability projectiles with their trails. */
 export function createShots(replay: Replay, parent: THREE.Object3D, teamColor: (team: number) => string,
-  heroes: { model: HeroModel | null }[] = []) {
+  heroes: { model: HeroModel | null; group: THREE.Group; timeline: { pose: HeroPose } }[] = []) {
   const impactsByShot = replay.shots.map(({ tick, hero, weapon }) => {
     if (hero < 0 || !weapon) return;
     const start = tick - tick % replay.ticksPerSample;
@@ -150,6 +151,25 @@ export function createShots(replay: Replay, parent: THREE.Object3D, teamColor: (
     if (mesh.instanceColor) upload(mesh.instanceColor, count);
   }
 
+  const sand = new THREE.Color('#ffbc56');
+  function traveler(group: THREE.Group, age: number, duration: number) {
+    if (age < 0 || age >= duration) return;
+    const progress = age / duration;
+    const fade = THREE.MathUtils.smoothstep(age, 0, 0.2) * THREE.MathUtils.smoothstep(duration - age, 0, 0.12);
+    for (let i = 0; i < 36; i++) {
+      const rise = (age * 0.78 + i * 0.38197) % 1;
+      const angle = age * (4 + 2 * progress) + 2.4 * i;
+      const radius = (62 + 12 * Math.sin(7 * rise + i) - 20 * progress) * group.scale.x;
+      from.set(radius * Math.cos(angle), radius * Math.sin(angle), (4 + 155 * rise) * group.scale.z).add(group.position);
+      const length = 0.08 + 0.06 * (i % 4);
+      lastPoint.set(radius * Math.cos(angle - length), radius * Math.sin(angle - length),
+        (4 + 155 * rise - length * 22) * group.scale.z).add(group.position);
+      const light = Math.sin(Math.PI * rise) * fade;
+      streak(lastPoint, from, sand, 0, 1.6 * light);
+      if (i % 3 === 0) glow(from, 10 * group.scale.x, sand, light);
+    }
+  }
+
   const longest = ((MAX_RANGE + TRACER_LENGTH) / BULLET_SPEED) * replay.tickRate;
   const wallRanges = new Float32Array(replay.shots.length);
   const offset = new THREE.Vector3();
@@ -172,6 +192,11 @@ export function createShots(replay: Replay, parent: THREE.Object3D, teamColor: (
       drawn = glowCount = 0;
       let orbCount = 0;
       let impactCount = 0;
+      for (const { group, timeline: { pose } } of heroes) {
+        if (pose.ability === 'mirage_teleport' && !Number.isFinite(pose.sinceDeath)) {
+          traveler(group, pose.sinceCast, pose.channelSeconds ?? 0);
+        }
+      }
       for (let s = first; s < replay.shots.length && drawn < MAX_TRACERS; s++) {
         const shot = replay.shots[s];
         if (shot.tick > tick) break;

@@ -3,7 +3,7 @@ import * as THREE from 'three';
 import type { HeroPose } from '../replay/timeline.ts';
 import type { HeroTrack } from '../replay/types.ts';
 import { add, prepareClip, prepareSlide } from './clips.ts';
-import { castMotion, createGestures } from './combat.ts';
+import { castMotion, createGestures, signatureMotion } from './combat.ts';
 import { createZiplineGrip } from './zipline.ts';
 import { createLocomotion } from './locomotion.ts';
 
@@ -65,8 +65,9 @@ export function heroAnimator(model: THREE.Object3D, clips: THREE.AnimationClip[]
     const { lean, twist, guard, windup, channel, reload, punch, riding } = motion;
     if (dead) add(death ?? actions.get('idle'), fall, death ? sinceDeath : seconds, !death);
     const specific = actions.get(ability);
+    const signature = !specific && signatureMotion(ability);
     const generic = actions.get('cast');
-    const cast = specific ?? generic;
+    const cast = specific ?? (signature ? undefined : generic);
     const duration = cast?.getClip().duration || 0.55;
     const casting = dead || !ability ? 0 : THREE.MathUtils.smoothstep(sinceCast, 0, 0.08)
       * (1 - THREE.MathUtils.smoothstep(sinceCast, duration * 0.65, duration));
@@ -81,7 +82,7 @@ export function heroAnimator(model: THREE.Object3D, clips: THREE.AnimationClip[]
       const length = generic?.getClip().duration ?? 0;
       const release = specific || kind === 'rush' || kind === 'weapon' ? 0 : casting;
       const phase = THREE.MathUtils.lerp(release ? Math.min(sinceCast, length) : 0, length * (0.24 + 0.28 * channel), hold);
-      add(generic, Math.max(hold, release) * OVERLAY_WEIGHT, phase, false);
+      if (!signature || !inCast) add(generic, Math.max(hold, release) * OVERLAY_WEIGHT, phase, false);
     }
     mixer.update(0);
     const castLean = dead ? 0 : gestures.apply(kind, pose, motion, reloading);

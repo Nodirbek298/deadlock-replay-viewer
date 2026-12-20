@@ -7,6 +7,7 @@ import { MeshoptDecoder } from 'three/addons/libs/meshopt_decoder.module.js';
 import { heroAnimator } from '../src/animation/animator.ts';
 import { prepareClip, REFERENCE_RIG, sharedClips } from '../src/animation/clips.ts';
 import { bindCloth, createClothCollision } from '../src/animation/cloth.ts';
+import { castMotion } from '../src/animation/combat.ts';
 import { createWeaponMotion } from '../src/animation/weapon.ts';
 import { prepareHeroMaterial } from '../src/viewer/heroModel.ts';
 import { createEquipment, meshGroupBit } from '../src/viewer/equipment.ts';
@@ -312,6 +313,7 @@ export async function checkSeeks(replay: Replay) {
   const referenceRig = await model(REFERENCE_RIG);
   let count = 0;
   let changes = 0;
+  const signatures = new Map<string, number>();
   let quick = 0;
   let charged = 0;
   let canceled = 0;
@@ -391,6 +393,24 @@ export async function checkSeeks(replay: Replay) {
     for (const cast of replay.casts) {
       if (cast.hero !== index || cast.ability.startsWith('upgrade_')) continue;
       check(Math.min(cast.tick + replay.tickRate * 0.1, (replay.sampleCount - 1) * replay.ticksPerSample));
+      const checks: Record<string, [string, number]> = {
+        airlift: ['wing_0_L', 0.75],
+        barrage: ['rocketPackDoor_0', 0.75],
+      };
+      const kind = castMotion(cast.ability);
+      const target = checks[kind];
+      if (!target || timeline.pose.ability !== cast.ability) continue;
+      const [name, delay] = target;
+      const bone = scene.getObjectByName(name);
+      if (!bone || animations.some((clip) => clip.name === cast.ability)) continue;
+      const at = cast.tick + delay * replay.tickRate;
+      seek(at);
+      if (timeline.pose.ability !== cast.ability || !timeline.state.health) continue;
+      const rotation = bone.quaternion.clone();
+      animate({ ...timeline.pose, ability: '', sinceCast: Infinity });
+      assert.ok(rotation.angleTo(bone.quaternion) > 0.01, `${cast.ability} has no effect on ${name} at ${at}`);
+      check(at);
+      signatures.set(kind, (signatures.get(kind) ?? 0) + 1);
     }
     for (let i = 1; i < replay.sampleCount - 1; i += 113) {
       if (hero.health[i]) check((i + 0.25) * replay.ticksPerSample);
@@ -437,6 +457,7 @@ export async function checkSeeks(replay: Replay) {
       }
     }
   }
+  console.log('  verified cast poses', JSON.stringify(Object.fromEntries(signatures)));
   console.log(`${quick} quick strikes, ${charged} charged strikes, ${canceled} canceled windups, ${replay.hits.filter((h) => h.melee).length} melee hits`);
   console.log(`${rides} zipline mounts and ${slides} slides checked on rewind`);
   console.log(`${rounds} mid-reload round transitions checked on rewind`);

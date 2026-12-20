@@ -169,6 +169,17 @@ assert.deepEqual(timeline.pose, forward);
 timeline.update(0);
 assert.equal(timeline.pose.ability, '');
 assert.equal(timeline.pose.sinceCast, Infinity);
+assert.equal(castMotion('unknown_ability'), 'generic');
+assert.equal(castMotion('citadel_ability_tier2boss_rocket_barrage'), 'generic');
+const barrage = 'citadel_ability_rocket_barrage';
+const salvo = heroTimeline({ ...synthetic, casts: [{ tick: 0, hero: 0, ability: barrage }],
+  projectiles: [1, 2, 20].map((start) => ({ start, team: hero.team, ability: barrage, radius: 5, pos: new Float32Array(3) })),
+}, 0);
+salvo.update(0);
+assert.equal(salvo.pose.sinceRocket, Infinity);
+salvo.update(5);
+assert.equal(salvo.pose.sinceRocket, 1 / 64);
+assert.equal(salvo.pose.channelSeconds, 2 * synthetic.ticksPerSample / 64);
 const charged = heroTimeline({
   ...synthetic,
   heroes: [{ ...hero, moves: Uint16Array.of(WINDUP, WINDUP, CHANNEL, 0) }],

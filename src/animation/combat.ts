@@ -5,7 +5,14 @@ import type { HeroPose } from '../replay/timeline.ts';
 
 const smooth = THREE.MathUtils.smoothstep;
 
+export function signatureMotion(ability: string) {
+  if (ability === 'citadel_ability_tengu_airlift') return 'airlift';
+  if (ability === 'citadel_ability_rocket_barrage') return 'barrage';
+}
+
 export function castMotion(ability: string) {
+  const signature = signatureMotion(ability);
+  if (signature) return signature;
   if (/kinetic_carbine|unloadgun/.test(ability)) return 'weapon';
   if (/uppercut|cripplingslash|killing_blow|goatflip|kickflip|ratnibble|punkgoat_ult/.test(ability)) return 'strike';
   if (/dash|bull_charge|maulingleap|bull_leap|tornado|sand_phantom|werewolf_leap|familiar_attach/.test(ability)) return 'rush';
@@ -134,6 +141,20 @@ export function createFist(model: THREE.Object3D, side: string, prefix = '') {
 }
 
 export function createGestures(model: THREE.Object3D) {
+  const joints: { bone: THREE.Object3D; rest: THREE.Quaternion; applied: boolean }[] = [];
+  function joint(name: string) {
+    const bone = model.getObjectByName(name);
+    if (!bone) return;
+    const saved = { bone, rest: bone.quaternion.clone(), applied: false };
+    joints.push(saved);
+    return (angle: number) => {
+      saved.rest.copy(bone.quaternion);
+      saved.applied = true;
+      bone.rotateZ(angle);
+    };
+  }
+  const wings = ['L', 'R'].map((side) => joint('wing_0_' + side));
+  const hatch = joint('rocketPackDoor_0');
   const right = arm(model, 'R');
   const left = arm(model, 'L');
   const weapon = createWeaponMotion(model);
@@ -156,6 +177,10 @@ export function createGestures(model: THREE.Object3D) {
 
   return {
     restore() {
+      for (const joint of joints) {
+        if (joint.applied) joint.bone.quaternion.copy(joint.rest);
+        joint.applied = false;
+      }
       weapon?.restore();
       loading = 0;
       right?.restore();
@@ -224,6 +249,16 @@ export function createGestures(model: THREE.Object3D) {
       const weight = prepare * (1 - smooth(held, 0.1, 0.42)) * (1 - riding);
       if (!weight) return 0;
       const release = smooth(held, -0.07, 0.12);
+      if (kind === 'airlift') {
+        const flap = 0.42 * Math.sin(sinceCast * 11) + 0.08;
+        for (const wing of wings) wing?.(weight * flap);
+        return weight * (17 - 6 * flap);
+      }
+      if (kind === 'barrage') {
+        const kick = Math.exp(-22 * (pose.sinceRocket ?? Infinity));
+        hatch?.(weight * (1.2 + 0.12 * kick));
+        return weight * (12 - 6 * kick);
+      }
       if (kind === 'weapon') return 5 * weight;
       if (kind === 'rush') return 24 * weight;
       if (kind === 'throw' || kind === 'strike') {

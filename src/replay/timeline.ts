@@ -21,6 +21,7 @@ export interface HeroPose {
   pitch: number;
   turn: number;
   sinceShot: number;
+  sinceRocket?: number;
   /** Negative during a confirmed windup. The HUD still uses the release tick. */
   sinceCast: number;
   windupSeconds?: number;
@@ -88,8 +89,19 @@ export function heroTimeline(replay: Replay, index: number) {
         if (hit.attacker === index && hit.beam === 'drain') until = hit.tick;
       }
     }
+    const launches: { tick: number }[] = [];
+    if (ability === 'citadel_ability_rocket_barrage') {
+      for (const projectile of replay.projectiles) {
+        if (projectile.team !== hero.team || projectile.ability !== ability) continue;
+        const launch = projectile.start * ticksPerSample;
+        if (launch < tick) continue;
+        if (launch - until > tickRate * 0.5) break;
+        launches.push({ tick: launch });
+        until = Math.max(until, launch);
+      }
+    }
     return {
-      tick, ability,
+      tick, ability, launches,
       start: start < release ? start * ticksPerSample : tick,
       end: until,
     };
@@ -177,6 +189,8 @@ export function heroTimeline(replay: Replay, index: number) {
     pose.seconds = pose.sample * ticksPerSample / tickRate;
     pose.pitch = state.pitch;
     pose.turn = ((state.yaw - state.bodyYaw + 540) % 360) - 180;
+    const rocket = cast && lastAtOrBefore(cast.launches, tick);
+    pose.sinceRocket = rocket ? (tick - rocket.tick) / tickRate : Infinity;
     pose.sinceShot = shot ? (tick - shot.tick) / tickRate : Infinity;
     pose.sinceCast = cast ? (tick - cast.tick) / tickRate : Infinity;
     pose.ability = cast?.ability ?? '';

@@ -23,6 +23,7 @@ const MOVEMENT: Record<string, (entity: Entity, now: number) => number> = {
     if (state !== undefined) return state === 3 ? ZIPLINE : 0;
     return a.getField<number>('m_flTimeStartZipping')! > a.getField<number>('m_flTimeStopZipping')! ? ZIPLINE : 0;
   },
+  CCitadel_Ability_Tengu_AirLift: (a) => a.getField('m_eFlightState') ? CHANNEL : 0,
   CCitadel_Ability_Mirage_Teleport: (a, now) => (a.getField<number>('m_tTeleportCompletedTime') ?? 0) > now ? CHANNEL : 0,
   CCitadel_Ability_Sprint: (a) => a.getField('m_bSprinting') ? SPRINT : 0,
   CCitadel_Ability_Slide: (a) => a.getField('m_bIsSliding') ? SLIDE : 0,

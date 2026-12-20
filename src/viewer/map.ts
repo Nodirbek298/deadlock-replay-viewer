@@ -160,6 +160,23 @@ export function prepareMapMesh(mesh: THREE.Mesh) {
   return true;
 }
 
+export function orbitCutaway(focus: THREE.Vector2) {
+  return (shader: Pick<THREE.WebGLProgramParametersWithUniforms, 'uniforms' | 'fragmentShader'>) => {
+    shader.uniforms.orbitFocus = { value: focus };
+    shader.fragmentShader = 'uniform vec2 orbitFocus;\n' + shader.fragmentShader.replace('#include <clipping_planes_fragment>', `
+      #include <clipping_planes_fragment>
+      if (orbitFocus.y > 0.0 && vViewPosition.z < orbitFocus.x - 16.0) {
+        vec3 relative = vec3(0.0, 0.0, orbitFocus.x) - vViewPosition;
+        float height = dot(viewMatrix[1].xyz, relative);
+        vec2 projected = relative.xy * (orbitFocus.x / vViewPosition.z);
+        float radius = length(projected * vec2(1.18, 1.0));
+        float noise = fract(52.982 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))));
+        if (height > -0.80 * orbitFocus.y && radius < orbitFocus.y * (0.94 + 0.12 * noise)) discard;
+      }
+    `);
+  };
+}
+
 /** The exported map in replay coordinates, or null if it cannot be loaded. */
 export async function loadMap(): Promise<THREE.Object3D | null> {
   try {

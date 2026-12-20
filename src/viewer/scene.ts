@@ -20,6 +20,7 @@ import { createHits } from './hits.ts';
 import { createShots } from './shots.ts';
 import { createTroopers } from './troopers.ts';
 import { createVitals } from './vitals.ts';
+import { orbitCutaway } from './map.ts';
 import { createWalls } from './walls.ts';
 import type { Objective, Replay, Team } from '../replay/types.ts';
 
@@ -414,6 +415,8 @@ export function createView(container: HTMLElement, replay: Replay, fights: Fight
     camera.updateProjectionMatrix();
     controls.enabled = !close;
   }
+  const orbitFocus = new THREE.Vector2();
+  const cutaway = orbitCutaway(orbitFocus);
   let currentMap: THREE.Object3D | null = null;
 
   const totals = new Map<number, { victim: number; amount: number; age: number }>();
@@ -497,6 +500,11 @@ export function createView(container: HTMLElement, replay: Replay, fights: Fight
       camera.updateMatrixWorld();
       frustum.setFromProjectionMatrix(projection.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse));
       const scale = close ? 1 / HERO_SCALE : orbitScale();
+      // Keep orbit framing fixed when a wall passes between the camera and the subject.
+      const distance = controls.getDistance();
+      const tracking = !close && followed >= 0 && heroes[followed].group.visible;
+      const radius = tracking ? 120 * scale * (1 - THREE.MathUtils.smoothstep(distance, FOLLOW_DISTANCE, 2 * FOLLOW_DISTANCE)) : 0;
+      orbitFocus.set(distance, radius);
       heroes.forEach(({ group, label, model, timeline }, index) => {
         group.scale.setScalar(scale);
         label.position.copy(group.position).setZ(group.position.z + LABEL_HEIGHT * scale);
@@ -582,7 +590,9 @@ export function createView(container: HTMLElement, replay: Replay, fights: Fight
       map.updateWorldMatrix(true, true);
       map.matrixWorldAutoUpdate = false;
       map.traverse((object) => {
-        if (object instanceof THREE.Mesh) object.castShadow = object.receiveShadow = object.material.depthWrite;
+        if (!(object instanceof THREE.Mesh)) return;
+        object.castShadow = object.receiveShadow = object.material.depthWrite;
+        if (object.material instanceof THREE.MeshStandardMaterial) object.material.onBeforeCompile = cutaway;
       });
       wallDistance = createWalls(map);
     },

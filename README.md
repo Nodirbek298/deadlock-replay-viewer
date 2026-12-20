@@ -17,7 +17,7 @@ A 3D viewer for Deadlock `.dem` replay files that runs entirely in the browser. 
 - Hit lines and floating damage numbers for every hit one hero lands on another, and the name of each ability or item a hero uses
 - Fights found from where heroes take damage, circled on the map and minimap and marked on the timeline
 - A HUD in the game's style: each team's portraits with health, souls and respawn timers, a kill feed, and the followed hero's health, souls and ability cooldowns, with the game's own portraits and ability icons
-- Free orbit camera, which can also follow a hero
+- Free orbit camera with hero follow. At close range, foreground scenery fades away around the followed hero so walls do not force a camera jump.
 - Timeline with play/pause, scrubbing, 0.5× to 8× speed, and markers for fights, kills and destroyed objectives
 - Minimap with hero icons
 

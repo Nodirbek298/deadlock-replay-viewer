@@ -16,7 +16,7 @@ import { recordedStride } from '../src/replay/stride.ts';
 import { createLocomotion, strideOffsets } from '../src/animation/locomotion.ts';
 import { heroAnimator } from '../src/animation/animator.ts';
 import { castMotion, createGestures } from '../src/animation/combat.ts';
-import { prepareMapMesh } from '../src/viewer/map.ts';
+import { orbitCutaway, prepareMapMesh } from '../src/viewer/map.ts';
 import { createWalls } from '../src/viewer/walls.ts';
 import { createEquipment, meshGroupBit } from '../src/viewer/equipment.ts';
 import { footContacts, grounded } from '../src/viewer/heroModel.ts';
@@ -30,6 +30,14 @@ function surface(name: string) {
   geometry.setAttribute('color', new THREE.Float32BufferAttribute([1, 1, 1, 0.5, 0.25, 0, 0, 0, 0, 1, 1, 1], 3));
   return new THREE.Mesh(geometry, material);
 }
+const focus = new THREE.Vector2();
+const shader = { uniforms: {} as Record<string, THREE.IUniform>, fragmentShader: THREE.ShaderLib.standard.fragmentShader };
+const cutaway = orbitCutaway(focus);
+cutaway(shader);
+assert.ok(shader.fragmentShader.includes('#include <clipping_planes_fragment>'));
+assert.ok(shader.fragmentShader.includes('vViewPosition.z < orbitFocus.x'));
+focus.set(320, 75);
+assert.equal(shader.uniforms.orbitFocus.value, focus, 'camera changes update the map without recompiling');
 const beamMesh = surface('shrine_sapphire_light_beams');
 assert.ok(prepareMapMesh(beamMesh));
 assert.equal(beamMesh.material.depthWrite, false);

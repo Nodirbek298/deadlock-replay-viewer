@@ -74,7 +74,7 @@ The viewer matches projectile IDs to names in the demo's entity and combat log t
 
 ## Game assets
 
-`public/game/map.glb` contains the playable area in replay coordinates. The viewer uses dynamic sunlight, foot contact shadows and ambient occlusion. The export omits the game's baked lighting. For the bundled map, the viewer corrects missing material tints and adds procedural cobblestone relief where surface details are absent.
+`public/game/map.glb` contains the playable area in replay coordinates. The viewer uses dynamic sunlight, foot contact shadows and ambient occlusion. The export omits the game's baked lighting. When an exported texture has lost its transparency, the viewer approximates the openings in chain-link fences, window bars, grates and grass. For the bundled map, the viewer corrects missing material tints and adds procedural cobblestone relief where surface details are absent.
 
 `public/game/heroes/<hero id>.glb` contains a skinned hero and its available animation clips. The bundled assets use textures up to 1024 pixels. The viewer preserves opaque parts when drawing through-wall silhouettes. It estimates missing vertex colors for some untextured parts from the portraits. New exports keep more geometry, material maps, secondary bone tracks and matching signature clips. The new texture limit is 2048 pixels for heroes and map color textures. Larger exports can increase download time and graphics memory use.
 

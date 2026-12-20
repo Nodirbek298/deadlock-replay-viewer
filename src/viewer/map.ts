@@ -95,6 +95,51 @@ function tile(mesh: THREE.Mesh): THREE.Mesh[] {
   });
 }
 
+const grid = (x: number) => Math.abs(x - Math.round(x));
+const cutouts: Record<string, (u: number, v: number) => boolean> = {
+  fence_chainlink_01a: (u, v) => Math.min(grid(u + v), grid(u - v)) < 0.075,
+  industrial_fence_chainlinks_01: (u, v) => Math.min(grid(14 * u + 12 * v), grid(14 * u - 12 * v)) < 0.075,
+  window_bars_a: (u, v) => grid(6 * u) < 0.09 || grid(3 * v) < 0.04,
+  grate01: (u, v) => grid(12 * u) < 0.095 || grid(12 * v) < 0.095,
+  grate01_thin: (u, v) => grid(16 * u) < 0.065 || grid(16 * v) < 0.065,
+  grass_atlas_01: (u, v) => {
+    const height = (1 - v) * 4;
+    const blade = 44 * u + height * (0.55 * Math.sin(38 * u) + 0.28 * Math.cos(152 * u));
+    const tip = 0.47 + 0.23 * Math.sin(Math.round(blade) * 37);
+    return grid(blade) < (tip - height) * 0.75;
+  },
+};
+
+// Some WebP exports keep the color of each card but lose its entire cutout mask.
+function restoreCutout(material: THREE.MeshStandardMaterial) {
+  const mask = cutouts[material.name];
+  const image = material.map?.image as CanvasImageSource | undefined;
+  if (!mask || !image || material.alphaMap || !material.alphaTest) return;
+  const canvas = document.createElement('canvas');
+  canvas.width = canvas.height = 64;
+  const context = canvas.getContext('2d')!;
+  context.drawImage(image, 0, 0, 64, 64);
+  const pixels = context.getImageData(0, 0, 64, 64).data;
+  for (let i = 3; i < pixels.length; i += 4) if (pixels[i] < 255) return;
+  const size = 512;
+  const data = new Uint8Array(size * size * 2);
+  for (let i = 0; i < size * size; i++) {
+    if (mask((i % size + 0.5) / size, (Math.floor(i / size) + 0.5) / size)) data[i * 2 + 1] = 255;
+  }
+  const alpha = new THREE.DataTexture(data, size, size, THREE.RGFormat);
+  alpha.wrapS = alpha.wrapT = THREE.RepeatWrapping;
+  alpha.generateMipmaps = true;
+  alpha.minFilter = THREE.LinearMipmapLinearFilter;
+  alpha.magFilter = THREE.LinearFilter;
+  alpha.anisotropy = 4;
+  alpha.needsUpdate = true;
+  material.alphaMap = alpha;
+  if (material.name === 'grass_atlas_01') {
+    material.color.setScalar(2);
+    material.emissive.set('#253511');
+  }
+}
+
 export function prepareMapMesh(mesh: THREE.Mesh) {
   const material = mesh.material as THREE.MeshStandardMaterial;
   const { map, name } = material;
@@ -107,6 +152,7 @@ export function prepareMapMesh(mesh: THREE.Mesh) {
     material.color.set('#213e69');
     material.emissive.set('#6db4fc');
   }
+  restoreCutout(material);
   if (map) map.anisotropy = 8;
   // Older exports have no normals, and are lit from their faces; shadows still need normals
   // for their offset, without which they speckle.

@@ -2,14 +2,10 @@ import * as THREE from 'three';
 
 import { sampleUnit } from '../replay/sample.ts';
 import type { UnitState } from '../replay/sample.ts';
-import { firstAtOrAfter } from '../replay/timeline.ts';
+import { trooperFire } from '../replay/timeline.ts';
 import type { Replay } from '../replay/types.ts';
 import { trooperFactory } from './heroModel.ts';
 import type { TrooperModel } from './heroModel.ts';
-
-// A trooper shot from within this many units of a trooper is taken as its own.
-const SHOOTER_RADIUS = 120;
-const SHOOT_HOLD_SECONDS = 0.4;
 
 interface Trooper {
   group: THREE.Group;
@@ -23,7 +19,7 @@ export function createTroopers(replay: Replay, parent: THREE.Object3D) {
 
   const free: Trooper[][] = [[], []];
   const active = new Map<number, Trooper>();
-  const shots = replay.shots.filter((shot) => shot.hero < 0);
+  const sinceShot = trooperFire(replay);
   const step = replay.ticksPerSample * replay.unitStride;
   const strides = replay.units.map(({ pos }) => {
     const times = new Float32Array(pos.length / 4);
@@ -50,9 +46,6 @@ export function createTroopers(replay: Replay, parent: THREE.Object3D) {
   return {
     /** Places and animates the troopers alive at `tick`; those `inView` rejects are placed but not animated. */
     update(tick: number, inView: (position: THREE.Vector3) => boolean) {
-      const hold = SHOOT_HOLD_SECONDS * replay.tickRate;
-      const firstShot = firstAtOrAfter(shots, tick - hold);
-
       replay.units.forEach((unit, index) => {
         const team = unit.team === 1 ? 1 : 0;
         let trooper = active.get(index);
@@ -75,18 +68,11 @@ export function createTroopers(replay: Replay, parent: THREE.Object3D) {
         const seen = inView(trooper.group.position);
         trooper.group.visible = trooper.group.matrixWorldAutoUpdate = seen;
         if (!seen) return;
-        let sinceShot = Infinity;
-        for (let s = firstShot; s < shots.length && shots[s].tick <= tick; s++) {
-          const shot = shots[s];
-          if (shot.team === unit.team && Math.hypot(shot.x - state.x, shot.y - state.y) < SHOOTER_RADIUS) {
-            sinceShot = (tick - shot.tick) / replay.tickRate;
-          }
-        }
         const sample = tick / step - unit.start;
         const i = Math.floor(sample);
         const times = strides[index];
         const stride = THREE.MathUtils.lerp(times[i], times[i + 1] ?? times[i], sample - i);
-        trooper.model.animate(state.speed, sinceShot, tick / replay.tickRate + index % 7 / 7, stride);
+        trooper.model.animate(state.speed, sinceShot(unit, tick), tick / replay.tickRate + index % 7 / 7, stride);
       });
     },
   };

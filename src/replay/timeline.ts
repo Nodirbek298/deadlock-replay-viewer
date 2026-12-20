@@ -1,7 +1,7 @@
 import { sampleHero } from './sample.ts';
 import type { HeroState } from './sample.ts';
 import { CHANNEL, LIGHT_MELEE, MELEE, MELEE_LUNGE, MELEE_WINDUP, RELOAD, RELOAD_STEP, WINDUP } from './types.ts';
-import type { Replay } from './types.ts';
+import type { Replay, Shot, Unit } from './types.ts';
 
 const DEATH_SECONDS = 3;
 
@@ -50,6 +50,22 @@ export function firstAtOrAfter(events: readonly { tick: number }[], tick: number
 
 export function lastAtOrBefore<T extends { tick: number }>(events: readonly T[], tick: number): T | undefined {
   return events[firstAtOrAfter(events, tick, false) - 1];
+}
+
+export function trooperFire(replay: Replay) {
+  const shots = new Map<number, Shot[]>();
+  for (const shot of replay.shots) {
+    if (shot.trooper === undefined) continue;
+    const events = shots.get(shot.trooper);
+    if (events) events.push(shot);
+    else shots.set(shot.trooper, [shot]);
+  }
+  const step = replay.unitStride * replay.ticksPerSample;
+  return (unit: Unit, tick: number) => {
+    const events = shots.get(unit.handle);
+    const shot = events && lastAtOrBefore(events, tick);
+    return shot && shot.tick >= unit.start * step ? (tick - shot.tick) / replay.tickRate : Infinity;
+  };
 }
 
 /** Reuses one state and pose per hero. A seek has no dependency on the preceding frame. */

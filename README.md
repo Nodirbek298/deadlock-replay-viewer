@@ -12,7 +12,7 @@ A 3D viewer for Deadlock `.dem` replay files that runs entirely in the browser. 
 - The game's own models for Guardians, Walkers, Base Guardians, Shrines, Patrons and the Mid Boss, idling on team-colored rings, placed and turned from the replay itself
 - Team-colored zipline cables traced from the replay nodes. When attachment data is available, the riding pose starts after latching and uses the recorded grip offset. Pocket’s frog, Ivy’s tail and Mirage’s floating hand use their own attachment poses. The viewer aligns McGinnis’s pack, Billy’s jaw and the bent legs of Shiv and Celeste using contact points on the bundled models.
 - Animated hero models with team-colored rings on the ground, overhead names and health, and silhouettes through walls. Zooming in restores life-size proportions. Movement, aim, firing, casts and deaths follow the replay timeline. Missing clips use approximations
-- Lane troopers, each wave marching, shooting and dying as it did in the match
+- Lane troopers follow their recorded paths and play the firing animation only for shots attributed to their own entity. They leave the scene after their last living sample.
 - Shot tracers, curved projectile trails and impact rings. Muzzle flashes follow animated weapon attachments where available and use the recorded firing position otherwise.
 - Hit lines and floating damage numbers for every hit one hero lands on another, and the name of each ability or item a hero uses
 - Fights found from where heroes take damage, circled on the map and minimap and marked on the timeline

@@ -281,7 +281,7 @@ function createTrooperModel(gltf: GLTF): TrooperModel {
         run.time = stride % (run.getClip().duration || 1);
       }
       if (shoot) {
-        shoot.enabled = Number.isFinite(sinceShot);
+        shoot.enabled = sinceShot < shoot.getClip().duration;
         shoot.time = Math.min(sinceShot, shoot.getClip().duration);
       }
       mixer.update(0);

@@ -120,6 +120,8 @@ export interface Replay {
 /** One shot of a hero's or trooper's weapon. */
 export interface Shot {
   weapon?: number;
+  /** Entity handle, including the serial to distinguish reused indices. */
+  trooper?: number;
   tick: number;
   /** Index into Replay.heroes, or -1 for a trooper. */
   hero: number;
@@ -134,6 +136,7 @@ export interface Shot {
 
 /** A lane trooper's life, from spawn to death. */
 export interface Unit {
+  handle: number;
   team: Team;
   /** Index of its first sample; units are sampled every Replay.unitStride samples. */
   start: number;

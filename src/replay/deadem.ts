@@ -191,12 +191,12 @@ export const deademParser: ReplayParser = {
         if (entity.getField('m_lifeState') !== 0 || !(entity.getField<number>('m_iHealth')! > 0)) continue;
         const [x, y, z] = position(entity);
         let live = liveUnits.get(entity.index);
-        if (live && Math.hypot(x - live.pos.at(-4)!, y - live.pos.at(-3)!) > UNIT_JUMP) {
+        if (live && (entity.handle !== live.unit.handle || Math.hypot(x - live.pos.at(-4)!, y - live.pos.at(-3)!) > UNIT_JUMP)) {
           endUnit(entity.index, live);
           live = undefined;
         }
         if (!live) {
-          live = { unit: { team: toTeam(entity.getField('m_iTeamNum')), start: n, pos: new Int16Array() }, pos: [] };
+          live = { unit: { handle: entity.handle, team: toTeam(entity.getField('m_iTeamNum')), start: n, pos: new Int16Array() }, pos: [] };
           liveUnits.set(entity.index, live);
           units.push(live.unit);
         }
@@ -473,7 +473,7 @@ export const deademParser: ReplayParser = {
         const shooter = hero < 0 ? demo.getEntity(shooterEntity) : null;
         if (hero < 0 && shooter?.class.name !== 'CNPC_Trooper') return;
         const team = hero >= 0 ? tracks[hero].team : toTeam(shooter!.getField('m_iTeamNum'));
-        shots.push({ tick, hero, team, weapon: weaponSubclassId, x: origin.x, y: origin.y, z: origin.z, pitch: angles.x, yaw: angles.y });
+        shots.push({ tick, hero, team, trooper: shooter?.handle, weapon: weaponSubclassId, x: origin.x, y: origin.y, z: origin.z, pitch: angles.x, yaw: angles.y });
       } else if (messagePacket.is(MessagePacketType.CITADEL_USER_MESSAGE_BOSS_KILLED)) {
         const entity = demo.getEntityByHandle(messagePacket.data.entityKilled);
         const objective = entity && liveObjectives.get(entity.index);

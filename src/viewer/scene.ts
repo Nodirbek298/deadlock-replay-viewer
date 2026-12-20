@@ -316,7 +316,7 @@ export function createView(container: HTMLElement, replay: Replay, fights: Fight
   const spot = new THREE.Vector3();
   const seen = new THREE.Sphere();
   const hits = createHits(replay, world, heroes, teamColor);
-  const shots = createShots(replay, world, teamColor);
+  const shots = createShots(replay, world, teamColor, heroes);
 
   let lastFrame = 0;
   let slowFrames = 0;

@@ -188,6 +188,7 @@ export function prepareHeroMaterial(material: THREE.MeshStandardMaterial, part: 
 
 export interface HeroModel {
   hand?: THREE.Object3D;
+  muzzle?: THREE.Object3D;
   rearExtent: number;
   object: THREE.Object3D;
   animate(pose: HeroPose): void;
@@ -229,6 +230,7 @@ export async function createHeroModel(hero: HeroTrack, sampleSeconds: number, sc
   const contacts = footContacts(model, hero);
   return {
     object, hand: model.getObjectByName('hand_R'), rearExtent: -bounds.min.z / 0.0254,
+    muzzle: model.getObjectByName('muzzle_flash') ?? model.getObjectByName('muzzle_fx') ?? model.getObjectByName('muzzle_fx_attach'),
     animate(pose) {
       equipment(pose);
       const slide = animate(pose, scale * (object.parent?.scale.x ?? 1));

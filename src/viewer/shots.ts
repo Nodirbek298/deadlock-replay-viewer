@@ -6,6 +6,7 @@ import { LineSegmentsGeometry } from 'three/addons/lines/LineSegmentsGeometry.js
 import { sampleProjectile } from '../replay/sample.ts';
 import { firstAtOrAfter } from '../replay/timeline.ts';
 import type { Replay } from '../replay/types.ts';
+import type { HeroModel } from './heroModel.ts';
 import type { createWalls } from './walls.ts';
 
 // Units per second; slower than the game's bullets so a tracer is on screen for a few frames.
@@ -42,7 +43,8 @@ function effectColor(ability: string, fallback: THREE.Color) {
 }
 
 /** Bullet tracers for every shot, and ability projectiles with their trails. */
-export function createShots(replay: Replay, parent: THREE.Object3D, teamColor: (team: number) => string) {
+export function createShots(replay: Replay, parent: THREE.Object3D, teamColor: (team: number) => string,
+  heroes: { model: HeroModel | null }[] = []) {
   const impactsByShot = replay.shots.map(({ tick, hero, weapon }) => {
     if (hero < 0 || !weapon) return;
     const start = tick - tick % replay.ticksPerSample;
@@ -150,6 +152,7 @@ export function createShots(replay: Replay, parent: THREE.Object3D, teamColor: (
 
   const longest = ((MAX_RANGE + TRACER_LENGTH) / BULLET_SPEED) * replay.tickRate;
   const wallRanges = new Float32Array(replay.shots.length);
+  const offset = new THREE.Vector3();
   const worldDirection = new THREE.Vector3();
   let walls: ReturnType<typeof createWalls> | null = null;
 
@@ -174,12 +177,6 @@ export function createShots(replay: Replay, parent: THREE.Object3D, teamColor: (
         if (shot.tick > tick) break;
         from.set(shot.x, shot.y, shot.z);
         const age = (tick - shot.tick) / replay.tickRate;
-        if (age < 0.055 && orbCount < MAX_PROJECTILES / 2) {
-          const size = (shot.hero >= 0 ? 6 : 3) * (1 - age / 0.055);
-          orbs.setMatrixAt(orbCount, matrix.makeScale(size, size, size).setPosition(from));
-          orbs.setColorAt(orbCount++, tint.copy(colorOf(shot.team)).multiplyScalar(4));
-          glow(from, size * 4, colorOf(shot.team), 0.9);
-        }
         const pitch = THREE.MathUtils.degToRad(shot.pitch);
         const yaw = THREE.MathUtils.degToRad(shot.yaw);
         direction.set(Math.cos(pitch) * Math.cos(yaw), Math.cos(pitch) * Math.sin(yaw), -Math.sin(pitch));
@@ -205,9 +202,25 @@ export function createShots(replay: Replay, parent: THREE.Object3D, teamColor: (
           }
           range = walls ? wallRanges[s] : MISS_RANGE;
         }
+        const reach = Math.min(range, TRACER_LENGTH);
+        const model = heroes[shot.hero]?.model;
+        offset.set(0, 0, 0);
+        if (start < reach && model?.object.visible && model.muzzle) {
+          parent.worldToLocal(model.muzzle.getWorldPosition(offset)).sub(from);
+          if (offset.lengthSq() > 200 ** 2 || offset.dot(direction) >= range) offset.set(0, 0, 0);
+        }
+        if (age < 0.055 && orbCount < MAX_PROJECTILES / 2) {
+          const size = (shot.hero >= 0 ? 6 : 3) * (1 - age / 0.055);
+          lastPoint.copy(from).add(offset);
+          orbs.setMatrixAt(orbCount, matrix.makeScale(size, size, size).setPosition(lastPoint));
+          orbs.setColorAt(orbCount++, tint.copy(colorOf(shot.team)).multiplyScalar(4));
+          glow(lastPoint, size * 4, colorOf(shot.team), 0.9);
+        }
         if (start >= range) continue;
-        lastPoint.copy(from).addScaledVector(direction, start);
-        from.addScaledVector(direction, Math.min(travelled, range));
+        // Join the animated barrel to the recorded ray without moving the impact.
+        const end = Math.min(travelled, range);
+        lastPoint.copy(from).addScaledVector(direction, start).addScaledVector(offset, Math.max(0, 1 - start / reach));
+        from.addScaledVector(direction, end).addScaledVector(offset, Math.max(0, 1 - end / reach));
         const fade = 1 - Math.max(0, travelled - range) / TRACER_LENGTH;
         streak(lastPoint, from, colorOf(shot.team), 0.2 * fade, 3 * fade);
         if (travelled >= range && wallRanges[s] > 0 && wallRanges[s] < MISS_RANGE) {

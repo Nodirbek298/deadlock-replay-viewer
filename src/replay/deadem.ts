@@ -124,6 +124,7 @@ interface TrackBuilder {
   moves: number[];
   ziplineOffset?: [number, number, number];
   meshGroups: { tick: number; mask: bigint }[];
+  alternateForm: { tick: number; active: boolean }[];
   cooldowns: Record<number, Cooldown[]>;
 }
 
@@ -153,6 +154,8 @@ export const deademParser: ReplayParser = {
         'CCitadelPlayerController',
         'CCitadelPlayerPawn',
         'CCitadelZipLineNode',
+        'CCitadel_Werewolf_Transformation',
+        'CAbility_Werewolf_Frenzy',
         ...Object.keys(MOVEMENT),
         'CNPC_Trooper',
         ...Object.keys(OBJECTIVE_KINDS),
@@ -331,6 +334,7 @@ export const deademParser: ReplayParser = {
             souls: new Array(n).fill(0),
             moves: new Array(n).fill(0),
             meshGroups: [],
+            alternateForm: [],
             cooldowns: {},
           };
           trackByController.set(controller.index, track);
@@ -379,6 +383,14 @@ export const deademParser: ReplayParser = {
           if (slot === 42 && findWeapon) weapon = ability;
           if (slot !== undefined && slot >= 0 && slot <= 7) {
             recordCooldown(track.cooldowns, ability, n * TICKS_PER_SAMPLE, now, dt / TICKS_PER_SAMPLE);
+            const field = ability.class.name === 'CCitadel_Werewolf_Transformation' ? 'm_bIsTransformed'
+              : ability.class.name === 'CCitadel_Ability_Priest_WeaponSwap' ? 'm_bToggleState' : undefined;
+            if (field) {
+              const active = !!ability.getField(field);
+              if (active !== (track.alternateForm.at(-1)?.active ?? false)) {
+                track.alternateForm.push({ tick: n * TICKS_PER_SAMPLE, active });
+              }
+            }
           }
         }
         if (windup?.getField('m_bInCastDelay')) moves |= WINDUP;

@@ -62,8 +62,10 @@ export function createEquipment(model: THREE.Object3D) {
     variants.push({ object, bit, initial });
   });
 
+  const rifle = model.getObjectByName('werewolfprimary_weapon_only');
   let previous: bigint | undefined | null = null;
-  return ({ meshMask, sinceDeath }: HeroPose) => {
+  return ({ meshMask, sinceDeath, alternateForm }: HeroPose) => {
+    if (rifle) rifle.visible = !alternateForm;
     if (Number.isFinite(sinceDeath)) meshMask = undefined;
     if (meshMask === previous) return;
     previous = meshMask;

@@ -313,6 +313,9 @@ const castChecks: Record<string, [string, string, number]> = {
   citadel_ability_tengu_airlift: ['airlift', 'wing_0_L', 0.75],
   citadel_ability_rocket_barrage: ['barrage', 'rocketPackDoor_0', 0.75],
   ability_familiar_ability01: ['naptime', 'head', 0.8],
+  ability_priest_weaponswap: ['swap', 'arm_upper_L', 0.1],
+  ability_werewolf_transformation: ['transform', 'arm_upper_R', 0.16],
+  ability_werewolf_frenzy: ['frenzy', 'arm_upper_R', 0.14],
   ability_doorman_hotel: ['hotel', 'arm_upper_L', 0.7],
 };
 
@@ -351,6 +354,10 @@ export async function checkSeeks(replay: Replay) {
     const hand = scene.getObjectByName('hand_R');
     const grip = scene.getObjectByName('weaponHand_R');
     const palm = scene.getObjectByName('attachHand_L');
+    const bow = scene.getObjectByName('crossbow');
+    const gun = scene.getObjectByName('weapon_scale');
+    const mount = scene.getObjectByName('weapon');
+    const rifle = scene.getObjectByName('werewolfprimary_weapon_only');
     const balloon = scene.getObjectByName('balloon_top');
     const jar = scene.getObjectByName('jar_root');
     const door = scene.getObjectByName('door_scale');
@@ -384,6 +391,12 @@ export async function checkSeeks(replay: Replay) {
         assert.ok(balloon.getWorldPosition(new THREE.Vector3()).y - palm.getWorldPosition(new THREE.Vector3()).y > 0.5,
           `tick ${tick} balloon below the hand`);
       }
+      if (bow && gun && mount) {
+        const held = timeline.pose.alternateForm ? bow : gun;
+        const gap = held.getWorldPosition(new THREE.Vector3()).distanceTo(mount.getWorldPosition(new THREE.Vector3()));
+        assert.ok(gap < 0.001, `tick ${tick} weapon separated from its mount`);
+      }
+      if (rifle) assert.equal(rifle.visible, !timeline.pose.alternateForm, `tick ${tick} wrong rifle visibility`);
       const gear = variants.map((part) => part.visible);
       bones.forEach((bone, i) => reference[i].copy(bone.matrixWorld));
       seek(tick > replay.tickRate ? 0 : Math.min(replay.tickRate, (replay.sampleCount - 1) * replay.ticksPerSample));
@@ -396,6 +409,11 @@ export async function checkSeeks(replay: Replay) {
       });
       count++;
     };
+    for (const { tick, active } of hero.alternateForm ?? []) {
+      check(tick - 0.1);
+      check(tick);
+      assert.equal(timeline.pose.alternateForm, active && !!timeline.state.health);
+    }
     if (variants.length) {
       for (const { tick } of hero.meshGroups ?? []) {
         check(tick);

@@ -1,11 +1,14 @@
 import * as THREE from 'three';
 
-import { createWeaponMotion } from './weapon.ts';
+import { createWeaponMotion, createWeaponSwap } from './weapon.ts';
 import type { HeroPose } from '../replay/timeline.ts';
 
 const smooth = THREE.MathUtils.smoothstep;
 
 export function signatureMotion(ability: string) {
+  if (ability === 'ability_priest_weaponswap') return 'swap';
+  if (ability === 'ability_werewolf_transformation') return 'transform';
+  if (ability === 'ability_werewolf_frenzy') return 'frenzy';
   if (ability === 'ability_familiar_ability01') return 'naptime';
   if (ability === 'ability_doorman_hotel') return 'hotel';
   if (ability === 'citadel_ability_tengu_airlift') return 'airlift';
@@ -103,10 +106,12 @@ function arm(model: THREE.Object3D, side: string) {
       }
     },
     reach(weight: number, x: number, y: number, z: number, bend: number, draw = 0) {
-      applied = true;
-      shoulder.copy(upper.quaternion);
-      elbow.copy(lower.quaternion);
-      baseHand.copy(hand.quaternion);
+      if (!applied) {
+        shoulder.copy(upper.quaternion);
+        elbow.copy(lower.quaternion);
+        baseHand.copy(hand.quaternion);
+        applied = true;
+      }
       parentRotation();
       parent.invert();
       point(upper, lower, weight, x, y - bend, z - draw);
@@ -164,6 +169,8 @@ export function createGestures(model: THREE.Object3D) {
   const right = arm(model, 'R');
   const left = arm(model, 'L');
   const weapon = createWeaponMotion(model);
+  const swap = createWeaponSwap(model);
+  const wolf = model.getObjectByName('werewolfprimary_weapon_only');
   let loading = 0;
   const fist = createFist(model, 'L');
   const door = model.getObjectByName('door_root');
@@ -188,6 +195,7 @@ export function createGestures(model: THREE.Object3D) {
         if (joint.applied) joint.bone.quaternion.copy(joint.rest);
         joint.applied = false;
       }
+      swap?.restore();
       weapon?.restore();
       loading = 0;
       right?.restore();
@@ -195,6 +203,7 @@ export function createGestures(model: THREE.Object3D) {
       fist.restore();
     },
     attach(pose: HeroPose) {
+      if (pose.alternateForm) swap?.apply();
       if (balloon?.parent && ((pose.meshMask ?? 0n) & 2n)) {
         balloon.parent.getWorldQuaternion(balloon.quaternion).invert().multiply(model.getWorldQuaternion(up));
         balloon.rotateZ(-0.18 + 0.12 * Math.sin(4 * pose.seconds));
@@ -238,6 +247,14 @@ export function createGestures(model: THREE.Object3D) {
         left?.reach(weight * (1 - riding), door ? 0.24 : -0.45, 0.15, 1, 0.7);
       }
       const held = sinceCast - channelSeconds;
+      const prepare = smooth(sinceCast, -Math.min(windupSeconds, 0.4), windupSeconds ? 0 : 0.08);
+      const weight = kind === 'generic' ? 0 : prepare * (1 - smooth(held, 0.1, 0.42)) * (1 - riding);
+      const stance = wolf ? smooth(pose.formBlend ?? 0, 0, 1) * (1 - riding) : 0;
+      if (stance) {
+        left?.reach(0.78 * stance, 0.63, -0.37, 0.67, 0.73);
+        right?.reach(0.78 * stance, -0.78, -0.42, 0.48, 0.62);
+        if (!weight) return 21 * stance;
+      }
       if (kind === 'generic' || held >= 0.42) {
         if (weapon && reload && pose.reloadPhase !== undefined) {
           const phase = pose.reloadPhase;
@@ -256,10 +273,27 @@ export function createGestures(model: THREE.Object3D) {
         }
         return 0;
       }
-      const prepare = smooth(sinceCast, -Math.min(windupSeconds, 0.4), windupSeconds ? 0 : 0.08);
-      const weight = prepare * (1 - smooth(held, 0.1, 0.42)) * (1 - riding);
       if (!weight) return 0;
+      const crouch = 21 * stance * (1 - weight);
       const release = smooth(held, -0.07, 0.12);
+      if (kind === 'swap') {
+        const draw = smooth(sinceCast, -0.18, 0.22);
+        left?.reach(weight, 0.42 - 0.82 * draw, 0.48 - 0.45 * draw, 0.95 * draw, 0.48, 0.4 * (1 - draw));
+        return weight * (14 - 11 * draw);
+      }
+      if (kind === 'transform') {
+        const open = smooth(sinceCast, -0.04, 0.21);
+        const spread = 1.25 * open - 0.3;
+        left?.reach(weight, spread, 0.5 - 0.7 * open, 0.48, 1.1 - 0.56 * open);
+        right?.reach(weight, -spread, 0.5 - 0.7 * open, 0.48, 1.1 - 0.56 * open);
+        return crouch + weight * (32 - 48 * open);
+      }
+      if (kind === 'frenzy') {
+        const strike = smooth(sinceCast, -0.02, 0.13);
+        right?.reach(weight, -0.9 + 1.3 * strike, 0.68 - 0.82 * strike, 0.18 + 0.88 * strike, 0.7 - 0.55 * strike);
+        left?.reach(weight, 0.3 + 0.6 * strike, -0.12, 0.83 - 0.98 * strike, 0.6);
+        return crouch + weight * (12 + 24 * strike);
+      }
       if (kind === 'naptime') {
         const sway = Math.sin(4 * sinceCast);
         nod?.(weight * (0.3 + 0.08 * sway));
@@ -283,11 +317,11 @@ export function createGestures(model: THREE.Object3D) {
         return weight * (12 - 6 * kick);
       }
       if (kind === 'weapon') return 5 * weight;
-      if (kind === 'rush') return 24 * weight;
+      if (kind === 'rush') return crouch + 24 * weight;
       if (kind === 'throw' || kind === 'strike') {
         const rise = kind === 'throw' ? 1 - release : release;
         right?.reach(weight, -0.25, 1.6 * rise - 0.35, 0.3 + 0.7 * release, 0.85 - 0.65 * release);
-        return (release * 18 - 6) * weight;
+        return crouch + (release * 18 - 6) * weight;
       }
       if (kind === 'reach') {
         right?.reach(weight, -0.08, 0, 1, 0.18);

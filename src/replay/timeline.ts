@@ -29,6 +29,8 @@ export interface HeroPose {
   ability: string;
   sinceDeath: number;
   meshMask?: bigint;
+  alternateForm?: boolean;
+  formBlend?: number;
   meshPhase?: number;
   reloadPhase?: number;
   /** Completed loading cycles plus progress through the current one. */
@@ -178,6 +180,13 @@ export function heroTimeline(replay: Replay, index: number) {
     const next = firstAtOrAfter(abilities, tick, false);
     const upcoming = abilities[next];
     const cast = upcoming && upcoming.start <= tick ? upcoming : abilities[next - 1];
+    if (hero.alternateForm?.length) {
+      const next = firstAtOrAfter(hero.alternateForm, tick, false);
+      const current = hero.alternateForm[next - 1];
+      const remaining = (hero.alternateForm[next]?.tick ?? Infinity) - tick;
+      pose.alternateForm = !!state.health && !!current?.active;
+      pose.formBlend = pose.alternateForm ? Math.min(1, Math.min(tick - current.tick, remaining) / (0.2 * tickRate)) : 0;
+    }
     if (hero.meshGroups) {
       const at = pose.sample * ticksPerSample;
       const next = firstAtOrAfter(hero.meshGroups, at, false);

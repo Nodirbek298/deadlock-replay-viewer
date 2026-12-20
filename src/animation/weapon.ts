@@ -4,6 +4,41 @@ import type { HeroPose } from '../replay/timeline.ts';
 
 const smooth = THREE.MathUtils.smoothstep;
 
+export function createWeaponSwap(model: THREE.Object3D) {
+  const bow = model.getObjectByName('crossbow');
+  const gun = model.getObjectByName('weapon_scale');
+  if (!bow?.parent || !gun?.parent) return;
+  const mounts = [bow, gun].map((bone) => ({
+    bone, position: bone.position.clone(), rotation: bone.quaternion.clone(), world: new THREE.Matrix4(),
+  }));
+  const relative = new THREE.Matrix4();
+  let swapped = false;
+  return {
+    restore() {
+      if (!swapped) return;
+      for (const { bone, position, rotation } of mounts) {
+        bone.position.copy(position);
+        bone.quaternion.copy(rotation);
+      }
+      swapped = false;
+    },
+    apply() {
+      for (const { bone, position, rotation, world } of mounts) {
+        position.copy(bone.position);
+        rotation.copy(bone.quaternion);
+        bone.updateWorldMatrix(true, false);
+        world.copy(bone.matrixWorld);
+      }
+      for (const [i, { bone }] of mounts.entries()) {
+        relative.copy(bone.parent!.matrixWorld).invert().multiply(mounts[1 - i].world);
+        bone.position.setFromMatrixPosition(relative);
+        bone.quaternion.setFromRotationMatrix(relative.extractRotation(relative));
+      }
+      swapped = true;
+    },
+  };
+}
+
 export function createWeaponMotion(model: THREE.Object3D) {
   const parts: { bone: THREE.Object3D; rotation: THREE.Quaternion; position: THREE.Vector3 }[] = [];
   function part(name: string) {

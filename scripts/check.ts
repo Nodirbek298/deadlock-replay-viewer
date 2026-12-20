@@ -171,6 +171,13 @@ assert.equal(timeline.pose.ability, '');
 assert.equal(timeline.pose.sinceCast, Infinity);
 assert.equal(castMotion('unknown_ability'), 'generic');
 assert.equal(castMotion('citadel_ability_tier2boss_rocket_barrage'), 'generic');
+const form = heroTimeline({ ...synthetic, heroes: [{ ...hero, alternateForm: [
+  { tick: 2, active: true }, { tick: 8, active: false },
+] }] }, 0);
+for (const tick of [0, 2, 5, 8, 5, 1]) {
+  form.update(tick);
+  assert.equal(form.pose.alternateForm, tick >= 2 && tick < 8);
+}
 const barrage = 'citadel_ability_rocket_barrage';
 const salvo = heroTimeline({ ...synthetic, casts: [{ tick: 0, hero: 0, ability: barrage }],
   projectiles: [1, 2, 20].map((start) => ({ start, team: hero.team, ability: barrage, radius: 5, pos: new Float32Array(3) })),

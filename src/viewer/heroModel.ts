@@ -228,16 +228,20 @@ export async function createHeroModel(hero: HeroTrack, sampleSeconds: number, sc
   const animate = heroAnimator(model, clips, hero, sampleSeconds);
   const object = toSource(model, scale);
   const contacts = footContacts(model, hero);
-  return {
+  const muzzle = model.getObjectByName('muzzle_flash') ?? model.getObjectByName('muzzle_fx') ?? model.getObjectByName('muzzle_fx_attach');
+  const bow = model.getObjectByName('crossbow_muzzle_fx');
+  const heroModel: HeroModel = {
     object, hand: model.getObjectByName('hand_R'), rearExtent: -bounds.min.z / 0.0254,
-    muzzle: model.getObjectByName('muzzle_flash') ?? model.getObjectByName('muzzle_fx') ?? model.getObjectByName('muzzle_fx_attach'),
+    muzzle,
     animate(pose) {
+      heroModel.muzzle = pose.alternateForm ? bow : muzzle;
       equipment(pose);
       const slide = animate(pose, scale * (object.parent?.scale.x ?? 1));
       collide?.(slide);
       contacts(pose);
     },
   };
+  return heroModel;
 }
 
 export interface TrooperModel {

@@ -30,6 +30,7 @@ export interface HeroTrack {
   ziplineOffset?: [number, number, number];
   /** Changes to the visible equipment and body parts. */
   meshGroups?: { tick: number; mask: bigint }[];
+  alternateForm?: { tick: number; active: boolean }[];
   /** Changes to signature cooldowns in replay ticks, keyed by ability subclass ID. */
   cooldowns?: Record<number, Cooldown[]>;
   /** Movement and combat flags per sample. */

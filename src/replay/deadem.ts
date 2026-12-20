@@ -5,7 +5,7 @@ import { abilityId, abilityIndex } from './ability.ts';
 import { HERO_NAMES } from './heroNames.ts';
 import { recordedStride } from './stride.ts';
 import { CHANNEL, DASH, DUCKED, LIGHT_MELEE, MANTLE, MELEE, MELEE_LUNGE, MELEE_WINDUP, ON_GROUND, PARRY, RELOAD, RELOAD_STEP, SLIDE, SPRINT, WINDUP, ZIPLINE } from './types.ts';
-import type { Cast, Hit, Kill, Objective, Projectile, Replay, ReplayParser, Shot, Team, Unit, Zipline } from './types.ts';
+import type { Cast, Cooldown, Hit, Kill, Objective, Projectile, Replay, ReplayParser, Shot, Team, Unit, Zipline } from './types.ts';
 
 // 32 samples per second at the 64-tick server rate; the viewer interpolates between them.
 const TICKS_PER_SAMPLE = 2;
@@ -84,6 +84,29 @@ const FL_DUCKING = 2;
 
 const toTeam = (teamNum: number | undefined): Team => (teamNum === 2 ? 0 : teamNum === 3 ? 1 : -1);
 
+export function recordCooldown(timers: Record<number, Cooldown[]>, ability: Entity, tick: number, now: number, interval: number) {
+  const id = ability.getField<number>('m_nSubclassID');
+  if (!id || !(interval > 0)) return;
+  let end = ability.getField<number>('m_flCooldownEnd');
+  let start = ability.getField<number>('m_flCooldownStart');
+  if (end === undefined || start === undefined) return;
+  const recharge = ability.getField<number>('m_flChargeRechargeEnd') ?? 0;
+  if (recharge > end && ability.getField('m_iRemainingCharges') === 0) {
+    start = ability.getField<number>('m_flChargeRechargeStart') ?? start;
+    end = recharge;
+  }
+  if (!Number.isFinite(end) || !Number.isFinite(start)) return;
+  const previous = timers[id]?.at(-1);
+  if (end <= now || end <= start) {
+    if (previous && previous.ready > tick) timers[id].push({ tick, ready: tick, duration: 0 });
+    return;
+  }
+  const ready = tick + (end - now) / interval;
+  const duration = (end - start) / interval;
+  if (previous?.ready === ready && previous.duration === duration) return;
+  (timers[id] ??= []).push({ tick, ready, duration });
+}
+
 interface TrackBuilder {
   player: string;
   heroId: number;
@@ -99,6 +122,7 @@ interface TrackBuilder {
   moves: number[];
   ziplineOffset?: [number, number, number];
   meshGroups: { tick: number; mask: bigint }[];
+  cooldowns: Record<number, Cooldown[]>;
 }
 
 interface UnitBuilder {
@@ -305,6 +329,7 @@ export const deademParser: ReplayParser = {
             souls: new Array(n).fill(0),
             moves: new Array(n).fill(0),
             meshGroups: [],
+            cooldowns: {},
           };
           trackByController.set(controller.index, track);
           tracks.push(track);
@@ -344,13 +369,14 @@ export const deademParser: ReplayParser = {
         const channel = demo.getEntityByHandle(pawn.getField<number>('m_CCitadelAbilityComponent.m_hChannellingAbility')!);
         let weapon = demo.getEntityByHandle(pawn.getField<number>('m_CCitadelAbilityComponent.m_hSelectedAbility')!);
         // A selected spell can mask the primary weapon while its reload continues.
-        if (weapon?.getField('m_iClip') === undefined && !weapon?.getField('m_bInReload')) {
-          for (const handle of pawn.getField<number[]>('m_CCitadelAbilityComponent.m_vecAbilities') ?? []) {
-            const ability = demo.getEntityByHandle(handle);
-            if (ability?.getField('m_eAbilitySlot') === 42) {
-              weapon = ability;
-              break;
-            }
+        const findWeapon = weapon?.getField('m_iClip') === undefined && !weapon?.getField('m_bInReload');
+        for (const handle of pawn.getField<number[]>('m_CCitadelAbilityComponent.m_vecAbilities') ?? []) {
+          const ability = demo.getEntityByHandle(handle);
+          if (!ability) continue;
+          const slot = ability.getField<number>('m_eAbilitySlot');
+          if (slot === 42 && findWeapon) weapon = ability;
+          if (slot !== undefined && slot >= 0 && slot <= 7) {
+            recordCooldown(track.cooldowns, ability, n * TICKS_PER_SAMPLE, now, dt / TICKS_PER_SAMPLE);
           }
         }
         if (windup?.getField('m_bInCastDelay')) moves |= WINDUP;

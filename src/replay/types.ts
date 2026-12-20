@@ -1,6 +1,12 @@
 /** 0 = Amber (Hidden King), 1 = Sapphire (Archmother), -1 = neutral. */
 export type Team = number;
 
+export interface Cooldown {
+  tick: number;
+  ready: number;
+  duration: number;
+}
+
 export interface HeroTrack {
   player: string;
   /** m_nHeroID; names the model file in public/game/heroes/. */
@@ -24,6 +30,8 @@ export interface HeroTrack {
   ziplineOffset?: [number, number, number];
   /** Changes to the visible equipment and body parts. */
   meshGroups?: { tick: number; mask: bigint }[];
+  /** Changes to signature cooldowns in replay ticks, keyed by ability subclass ID. */
+  cooldowns?: Record<number, Cooldown[]>;
   /** Movement and combat flags per sample. */
   moves: Uint16Array;
 }

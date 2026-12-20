@@ -4,14 +4,14 @@ import * as THREE from 'three';
 import type { Entity } from '@deademx/deadlock';
 
 import { abilityIndex } from '../src/replay/ability.ts';
-import { deademParser } from '../src/replay/deadem.ts';
+import { deademParser, recordCooldown } from '../src/replay/deadem.ts';
 import { findFights } from '../src/replay/fights.ts';
 import { Playback } from '../src/replay/playback.ts';
 import { firstAtOrAfter, heroTimeline, lastAtOrBefore } from '../src/replay/timeline.ts';
 import { formatClock, sampleHero } from '../src/replay/sample.ts';
 import type { HeroState } from '../src/replay/sample.ts';
 import { CHANNEL, DASH, LIGHT_MELEE, MANTLE, MELEE, MELEE_LUNGE, MELEE_WINDUP, ON_GROUND, PARRY, RELOAD, RELOAD_STEP, SLIDE, SPRINT, WINDUP, ZIPLINE } from '../src/replay/types.ts';
-import type { HeroTrack, Replay } from '../src/replay/types.ts';
+import type { Cooldown, HeroTrack, Replay } from '../src/replay/types.ts';
 import { recordedStride } from '../src/replay/stride.ts';
 import { createLocomotion, strideOffsets } from '../src/animation/locomotion.ts';
 import { heroAnimator } from '../src/animation/animator.ts';
@@ -247,6 +247,21 @@ assert.equal(fights.length, 1, 'one fight');
 assert.deepEqual(fights[0].heroes, [0, 1], 'the lone hero is not in it');
 assert.deepEqual(fights[0].kills, [0]);
 console.log('fights ok');
+
+const timers: Record<number, Cooldown[]> = {};
+const abilityFields = { m_nSubclassID: 123, m_flCooldownStart: 50, m_flCooldownEnd: 55,
+  m_flChargeRechargeStart: 50, m_flChargeRechargeEnd: 65, m_iRemainingCharges: 1 };
+const abilityEntity = { getField: (key: keyof typeof abilityFields) => abilityFields[key] } as Entity;
+recordCooldown(timers, abilityEntity, 0, 50, 1 / 64);
+recordCooldown(timers, abilityEntity, 2, 50 + 2 / 64, 1 / 64);
+assert.deepEqual(timers[123], [{ tick: 0, ready: 320, duration: 320 }], 'only store timer changes');
+abilityFields.m_iRemainingCharges = 0;
+recordCooldown(timers, abilityEntity, 64, 51, 1 / 64);
+assert.equal(lastAtOrBefore(timers[123], 64)?.ready, 960, 'last charge waits for recharge');
+abilityFields.m_flChargeRechargeEnd = abilityFields.m_flCooldownEnd = 0;
+recordCooldown(timers, abilityEntity, 128, 52, 1 / 64);
+assert.equal(lastAtOrBefore(timers[123], 129)?.ready, 128, 'a reset cancels the timer');
+assert.equal(lastAtOrBefore(timers[123], 63)?.ready, 320, 'rewind restores the original deadline');
 
 const prefix = 'CBodyComponent.m_animationController.';
 const fields = new Map<string, unknown>([

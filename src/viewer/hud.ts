@@ -1,7 +1,8 @@
+import { abilityId } from '../replay/ability.ts';
 import { formatClock, sampleHero } from '../replay/sample.ts';
 import type { HeroState } from '../replay/sample.ts';
 import { firstAtOrAfter, lastAtOrBefore } from '../replay/timeline.ts';
-import type { Cast, Replay } from '../replay/types.ts';
+import type { Cooldown, Replay } from '../replay/types.ts';
 import { teamColor } from './scene.ts';
 import { formatSouls } from './vitals.ts';
 
@@ -94,7 +95,7 @@ export function createHud(root: HTMLElement, replay: Replay, onSelect: (hero: nu
   const slots = [0, 1, 2, 3].map(() => {
     const slot = el('div', 'ability');
     const cooldown = el('span', 'cooldown');
-    return { slot, cooldown, casts: [] as Cast[], seconds: 0 };
+    return { slot, cooldown, timers: [] as Cooldown[] };
   });
   const abilities = el('div', 'abilities');
   abilities.append(...slots.map(({ slot }) => slot));
@@ -124,8 +125,10 @@ export function createHud(root: HTMLElement, replay: Replay, onSelect: (hero: nu
       if (!ability) return;
       slot.slot.title = names[ability] ?? ability;
       slot.slot.replaceChildren(image(`game/icons/abilities/${ability}.webp`, names[ability] ?? ability), slot.cooldown);
-      slot.casts = replay.casts.filter((cast) => cast.hero === index && cast.ability === ability);
-      slot.seconds = cooldowns[i] ?? 0;
+      const duration = (cooldowns[i] ?? 0) * tickRate;
+      slot.timers = hero.cooldowns?.[abilityId(ability)] ?? replay.casts
+        .filter((cast) => cast.hero === index && cast.ability === ability)
+        .map(({ tick }) => ({ tick, ready: tick + duration, duration }));
     });
   };
   Promise.all([heroInfo, abilityNames]).then(([loadedInfo, loadedNames]) => {
@@ -178,12 +181,11 @@ export function createHud(root: HTMLElement, replay: Replay, onSelect: (hero: nu
       barText.textContent = `${state.health} / ${state.maxHealth}`;
       souls.textContent = formatSouls(state.souls);
       for (const slot of slots) {
-        const last = lastAtOrBefore(slot.casts, tick);
-        const left = last ? slot.seconds - (tick - last.tick) / tickRate : 0;
-        const cooling = left > 0;
-        slot.slot.classList.toggle('cooling', cooling);
-        slot.slot.style.setProperty('--left', cooling ? String(left / slot.seconds) : '0');
-        slot.cooldown.textContent = cooling ? String(Math.ceil(left)) : '';
+        const last = lastAtOrBefore(slot.timers, tick);
+        const left = last ? last.ready - tick : 0;
+        slot.slot.classList.toggle('cooling', left > 0);
+        slot.slot.style.setProperty('--left', last && left > 0 ? String(Math.min(1, left / last.duration)) : '0');
+        slot.cooldown.textContent = left > 0 ? String(Math.ceil(left / tickRate)) : '';
       }
     },
   };

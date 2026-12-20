@@ -34,6 +34,39 @@ function closeLoop(clip: THREE.AnimationClip) {
   return result;
 }
 
+// Keep the native stride duration. Spread the seam error over the last four frames.
+function matchCycle(clip: THREE.AnimationClip) {
+  const start = new THREE.Quaternion();
+  const end = new THREE.Quaternion();
+  const rotation = new THREE.Quaternion();
+  const delta = new THREE.Vector3();
+  for (const track of clip.tracks) {
+    const { times, values } = track;
+    if (times.length < 2) continue;
+    const last = times[times.length - 1];
+    const turn = track.name.endsWith('.quaternion');
+    if (turn) {
+      start.fromArray(values).normalize();
+      end.fromArray(values, values.length - 4).normalize();
+      if (start.angleTo(end) < 0.001) continue;
+      end.invert().multiply(start);
+    } else if (track.name.endsWith('.position')) {
+      const i = values.length - 3;
+      delta.set(values[0] - values[i], values[1] - values[i + 1], values[2] - values[i + 2]);
+      if (delta.lengthSq() < 1e-8) continue;
+    } else continue;
+    for (let i = times.length - 1; i > 0; i--) {
+      const weight = THREE.MathUtils.smoothstep(times[i], Math.max(0, last - 4 / 30), last);
+      if (!weight) break;
+      if (turn) {
+        rotation.fromArray(values, i * 4).multiply(start.identity().slerp(end, weight)).normalize().toArray(values, i * 4);
+      } else {
+        for (let j = 0; j < 3; j++) values[i * 3 + j] += delta.getComponent(j) * weight;
+      }
+    }
+  }
+}
+
 export function prepareClip(clip: THREE.AnimationClip) {
   if (clip.name === 'air' || clip.name === 'slide') clip = closeLoop(clip);
   if (clip.name === 'shoot') {
@@ -57,7 +90,8 @@ export function prepareClip(clip: THREE.AnimationClip) {
   });
   const sourceAxes = (lowSlide || z > Math.max(0.13, 1.5 * Math.abs(y))) && !clip.tracks.some((track) => track.name === 'root_motion.quaternion');
   const moving = pelvis && (clip.name.startsWith('run_') || clip.name === 'sprint');
-  if (!sourceAxes && !moving) return clip;
+  const cyclic = moving || clip.name === 'idle' || clip.name === 'zipline';
+  if (!sourceAxes && !cyclic) return clip;
   const result = clip.clone();
   if (sourceAxes) {
     // Some clips keep the Source basis on the pelvis even though the bind pose is Y-up.
@@ -84,6 +118,7 @@ export function prepareClip(clip: THREE.AnimationClip) {
       for (let i = 0; i < position.times.length; i++) values[i * 3 + axis] -= distance * position.times[i] / clip.duration;
     }
   }
+  if (cyclic) matchCycle(result);
   return result;
 }
 

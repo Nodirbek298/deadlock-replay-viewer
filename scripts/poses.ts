@@ -91,6 +91,7 @@ export async function checkModels(runner: HeroTrack) {
   await checkZipline(runner);
   const reference = await model(REFERENCE_RIG);
   let loops = 0;
+  let cycles = 0;
   let opaque = 0;
   let falls = 0;
   let recoils = 0;
@@ -252,6 +253,22 @@ export async function checkModels(runner: HeroTrack) {
       animate(pose);
     }
     for (const clip of animations) {
+      if (/^(run_.*|sprint|idle|zipline)$/.test(clip.name)) {
+        const cycle = prepareClip(clip);
+        assert.equal(cycle.duration, clip.duration);
+        for (const track of cycle.tracks) {
+          const { values } = track;
+          const label = `${file} ${clip.name} ${track.name} jumps on repeat`;
+          if (track.name.endsWith('.quaternion')) {
+            const start = new THREE.Quaternion().fromArray(values).normalize();
+            const end = new THREE.Quaternion().fromArray(values, values.length - 4).normalize();
+            assert.ok(start.angleTo(end) < 0.0011, label);
+          } else if (track.name.endsWith('.position')) {
+            assert.ok(previous.fromArray(values).distanceTo(position.fromArray(values, values.length - 3)) < 0.00011, label);
+          }
+        }
+        cycles++;
+      }
       if (!clip.duration || (clip.name !== 'slide' && clip.name !== 'air')) continue;
       const end = prepareClip(clip).duration;
       const length = Math.ceil(end * 32) + 2;
@@ -286,6 +303,7 @@ export async function checkModels(runner: HeroTrack) {
   assert.ok(grips > 0);
   console.log(`${mechanisms} weapon mechanisms, ${grips} reload grips checked standing and running`);
   console.log(`${opaque} zero-alpha opaque materials restored`);
+  console.log(`${cycles} stride, idle and zipline loops checked`);
   console.log(`${loops} air and slide loop transitions checked`);
   console.log(`${files.length} hero rigs checked in eight directions, ${falls} shared falls, ${recoils} shared recoils`);
 }

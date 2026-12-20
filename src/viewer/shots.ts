@@ -6,11 +6,12 @@ import { LineSegmentsGeometry } from 'three/addons/lines/LineSegmentsGeometry.js
 import { sampleProjectile } from '../replay/sample.ts';
 import { firstAtOrAfter } from '../replay/timeline.ts';
 import type { Replay } from '../replay/types.ts';
+import type { createWalls } from './walls.ts';
 
 // Units per second; slower than the game's bullets so a tracer is on screen for a few frames.
 const BULLET_SPEED = 9000;
 const TRACER_LENGTH = 450;
-// How far a shot that hit no hero is drawn.
+// Maximum distance when the demo has no matching impact.
 const MISS_RANGE = 2000;
 const MAX_TRACERS = 768;
 // The longest weapon range in the game.
@@ -125,6 +126,7 @@ export function createShots(replay: Replay, parent: THREE.Object3D, teamColor: (
   const direction = new THREE.Vector3();
   let glowCount = 0;
   function glow(position: THREE.Vector3, radius: number, color: THREE.Color, brightness: number) {
+    if (glowCount >= glows.instanceMatrix.count) return;
     glows.setMatrixAt(glowCount, matrix.makeScale(radius, radius, radius).setPosition(position));
     glows.setColorAt(glowCount++, tint.copy(color).multiplyScalar(brightness));
   }
@@ -146,11 +148,19 @@ export function createShots(replay: Replay, parent: THREE.Object3D, teamColor: (
     if (mesh.instanceColor) upload(mesh.instanceColor, count);
   }
 
-  const longest = (MAX_RANGE / BULLET_SPEED) * replay.tickRate;
+  const longest = ((MAX_RANGE + TRACER_LENGTH) / BULLET_SPEED) * replay.tickRate;
+  const wallRanges = new Float32Array(replay.shots.length);
+  const worldDirection = new THREE.Vector3();
+  let walls: ReturnType<typeof createWalls> | null = null;
 
   return {
     setResolution(width: number, height: number) {
       material.resolution.set(width, height);
+    },
+
+    setWalls(trace: typeof walls) {
+      walls = trace;
+      wallRanges.fill(-1);
     },
 
     update(tick: number) {
@@ -173,7 +183,7 @@ export function createShots(replay: Replay, parent: THREE.Object3D, teamColor: (
         const pitch = THREE.MathUtils.degToRad(shot.pitch);
         const yaw = THREE.MathUtils.degToRad(shot.yaw);
         direction.set(Math.cos(pitch) * Math.cos(yaw), Math.cos(pitch) * Math.sin(yaw), -Math.sin(pitch));
-        let range = MISS_RANGE;
+        let range: number | undefined;
         const impact = impactsByShot[s];
         if (impact) {
           lastPoint.set(impact.x, impact.y, impact.z).sub(from);
@@ -184,11 +194,25 @@ export function createShots(replay: Replay, parent: THREE.Object3D, teamColor: (
           }
         }
         const travelled = age * BULLET_SPEED;
-        if (travelled > range) continue;
         const start = Math.max(0, travelled - TRACER_LENGTH);
+        if (range === undefined) {
+          if (start >= MISS_RANGE) continue;
+          // Only infer the endpoint when the replay has no matching impact.
+          if (walls && wallRanges[s] < 0) {
+            parent.localToWorld(lastPoint.copy(from));
+            worldDirection.copy(direction).transformDirection(parent.matrixWorld);
+            wallRanges[s] = walls(lastPoint, worldDirection, MISS_RANGE);
+          }
+          range = walls ? wallRanges[s] : MISS_RANGE;
+        }
+        if (start >= range) continue;
         lastPoint.copy(from).addScaledVector(direction, start);
-        from.addScaledVector(direction, travelled);
-        streak(lastPoint, from, colorOf(shot.team), 0.2, 3);
+        from.addScaledVector(direction, Math.min(travelled, range));
+        const fade = 1 - Math.max(0, travelled - range) / TRACER_LENGTH;
+        streak(lastPoint, from, colorOf(shot.team), 0.2 * fade, 3 * fade);
+        if (travelled >= range && wallRanges[s] > 0 && wallRanges[s] < MISS_RANGE) {
+          glow(from.addScaledVector(direction, -2), 14 * fade, colorOf(shot.team), 1.4 * fade);
+        }
       }
 
       for (const { projectile, start, end, color, bolt, rocket, electric, blast, pickup } of flights) {

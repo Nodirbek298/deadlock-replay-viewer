@@ -490,6 +490,32 @@ assert.equal(paths.getAttribute('instanceEnd').getY(0), 0, 'unrelated damage can
 shots.update(8);
 assert.ok(paths.instanceCount > 1, 'curved trails use the recorded path');
 assert.ok(paths.getAttribute('instanceEnd').array.every(Number.isFinite));
+const rangeWorld = new THREE.Group().rotateX(-Math.PI / 2);
+const barrier = surface('stone');
+barrier.position.z = -200;
+const trace = createWalls(barrier);
+const bullet = { ...synthetic, shots: [{ tick: 0, hero: 0, team: 0, weapon: 1, x: 0, y: 0, z: 0, pitch: 0, yaw: 90 }] };
+const blocked = createShots(bullet, rangeWorld, () => '#fff');
+const tracers = (rangeWorld.children[0] as THREE.Mesh).geometry as THREE.InstancedBufferGeometry;
+let tests = 0;
+blocked.setWalls((origin, direction, far) => {
+  tests++;
+  return trace(origin, direction, far);
+});
+blocked.update(2);
+assert.equal(tracers.getAttribute('instanceEnd').getY(0), 200, 'map hit in the rotated world');
+blocked.update(4);
+assert.ok(tracers.getAttribute('instanceStart').getY(0) > 0, 'the tracer tail catches up to the wall');
+blocked.update(5);
+assert.equal(tracers.instanceCount, 0);
+blocked.update(2);
+assert.equal(tests, 1, 'rewinding reuses the static hit');
+blocked.setWalls(null);
+blocked.update(2);
+assert.ok(tracers.getAttribute('instanceEnd').getY(0) > 200, 'unloading the map clears cached hits');
+const confirmed = createShots({ ...bullet, hits: [{ ...beam, impact: { weapon: 1, x: 0, y: 350, z: 0 } }] }, rangeWorld, () => '#fff');
+confirmed.setWalls(() => assert.fail('a confirmed hit determines its own range'));
+confirmed.update(3);
 const effects = new THREE.Group();
 const flight = { team: 0 as const, radius: 0, pos: Float32Array.of(0, 0, 0, 16, 0, 8) };
 const testShots = createShots({

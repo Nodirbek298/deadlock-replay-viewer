@@ -583,8 +583,11 @@ export function createView(container: HTMLElement, replay: Replay, fights: Fight
       if (currentMap) world.remove(currentMap);
       currentMap = map;
       placeholder.visible = !map;
-      wallDistance = null;
-      if (!map) return;
+      if (!map) {
+        wallDistance = null;
+        shots.setWalls(null);
+        return;
+      }
       world.add(map);
       // The map never moves, so its matrices are worked out once rather than every frame.
       map.updateWorldMatrix(true, true);
@@ -595,6 +598,7 @@ export function createView(container: HTMLElement, replay: Replay, fights: Fight
         if (object.material instanceof THREE.MeshStandardMaterial) object.material.onBeforeCompile = cutaway;
       });
       wallDistance = createWalls(map);
+      shots.setWalls(wallDistance);
     },
 
     dispose() {

@@ -2,7 +2,7 @@ import './style.css';
 
 import { findFights } from './replay/fights.ts';
 import type { Fight } from './replay/fights.ts';
-import { formatClock } from './replay/sample.ts';
+import { Playback } from './replay/playback.ts';
 import type { Object3D } from 'three';
 
 import type { Replay, WorkerMessage } from './replay/types.ts';
@@ -30,14 +30,11 @@ const speed = $<HTMLSelectElement>('speed');
 const cameraButton = $('camera');
 
 let worker: Worker | undefined;
-let replay: Replay | undefined;
+let playback: Playback | undefined;
 let view: ReturnType<typeof createView> | undefined;
 let map: Object3D | null = null;
 let drawMinimap: ReturnType<typeof createMinimap> | undefined;
 let drawHud: ReturnType<typeof createHud> | undefined;
-let tick = 0;
-let lastTick = 0;
-let playing = false;
 let selected = -1;
 let shoulder = true;
 
@@ -46,7 +43,7 @@ const el = (tag: string, text = '') => Object.assign(document.createElement(tag)
 function load(file: File) {
   worker?.terminate();
   view?.dispose();
-  view = replay = undefined;
+  view = playback = undefined;
   worker = new Worker(new URL('./replay/worker.ts', import.meta.url), { type: 'module' });
   const fail = (message: string) => {
     document.body.dataset.state = 'empty';
@@ -64,13 +61,11 @@ function load(file: File) {
   worker.postMessage(file);
 }
 
-function start(next: Replay) {
+function start(replay: Replay) {
   worker?.terminate();
-  replay = next;
-  lastTick = (replay.sampleCount - 1) * replay.ticksPerSample;
-  tick = 0;
+  playback = new Playback(replay);
   selected = -1;
-  scrub.max = String(lastTick);
+  scrub.max = String(playback.lastTick);
   // The canvas must be laid out before the minimap reads its size.
   document.body.dataset.state = 'ready';
   const fights = findFights(replay);
@@ -80,8 +75,8 @@ function start(next: Replay) {
   cameraButton.hidden = true;
   drawMinimap = createMinimap(minimap, replay, fights);
   drawHud = createHud(hud, replay, select);
-  buildMarkers(replay, fights);
-  setPlaying(true);
+  buildMarkers(playback, fights);
+  playback.toggle();
 }
 
 loadMap().then((loaded) => {
@@ -89,15 +84,17 @@ loadMap().then((loaded) => {
   view?.setMap(map);
 });
 
-function buildMarkers({ heroes, kills, objectives, tickRate }: Replay, fights: Fight[]) {
+function buildMarkers(player: Playback, fights: Fight[]) {
+  const { heroes, kills, objectives, tickRate } = player.replay;
+  const lastTick = Math.max(1, player.lastTick);
   const marker = (at: number, className: string, scoringTeam: number, text: string) => {
     const button = el('button');
     button.className = className;
     button.tabIndex = -1;
-    button.title = `${clockAt(at)}  ${text}`;
+    button.title = `${player.clockAt(at)}  ${text}`;
     button.style.left = `${(100 * at) / lastTick}%`;
     button.style.background = teamColor(scoringTeam);
-    button.addEventListener('click', () => seek(at - MARKER_LEAD_SECONDS * tickRate));
+    button.addEventListener('click', () => player.seek(at - MARKER_LEAD_SECONDS * tickRate));
     return button;
   };
   const describe = (index: number) => (heroes[index] ? `${heroes[index].hero} (${heroes[index].player})` : 'The map');
@@ -129,23 +126,6 @@ function buildMarkers({ heroes, kills, objectives, tickRate }: Replay, fights: F
   );
 }
 
-function clockAt(at: number) {
-  if (!replay) return '';
-  return formatClock(replay.clock[Math.min(Math.floor(at / replay.ticksPerSample), replay.sampleCount - 1)]);
-}
-
-function setPlaying(next: boolean) {
-  // Pressing play at the end restarts.
-  if (next && tick >= lastTick) tick = 0;
-  playing = next;
-  playButton.textContent = playing ? '❚❚' : '▶';
-}
-
-function seek(to: number) {
-  tick = Math.min(Math.max(to, 0), lastTick);
-  scrub.value = String(tick);
-}
-
 function select(index: number) {
   selected = index === selected ? -1 : index;
   view?.follow(selected);
@@ -160,30 +140,25 @@ function setShoulder(next: boolean) {
   document.body.dataset.camera = selected >= 0 && shoulder ? 'shoulder' : 'orbit';
 }
 
-let previous = performance.now();
-
 function frame(now: number) {
   requestAnimationFrame(frame);
-  // Clamped so returning to a background tab does not skip ahead.
-  const elapsed = Math.min((now - previous) / 1000, 0.1);
-  previous = now;
-  if (!replay || !view || !drawMinimap) return;
+  if (!playback || !view || !drawMinimap) return;
 
-  if (playing) {
-    seek(tick + elapsed * replay.tickRate * Number(speed.value));
-    if (tick >= lastTick) setPlaying(false);
-  }
+  const tick = playback.advance(now, Number(speed.value));
+  scrub.value = String(tick);
+  const symbol = playback.playing ? '❚❚' : '▶';
+  if (playButton.textContent !== symbol) playButton.textContent = symbol;
   view.update(tick);
   drawMinimap(tick, selected);
-  clock.textContent = `${clockAt(tick)} / ${clockAt(lastTick)}`;
+  clock.textContent = `${playback.clockAt(tick)} / ${playback.clockAt(playback.lastTick)}`;
   drawHud?.update(tick, selected);
 }
 requestAnimationFrame(frame);
 
-playButton.addEventListener('click', () => setPlaying(!playing));
+playButton.addEventListener('click', () => playback?.toggle());
 cameraButton.addEventListener('click', () => setShoulder(!shoulder));
 setShoulder(shoulder);
-scrub.addEventListener('input', () => seek(Number(scrub.value)));
+scrub.addEventListener('input', () => playback?.seek(Number(scrub.value)));
 fileInput.addEventListener('change', () => {
   if (fileInput.files?.[0]) load(fileInput.files[0]);
   fileInput.value = '';
@@ -197,15 +172,15 @@ addEventListener('drop', (event) => {
 });
 
 addEventListener('keydown', (event) => {
-  if (!replay || event.target instanceof HTMLSelectElement) return;
+  if (!playback || event.target instanceof HTMLSelectElement) return;
   if (event.code === 'Space') {
     // Blur first, or a focused button would also fire its own click on keyup.
     if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
     event.preventDefault();
-    setPlaying(!playing);
+    playback.toggle();
   } else if (event.code === 'ArrowLeft' || event.code === 'ArrowRight') {
     event.preventDefault();
-    seek(tick + (event.code === 'ArrowLeft' ? -1 : 1) * ARROW_SEEK_SECONDS * replay.tickRate);
+    playback.seek(playback.tick + (event.code === 'ArrowLeft' ? -1 : 1) * ARROW_SEEK_SECONDS * playback.replay.tickRate);
   } else if (event.code === 'KeyC' && selected >= 0) {
     setShoulder(!shoulder);
   } else if (event.code === 'Escape' && selected >= 0) {

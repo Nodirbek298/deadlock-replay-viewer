@@ -11,19 +11,41 @@ export interface HeroTrack {
   pos: Float32Array;
   /** Eye pitch, yaw per sample, in degrees. */
   ang: Float32Array;
+  /** Body yaw, forward speed, leftward speed and accumulated stride time per sample. */
+  motion: Float32Array;
+  /** Agreement between two native animation tracks, in 1/65536 cycles. Zero means unavailable. */
+  stridePhase?: Uint16Array;
   /** 0 while dead or not yet spawned. */
   health: Uint16Array;
   maxHealth: Uint16Array;
   /** Souls earned so far (net worth), per sample. */
   souls: Uint32Array;
-  /** ON_GROUND, DUCKED and ZIPLINE bits per sample. */
-  moves: Uint8Array;
+  /** Cable contact relative to the pawn, in forward, left and up Source units. */
+  ziplineOffset?: [number, number, number];
+  /** Changes to the visible equipment and body parts. */
+  meshGroups?: { tick: number; mask: bigint }[];
+  /** Movement and combat flags per sample. */
+  moves: Uint16Array;
 }
 
 export const ON_GROUND = 1;
 /** Crouched or sliding. */
 export const DUCKED = 2;
 export const ZIPLINE = 4;
+export const SPRINT = 8;
+export const SLIDE = 16;
+export const DASH = 32;
+export const MELEE = 64;
+export const PARRY = 128;
+export const MANTLE = 256;
+export const WINDUP = 512;
+export const CHANNEL = 1024;
+export const RELOAD = 2048;
+export const MELEE_WINDUP = 4096;
+export const MELEE_LUNGE = 8192;
+export const LIGHT_MELEE = 16384;
+/** A new loading cycle while the same weapon continues reloading. */
+export const RELOAD_STEP = 32768;
 
 export interface Kill {
   tick: number;
@@ -40,6 +62,9 @@ export interface Hit {
   attacker: number;
   victim: number;
   damage: number;
+  melee?: boolean;
+  beam?: 'tether' | 'drain' | 'lightning' | 'laser';
+  impact?: { weapon: number; x: number; y: number; z: number };
 }
 
 export interface Cast {
@@ -73,7 +98,7 @@ export interface Replay {
   kills: Kill[];
   /** In order of tick. */
   hits: Hit[];
-  /** Signature abilities only, in order of tick. */
+  /** Ability and item uses, in order of tick. */
   casts: Cast[];
   objectives: Objective[];
   ziplines: Zipline[];
@@ -86,6 +111,7 @@ export interface Replay {
 
 /** One shot of a hero's or trooper's weapon. */
 export interface Shot {
+  weapon?: number;
   tick: number;
   /** Index into Replay.heroes, or -1 for a trooper. */
   hero: number;
@@ -110,6 +136,8 @@ export interface Unit {
 /** An ability's projectile, from launch to impact. */
 export interface Projectile {
   team: Team;
+  /** Internal name when the replay identifies the ability unambiguously. */
+  ability?: string;
   /** Size of its effect, in Source units. */
   radius: number;
   /** Index of its first sample. */

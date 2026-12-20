@@ -6,6 +6,7 @@ export interface HeroState {
   z: number;
   pitch: number;
   yaw: number;
+  bodyYaw: number;
   health: number;
   maxHealth: number;
   souls: number;
@@ -32,7 +33,10 @@ export function sampleHero(replay: Replay, hero: HeroTrack, tick: number, out: H
   out.x = pos[a * 3] + dx * t;
   out.y = pos[a * 3 + 1] + dy * t;
   out.z = pos[a * 3 + 2] + dz * t;
-  out.pitch = ang[a * 2] + (ang[b * 2] - ang[a * 2]) * t;
+  const pitch = ang[a * 2] + (((ang[b * 2] - ang[a * 2] + 540) % 360) - 180) * t;
+  out.pitch = ((pitch + 540) % 360) - 180;
+  const body = hero.motion[a * 4];
+  out.bodyYaw = body + (((hero.motion[b * 4] - body + 540) % 360) - 180) * t;
   const yawDelta = ((ang[b * 2 + 1] - ang[a * 2 + 1] + 540) % 360) - 180;
   out.yaw = ang[a * 2 + 1] + yawDelta * t;
   out.health = health[a];

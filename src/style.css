@@ -561,6 +561,48 @@ body:not([data-state='ready'][data-camera='shoulder']) #crosshair {
   mask-composite: intersect;
 }
 
+@media (max-width: 1159px) {
+  #minimap {
+    top: 108px;
+    transform-origin: top right;
+    scale: 0.75;
+  }
+
+  .feed {
+    top: 285px;
+  }
+}
+
+@media (max-width: 699px) {
+  .topbar {
+    width: calc(100% - 24px);
+    gap: 6px;
+  }
+
+  .side {
+    flex: 1;
+    min-width: 0;
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .team {
+    font-size: 10px;
+    gap: 4px;
+  }
+
+  .portrait {
+    flex: 1;
+    min-width: 0;
+    height: auto;
+    aspect-ratio: 11 / 16;
+  }
+
+  .match-clock {
+    padding: 6px;
+    font-size: 16px;
+  }
+}
+
 #timeline {
   position: absolute;
   right: 12px;

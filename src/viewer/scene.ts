@@ -3,6 +3,7 @@ import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
 import { GTAOPass } from 'three/addons/postprocessing/GTAOPass.js';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
+import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
 import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
 import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
 import { LineMaterial } from 'three/addons/lines/LineMaterial.js';
@@ -11,14 +12,15 @@ import { LineSegmentsGeometry } from 'three/addons/lines/LineSegmentsGeometry.js
 import { CSS2DObject, CSS2DRenderer } from 'three/addons/renderers/CSS2DRenderer.js';
 
 import type { Fight } from '../replay/fights.ts';
-import { isStanding, sampleHero } from '../replay/sample.ts';
-import { createHeroModel, createObjectiveModel, HERO_ORDER, XRAY_ORDER } from './heroModel.ts';
-import type { HeroModel, HeroPose, ObjectiveModel } from './heroModel.ts';
+import { isStanding } from '../replay/sample.ts';
+import { firstAtOrAfter, heroTimeline } from '../replay/timeline.ts';
+import { createHeroModel, createObjectiveModel, grounded, HERO_ORDER, XRAY_ORDER } from './heroModel.ts';
+import type { HeroModel, ObjectiveModel } from './heroModel.ts';
+import { createHits } from './hits.ts';
 import { createShots } from './shots.ts';
 import { createTroopers } from './troopers.ts';
 import { createVitals } from './vitals.ts';
 import { createWalls } from './walls.ts';
-import type { HeroState } from '../replay/sample.ts';
 import type { Objective, Replay, Team } from '../replay/types.ts';
 
 const TEAM_COLORS = ['#e9a23b', '#4d8df0'];
@@ -48,10 +50,10 @@ const SHADOW_NEAR = 900;
 const SHADOW_FAR = 7000;
 const SHADOW_MAP = 2048;
 // Past this, extra pixels cost more frame time than they add sharpness.
-const MAX_PIXEL_RATIO = 1.5;
+const MAX_PIXEL_RATIO = 2;
 // When frames keep arriving slower than SLOW_FRAME ms, well after the CPU finished its part, the GPU
 // is behind and the resolution drops a step; after a run of frames faster than FAST_FRAME it rises.
-const MIN_PIXEL_RATIO = 0.6;
+const MIN_PIXEL_RATIO = 1;
 const PIXEL_RATIO_STEP = 0.15;
 const SLOW_FRAME = 24;
 const FAST_FRAME = 18;
@@ -69,17 +71,10 @@ const AO_RADIUS = 90;
 const AO_THICKNESS = 60;
 // Larger than life so heroes stay readable from the overview camera.
 const HERO_SCALE = 1.6;
-// Ticks either side of the current one used to estimate a hero's velocity.
-const VELOCITY_WINDOW = 4;
 const CAST_SECONDS = 2;
-const HIT_SECONDS = 0.4;
-// Most hits drawn at once; a twelve-hero fight stays well under it.
-const MAX_HITS = 512;
 const CHEST_HEIGHT = 110;
 // Holds a trooper around its feet, for culling its animation.
 const TROOPER_REACH = 150;
-// How long a fallen hero lies where it died.
-const DEATH_SECONDS = 3;
 // Straight pieces per zipline span.
 const CABLE_STEPS = 16;
 // Damage to a hero within one window shows as one number, which rises and fades over DAMAGE_SECONDS.
@@ -143,9 +138,9 @@ export function createView(container: HTMLElement, replay: Replay, fights: Fight
   const environment = new THREE.PMREMGenerator(renderer).fromScene(new RoomEnvironment(), 0.04);
   scene.environment = environment.texture;
   // It lights the map's materials too, evenly from all sides: much more and the sun's shading is lost.
-  scene.environmentIntensity = 0.25;
-  scene.add(new THREE.HemisphereLight('#d6e4f2', '#5a4636', 1.9));
-  const sun = new THREE.DirectionalLight('#ffd9a8', 4);
+  scene.environmentIntensity = 0.19;
+  scene.add(new THREE.HemisphereLight('#c3dafa', '#735446', 1.35));
+  const sun = new THREE.DirectionalLight('#ffdda9', 3.6);
   const sunDirection = new THREE.Vector3(0.7, 0.55, 0.35).normalize();
   sun.castShadow = true;
   sun.shadow.mapSize.set(SHADOW_MAP, SHADOW_MAP);
@@ -174,6 +169,11 @@ export function createView(container: HTMLElement, replay: Replay, fights: Fight
     renderAo(renderer, writeBuffer, readBuffer, ...rest);
   };
   composer.addPass(ao);
+  const bloom = new UnrealBloomPass(new THREE.Vector2(1, 1), 0.26, 0.35, 1.35);
+  const sizeBloom = bloom.setSize.bind(bloom);
+  bloom.setSize = (width, height) => sizeBloom(width / 2, height / 2);
+  bloom.enabled = false;
+  composer.addPass(bloom);
   composer.addPass(new OutputPass());
 
   const controls = new OrbitControls(camera, renderer.domElement);
@@ -223,7 +223,7 @@ export function createView(container: HTMLElement, replay: Replay, fights: Fight
 
   const objectiveGeometry = new THREE.BoxGeometry(220, 220, 380).translate(0, 0, 190);
   const objectiveRing = new THREE.RingGeometry(170, 200, 64).translate(0, 0, 4);
-  const objectiveModels: ObjectiveModel[] = [];
+  const objectiveModels = new Map<THREE.Group, ObjectiveModel>();
   const objectives = replay.objectives.map((objective) => {
     const color = new THREE.Color(teamColor(objective.team));
     const group = new THREE.Group();
@@ -236,7 +236,7 @@ export function createView(container: HTMLElement, replay: Replay, fights: Fight
       if (!model || disposed) return;
       block.visible = false;
       group.add(model.object);
-      objectiveModels.push(model);
+      objectiveModels.set(group, model);
     });
     return group;
   });
@@ -252,20 +252,6 @@ export function createView(container: HTMLElement, replay: Replay, fights: Fight
     world.add(mesh);
     return mesh;
   });
-
-  const hitPositions = new Float32Array(MAX_HITS * 6);
-  const hitColors = new Float32Array(MAX_HITS * 6);
-  // The geometry keeps these arrays, so writing to them and flagging the buffers updates the lines.
-  const hitGeometry = new LineSegmentsGeometry().setPositions(hitPositions).setColors(hitColors);
-  // Additive, so a hit fades out as its color darkens.
-  const hitMaterial = new LineMaterial({
-    vertexColors: true, linewidth: 2.5, transparent: true, depthTest: false, blending: THREE.AdditiveBlending,
-  });
-  const hitLines = new LineSegments2(hitGeometry, hitMaterial);
-  hitLines.frustumCulled = false;
-  hitLines.renderOrder = 3;
-  world.add(hitLines);
-  const heroColors = replay.heroes.map((hero) => new THREE.Color(teamColor(hero.team)));
 
   // Stands in until the hero's model loads, or for heroes without one.
   const bodyGeometry = new THREE.CapsuleGeometry(42, 76, 4, 12).rotateX(Math.PI / 2).translate(0, 0, 80);
@@ -312,11 +298,9 @@ export function createView(container: HTMLElement, replay: Replay, fights: Fight
     labels.add(label);
     world.add(group);
 
-    const casts = replay.casts.filter((c) => c.hero === index);
-    const shotTicks = replay.shots.filter((s) => s.hero === index).map((s) => s.tick);
-    const castTicks = casts.map((c) => c.tick);
-    const entry = { group, ring, label, element, vitals, cast, casts, castTicks, shotTicks, shownCast: -1, model: null as HeroModel | null };
-    createHeroModel(hero.heroId, HERO_SCALE, xrayMaterial).then((model) => {
+    const timeline = heroTimeline(replay, index);
+    const entry = { hero, group, ring, xrayMaterial, label, element, vitals, cast, timeline, shownCast: '', model: null as HeroModel | null };
+    createHeroModel(hero, replay.ticksPerSample / replay.tickRate, HERO_SCALE, xrayMaterial).then((model) => {
       if (!model || disposed) return;
       capsule.visible = false;
       group.add(model.object);
@@ -330,11 +314,8 @@ export function createView(container: HTMLElement, replay: Replay, fights: Fight
   const projection = new THREE.Matrix4();
   const spot = new THREE.Vector3();
   const seen = new THREE.Sphere();
-  const chest = new THREE.Vector3();
-  const shots = createShots(replay, world, teamColor, (hero) => {
-    const { group } = heroes[hero];
-    return group.visible ? chest.copy(group.position).setZ(group.position.z + CHEST_HEIGHT) : null;
-  });
+  const hits = createHits(replay, world, heroes, teamColor);
+  const shots = createShots(replay, world, teamColor);
 
   let lastFrame = 0;
   let slowFrames = 0;
@@ -372,7 +353,7 @@ export function createView(container: HTMLElement, replay: Replay, fights: Fight
     damageCanvas.width = clientWidth * scale;
     damageCanvas.height = clientHeight * scale;
     damage.setTransform(scale, 0, 0, scale, 0, 0);
-    hitMaterial.resolution.set(clientWidth, clientHeight);
+    hits.material.resolution.set(clientWidth, clientHeight);
     cableMaterial.resolution.set(clientWidth, clientHeight);
     hiddenCableMaterial.resolution.set(clientWidth, clientHeight);
     shots.setResolution(clientWidth, clientHeight);
@@ -381,31 +362,6 @@ export function createView(container: HTMLElement, replay: Replay, fights: Fight
   });
   resize.observe(container);
 
-  const state = {} as HeroState;
-  const pose = {} as HeroPose;
-
-  /** Seconds since the last of these ticks at or before `tick`, or Infinity. */
-  const since = (ticks: number[], tick: number) => {
-    let lo = 0;
-    let hi = ticks.length;
-    while (lo < hi) {
-      const mid = (lo + hi) >> 1;
-      if (ticks[mid] <= tick) lo = mid + 1;
-      else hi = mid;
-    }
-    return lo ? (tick - ticks[lo - 1]) / replay.tickRate : Infinity;
-  };
-
-  /** The sample a hero who is dead at `tick` was last alive, if it died within DEATH_SECONDS. */
-  const lastAlive = (health: Uint16Array, tick: number) => {
-    const now = Math.floor(tick / replay.ticksPerSample);
-    const window = (DEATH_SECONDS * replay.tickRate) / replay.ticksPerSample;
-    for (let s = now; s >= 0 && s > now - window; s--) if (health[s] > 0) return s;
-    return -1;
-  };
-  const before = {} as HeroState;
-  const after = {} as HeroState;
-  let lastTick = 0;
   let names: Record<string, string> = {};
   abilityNames.then((loaded) => (names = loaded));
   const target = new THREE.Vector3();
@@ -420,10 +376,10 @@ export function createView(container: HTMLElement, replay: Replay, fights: Fight
   const look = new THREE.Vector3();
 
   /** Puts the camera behind the followed hero's eyes, short of any wall in between. */
-  function placeShoulderCamera(tick: number) {
+  function placeShoulderCamera() {
     const hero = heroes[followed];
-    sampleHero(replay, replay.heroes[followed], tick, state);
-    const pitch = THREE.MathUtils.degToRad(state.pitch);
+    const { state } = hero.timeline;
+    const pitch = THREE.MathUtils.degToRad(state.health ? state.pitch : 22);
     const yaw = THREE.MathUtils.degToRad(state.yaw);
     forward.set(Math.cos(pitch) * Math.cos(yaw), Math.cos(pitch) * Math.sin(yaw), -Math.sin(pitch));
     right.set(Math.sin(yaw), -Math.cos(yaw), 0);
@@ -434,7 +390,8 @@ export function createView(container: HTMLElement, replay: Replay, fights: Fight
     world.localToWorld(eye);
     world.localToWorld(look);
     offset.transformDirection(world.matrixWorld).multiplyScalar(Math.hypot(SHOULDER_BACK, SHOULDER_RIGHT, SHOULDER_UP));
-    let distance = offset.length();
+    const clearance = Math.max(1, ((hero.model?.rearExtent ?? 0) + SHOULDER_RIGHT) / SHOULDER_BACK);
+    let distance = offset.length() * (state.health ? clearance : Math.max(1.55, clearance));
     offset.normalize();
     const wall = wallDistance?.(eye, offset, distance) ?? distance;
     if (wall < distance) distance = Math.max(wall - WALL_MARGIN, 0);
@@ -442,11 +399,15 @@ export function createView(container: HTMLElement, replay: Replay, fights: Fight
     camera.lookAt(look);
   }
 
-  /** Heroes are drawn larger than life for the overview, and life-size behind a hero's shoulder. */
   function setViewScale() {
     const close = followed >= 0 && shoulder;
-    for (const hero of heroes) hero.group.scale.setScalar(close ? 1 / HERO_SCALE : 1);
+    heroes.forEach((hero, index) => {
+      hero.xrayMaterial.visible = !close || index !== followed;
+    });
     hiddenCables.visible = !close;
+    hits.material.depthTest = close;
+    hits.material.linewidth = close ? 1.25 : 2.5;
+    bloom.enabled = close;
     camera.fov = close ? SHOULDER_FOV : ORBIT_FOV;
     [fog.near, fog.far] = close ? SHOULDER_HAZE : OVERVIEW_HAZE;
     camera.far = fog.far;
@@ -464,7 +425,7 @@ export function createView(container: HTMLElement, replay: Replay, fights: Fight
     const span = DAMAGE_WINDOW_SECONDS * replay.tickRate;
     const life = DAMAGE_SECONDS * replay.tickRate;
     totals.clear();
-    for (let h = firstHitAfter(tick - life); h < replay.hits.length && replay.hits[h].tick <= tick; h++) {
+    for (let h = firstAtOrAfter(replay.hits, tick - life); h < replay.hits.length && replay.hits[h].tick <= tick; h++) {
       const { victim, damage: amount, tick: at } = replay.hits[h];
       const start = Math.floor(at / span) * span;
       const key = victim * 1e7 + start;
@@ -480,7 +441,7 @@ export function createView(container: HTMLElement, replay: Replay, fights: Fight
     for (const { victim, amount, age } of totals.values()) {
       if (age < 0 || age > 1) continue;
       heroes[victim].group.getWorldPosition(screen);
-      screen.y += CHEST_HEIGHT;
+      screen.y += CHEST_HEIGHT * heroes[victim].group.scale.z;
       screen.project(camera);
       if (screen.z > 1) continue;
       const x = ((screen.x + 1) / 2) * width + DAMAGE_OFFSET;
@@ -494,110 +455,36 @@ export function createView(container: HTMLElement, replay: Replay, fights: Fight
     damage.globalAlpha = 1;
   }
 
-  /** Index of the first hit at or after this tick. */
-  const firstHitAfter = (at: number) => {
-    let lo = 0;
-    let hi = replay.hits.length;
-    while (lo < hi) {
-      const mid = (lo + hi) >> 1;
-      if (replay.hits[mid].tick < at) lo = mid + 1;
-      else hi = mid;
-    }
-    return lo;
-  };
-
-  const heroPosition = (index: number) => heroes[index].group.getWorldPosition(target).setY(target.y + 100);
+  const orbitScale = () => THREE.MathUtils.lerp(1 / HERO_SCALE, 1, THREE.MathUtils.smoothstep(controls.getDistance(), 600, FOLLOW_DISTANCE));
+  const heroPosition = (index: number) => heroes[index].group.getWorldPosition(target).setY(target.y + 100 * orbitScale());
 
   return {
     update(tick: number) {
       const started = performance.now();
-      // Replay time, so animations follow the playback speed and stop when paused or scrubbed back.
-      const dt = THREE.MathUtils.clamp((tick - lastTick) / replay.tickRate, 0, 0.25);
-      lastTick = tick;
-      replay.heroes.forEach((hero, index) => {
-        const { group, ring, label, vitals, model } = heroes[index];
-        sampleHero(replay, hero, tick, state);
+      const seconds = tick / replay.tickRate;
+      const close = followed >= 0 && shoulder;
+      for (const entry of heroes) {
+        const { group, ring, label, vitals, model, timeline } = entry;
+        const cast = timeline.update(tick);
+        const { state, pose } = timeline;
         const alive = state.health > 0;
-        const fell = alive || !model?.canDie ? -1 : lastAlive(hero.health, tick);
-        group.visible = alive || fell >= 0;
-        const close = followed >= 0 && shoulder;
-        ring.visible = alive && !close;
-        label.visible = alive && (!close || (index !== followed && group.position.distanceTo(heroes[followed].group.position) < LABEL_RANGE));
-        if (fell >= 0) {
-          group.position.set(hero.pos[fell * 3], hero.pos[fell * 3 + 1], hero.pos[fell * 3 + 2]);
-        } else {
-          group.position.set(state.x, state.y, state.z);
-          group.rotation.z = THREE.MathUtils.degToRad(state.yaw);
-        }
-        const yaw = group.rotation.z;
-        if (model && group.visible) {
-          sampleHero(replay, hero, tick - VELOCITY_WINDOW, before);
-          sampleHero(replay, hero, tick + VELOCITY_WINDOW, after);
-          const seconds = (2 * VELOCITY_WINDOW) / replay.tickRate;
-          const vx = alive ? (after.x - before.x) / seconds : 0;
-          const vy = alive ? (after.y - before.y) / seconds : 0;
-          pose.moves = hero.moves[Math.min(Math.floor(tick / replay.ticksPerSample), replay.sampleCount - 1)];
-          pose.sinceShot = since(heroes[index].shotTicks, tick);
-          pose.sinceCast = since(heroes[index].castTicks, tick);
-          pose.sinceDeath = fell >= 0 ? (tick - (fell + 1) * replay.ticksPerSample) / replay.tickRate : Infinity;
-          model.animate(vx * Math.cos(yaw) + vy * Math.sin(yaw), vy * Math.cos(yaw) - vx * Math.sin(yaw), pose, dt);
-        }
+        group.visible = alive || (!!model && Number.isFinite(pose.sinceDeath));
+        ring.visible = alive && !close && grounded(entry.hero.moves[Math.floor(pose.sample)]);
+        label.visible = alive;
+        group.position.set(state.x, state.y, state.z);
+        group.rotation.z = THREE.MathUtils.degToRad(state.bodyYaw);
         vitals.update(state);
-        label.position.copy(group.position).setZ(group.position.z + LABEL_HEIGHT * group.scale.z);
 
-        const entry = heroes[index];
-        let shown = -1;
-        for (let c = entry.casts.length - 1; c >= 0; c--) {
-          if (entry.casts[c].tick > tick) continue;
-          if (tick - entry.casts[c].tick < CAST_SECONDS * replay.tickRate) shown = c;
-          break;
-        }
+        const shown = cast && tick - cast.tick < CAST_SECONDS * replay.tickRate ? cast.ability : '';
         if (shown !== entry.shownCast) {
           entry.shownCast = shown;
-          entry.cast.hidden = shown < 0;
-          if (shown >= 0) {
-            const { ability } = entry.casts[shown];
-            entry.cast.textContent = names[ability] ?? fallbackName(ability);
-          }
+          entry.cast.hidden = !shown;
+          if (shown) entry.cast.textContent = names[shown] ?? fallbackName(shown);
         }
-      });
-
-
-      let drawn = 0;
-      const fade = HIT_SECONDS * replay.tickRate;
-      for (let h = firstHitAfter(tick - fade); h < replay.hits.length && drawn < MAX_HITS; h++) {
-        const hit = replay.hits[h];
-        if (hit.tick > tick) break;
-        const from = heroes[hit.attacker].group;
-        const to = heroes[hit.victim].group;
-        if (!from.visible || !to.visible) continue;
-        hitPositions.set([from.position.x, from.position.y, from.position.z + CHEST_HEIGHT, to.position.x, to.position.y, to.position.z + CHEST_HEIGHT], drawn * 6);
-        const { r, g, b } = heroColors[hit.attacker];
-        const alpha = 1 - (tick - hit.tick) / fade;
-        hitColors.set([r * alpha, g * alpha, b * alpha, r * alpha * 0.3, g * alpha * 0.3, b * alpha * 0.3], drawn * 6);
-        drawn++;
       }
-      hitGeometry.instanceCount = drawn;
 
-      frustum.setFromProjectionMatrix(projection.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse));
-      troopers.update(tick, dt, (position) => frustum.intersectsSphere(seen.set(world.localToWorld(spot.copy(position)), TROOPER_REACH)));
-
-      shots.update(tick);
-      drawDamage(tick);
-      (hitGeometry.attributes.instanceStart as THREE.InterleavedBufferAttribute).data.needsUpdate = true;
-      (hitGeometry.attributes.instanceColorStart as THREE.InterleavedBufferAttribute).data.needsUpdate = true;
-      replay.objectives.forEach((objective, index) => {
-        objectives[index].visible = isStanding(objective, tick);
-      });
-      for (const model of objectiveModels) model.animate(dt);
-      fights.forEach((fight, index) => {
-        fightRings[index].visible = tick >= fight.startTick && tick <= fight.endTick;
-      });
-      fightMaterial.opacity = 0.3 + 0.15 * Math.sin((tick / replay.tickRate) * 4);
-
-
-      if (followed >= 0 && shoulder) {
-        placeShoulderCamera(tick);
+      if (close) {
+        placeShoulderCamera();
       } else {
         if (followed >= 0) {
           // Shift camera and orbit target together so the user's orbit around the hero is kept.
@@ -607,8 +494,39 @@ export function createView(container: HTMLElement, replay: Replay, fights: Fight
         }
         controls.update();
       }
+      camera.updateMatrixWorld();
+      frustum.setFromProjectionMatrix(projection.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse));
+      const scale = close ? 1 / HERO_SCALE : orbitScale();
+      heroes.forEach(({ group, label, model, timeline }, index) => {
+        group.scale.setScalar(scale);
+        label.position.copy(group.position).setZ(group.position.z + LABEL_HEIGHT * scale);
+        if (close) label.visible &&= index !== followed && group.position.distanceTo(heroes[followed].group.position) < LABEL_RANGE;
+        if (!model) return;
+        const position = world.localToWorld(spot.copy(group.position));
+        const visible = group.visible && (index === followed || frustum.intersectsSphere(seen.set(position, 350)));
+        model.object.visible = model.object.matrixWorldAutoUpdate = visible;
+        if (visible) model.animate(timeline.pose);
+      });
+      troopers.update(tick, (position) => frustum.intersectsSphere(seen.set(world.localToWorld(spot.copy(position)), TROOPER_REACH)));
+
+      hits.update(tick, CHEST_HEIGHT * scale);
+      shots.update(tick);
+      drawDamage(tick);
+      replay.objectives.forEach((objective, index) => {
+        objectives[index].visible = isStanding(objective, tick);
+      });
+      for (const [group, model] of objectiveModels) {
+        const visible = group.visible && frustum.intersectsSphere(seen.set(world.localToWorld(spot.copy(group.position)), 700));
+        model.object.visible = model.object.matrixWorldAutoUpdate = visible;
+        if (visible) model.animate(seconds);
+      }
+      fights.forEach((fight, index) => {
+        fightRings[index].visible = tick >= fight.startTick && tick <= fight.endTick;
+      });
+      fightMaterial.opacity = 0.3 + 0.15 * Math.sin(seconds * 4);
+
       // The shadow box follows what the camera looks at, sized to how much of the map is in view.
-      const focus = followed >= 0 && shoulder ? eye : controls.target;
+      const focus = close ? eye : controls.target;
       const half = THREE.MathUtils.clamp(camera.position.distanceTo(focus) * 0.8, SHADOW_NEAR, SHADOW_FAR);
       const shadow = sun.shadow.camera;
       if (shadow.right !== half) {
@@ -664,7 +582,7 @@ export function createView(container: HTMLElement, replay: Replay, fights: Fight
       map.updateWorldMatrix(true, true);
       map.matrixWorldAutoUpdate = false;
       map.traverse((object) => {
-        object.castShadow = object.receiveShadow = object instanceof THREE.Mesh;
+        if (object instanceof THREE.Mesh) object.castShadow = object.receiveShadow = object.material.depthWrite;
       });
       wallDistance = createWalls(map);
     },
@@ -676,6 +594,7 @@ export function createView(container: HTMLElement, replay: Replay, fights: Fight
       composer.dispose();
       environment.dispose();
       ao.dispose();
+      bloom.dispose();
       renderer.dispose();
       // Frees the GPU copy of the map now rather than whenever the browser collects the context.
       renderer.forceContextLoss();

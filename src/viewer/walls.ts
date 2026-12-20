@@ -50,7 +50,9 @@ export function createWalls(map: THREE.Object3D) {
   map.updateMatrixWorld(true);
   map.traverse((object) => {
     // Leaves and other cut-out cards are not walls.
-    if (!(object instanceof THREE.Mesh) || (object.material as THREE.Material).alphaTest || !object.geometry.index) return;
+    if (!(object instanceof THREE.Mesh) || !object.geometry.index) return;
+    const material = object.material as THREE.Material;
+    if (material.alphaTest || !material.depthWrite) return;
     if (!object.geometry.boundingSphere) object.geometry.computeBoundingSphere();
     walls.push({
       mesh: object,

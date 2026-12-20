@@ -1,6 +1,7 @@
 import { formatClock, sampleHero } from '../replay/sample.ts';
 import type { HeroState } from '../replay/sample.ts';
-import type { Replay } from '../replay/types.ts';
+import { firstAtOrAfter, lastAtOrBefore } from '../replay/timeline.ts';
+import type { Cast, Replay } from '../replay/types.ts';
 import { teamColor } from './scene.ts';
 import { formatSouls } from './vitals.ts';
 
@@ -93,7 +94,7 @@ export function createHud(root: HTMLElement, replay: Replay, onSelect: (hero: nu
   const slots = [0, 1, 2, 3].map(() => {
     const slot = el('div', 'ability');
     const cooldown = el('span', 'cooldown');
-    return { slot, cooldown, ticks: [] as number[], seconds: 0 };
+    return { slot, cooldown, casts: [] as Cast[], seconds: 0 };
   });
   const abilities = el('div', 'abilities');
   abilities.append(...slots.map(({ slot }) => slot));
@@ -123,7 +124,7 @@ export function createHud(root: HTMLElement, replay: Replay, onSelect: (hero: nu
       if (!ability) return;
       slot.slot.title = names[ability] ?? ability;
       slot.slot.replaceChildren(image(`game/icons/abilities/${ability}.webp`, names[ability] ?? ability), slot.cooldown);
-      slot.ticks = replay.casts.filter((cast) => cast.hero === index && cast.ability === ability).map((cast) => cast.tick);
+      slot.casts = replay.casts.filter((cast) => cast.hero === index && cast.ability === ability);
       slot.seconds = cooldowns[i] ?? 0;
     });
   };
@@ -132,18 +133,6 @@ export function createHud(root: HTMLElement, replay: Replay, onSelect: (hero: nu
     names = loadedNames;
     if (shown >= 0) showHero(shown);
   });
-
-  /** The last of these ticks at or before `tick`, or -Infinity. */
-  const lastBefore = (ticks: number[], tick: number) => {
-    let lo = 0;
-    let hi = ticks.length;
-    while (lo < hi) {
-      const mid = (lo + hi) >> 1;
-      if (ticks[mid] <= tick) lo = mid + 1;
-      else hi = mid;
-    }
-    return lo ? ticks[lo - 1] : -Infinity;
-  };
 
   return {
     update(tick: number, selected: number) {
@@ -163,8 +152,7 @@ export function createHud(root: HTMLElement, replay: Replay, onSelect: (hero: nu
       });
       teamSouls.forEach((output, team) => (output.textContent = formatSouls(totals[team])));
 
-      let first = replay.kills.length;
-      while (first > 0 && replay.kills[first - 1].tick > tick) first--;
+      const first = firstAtOrAfter(replay.kills, tick, false);
       let from = first;
       while (from > 0 && first - from < FEED_ROWS && replay.kills[from - 1].tick > tick - FEED_SECONDS * tickRate) from--;
       const key = `${from}:${first}`;
@@ -190,7 +178,8 @@ export function createHud(root: HTMLElement, replay: Replay, onSelect: (hero: nu
       barText.textContent = `${state.health} / ${state.maxHealth}`;
       souls.textContent = formatSouls(state.souls);
       for (const slot of slots) {
-        const left = slot.seconds - (tick - lastBefore(slot.ticks, tick)) / tickRate;
+        const last = lastAtOrBefore(slot.casts, tick);
+        const left = last ? slot.seconds - (tick - last.tick) / tickRate : 0;
         const cooling = left > 0;
         slot.slot.classList.toggle('cooling', cooling);
         slot.slot.style.setProperty('--left', cooling ? String(left / slot.seconds) : '0');

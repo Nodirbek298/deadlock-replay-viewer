@@ -4,6 +4,7 @@ import { LineSegments2 } from 'three/addons/lines/LineSegments2.js';
 import { LineSegmentsGeometry } from 'three/addons/lines/LineSegmentsGeometry.js';
 
 import { sampleProjectile } from '../replay/sample.ts';
+import { firstAtOrAfter } from '../replay/timeline.ts';
 import type { Replay } from '../replay/types.ts';
 
 // Units per second; slower than the game's bullets so a tracer is on screen for a few frames.
@@ -11,26 +12,66 @@ const BULLET_SPEED = 9000;
 const TRACER_LENGTH = 450;
 // How far a shot that hit no hero is drawn.
 const MISS_RANGE = 2000;
-const MAX_TRACERS = 1024;
+const MAX_TRACERS = 768;
 // The longest weapon range in the game.
 const MAX_RANGE = 7000;
 const MAX_PROJECTILES = 256;
 // The trail behind a projectile, in seconds of its flight.
-const TRAIL_SECONDS = 0.15;
+const TRAIL_SECONDS = 0.18;
+const TRAIL_SEGMENTS = 6;
+const MAX_SEGMENTS = MAX_TRACERS + MAX_PROJECTILES * TRAIL_SEGMENTS + 512;
+
+function upload(buffer: THREE.BufferAttribute | THREE.InterleavedBuffer, count: number) {
+  if (!count) return;
+  buffer.clearUpdateRanges();
+  buffer.addUpdateRange(0, count * ('stride' in buffer ? buffer.stride : buffer.itemSize));
+  buffer.needsUpdate = true;
+}
+
+function effectColor(ability: string, fallback: THREE.Color) {
+  if (/lightning_ball|radiantblast/.test(ability)) return new THREE.Color('#53afff');
+  if (/containment|withering_whip/.test(ability)) return new THREE.Color('#b4ff43');
+  if (/plasma_flux/.test(ability)) return new THREE.Color('#66efd3');
+  if (/incendiary|dragonfire|rocket_barrage|drop_bombs/.test(ability)) return new THREE.Color('#ff6423');
+  if (/blood_bomb/.test(ability)) return new THREE.Color('#ff244e');
+  if (/artist_/.test(ability)) return new THREE.Color('#29e5df');
+  if (/knight|prismaticguard|chessmaster/.test(ability)) return new THREE.Color('#bd8aff');
+  if (/grenade|flashbang|doorman_bomb/.test(ability)) return new THREE.Color('#ffc14b');
+  return fallback;
+}
 
 /** Bullet tracers for every shot, and ability projectiles with their trails. */
-export function createShots(replay: Replay, parent: THREE.Object3D, teamColor: (team: number) => string, chest: (hero: number) => THREE.Vector3 | null) {
-  // The hero each hero's shot hit, from the hits recorded in the same sample.
-  const hitVictim = new Map<number, number>();
-  for (const hit of replay.hits) hitVictim.set(hit.attacker * 1e7 + Math.floor(hit.tick / replay.ticksPerSample), hit.victim);
-  const victims = replay.shots.map((shot) =>
-    shot.hero < 0 ? -1 : (hitVictim.get(shot.hero * 1e7 + Math.floor(shot.tick / replay.ticksPerSample)) ?? -1),
-  );
+export function createShots(replay: Replay, parent: THREE.Object3D, teamColor: (team: number) => string) {
+  const impactsByShot = replay.shots.map(({ tick, hero, weapon }) => {
+    if (hero < 0 || !weapon) return;
+    const start = tick - tick % replay.ticksPerSample;
+    let impact;
+    for (let i = firstAtOrAfter(replay.hits, start); i < replay.hits.length; i++) {
+      const hit = replay.hits[i];
+      if (hit.tick >= start + replay.ticksPerSample) break;
+      if (hit.attacker !== hero || hit.impact?.weapon !== weapon) continue;
+      if (impact) return;
+      impact = hit.impact;
+    }
+    return impact;
+  });
   const colors = [0, 1, -1].map((team) => new THREE.Color(teamColor(team)).lerp(new THREE.Color('#fff4d0'), 0.5));
   const colorOf = (team: number) => colors[team === 0 ? 0 : team === 1 ? 1 : 2];
 
-  const positions = new Float32Array(MAX_TRACERS * 6);
-  const lineColors = new Float32Array(MAX_TRACERS * 6);
+  const flights = replay.projectiles.map((projectile) => {
+    const ability = projectile.ability ?? '';
+    const start = projectile.start * replay.ticksPerSample;
+    const end = start + (projectile.pos.length / 3 - 1) * replay.ticksPerSample;
+    const color = effectColor(ability, colorOf(projectile.team));
+    const rocket = ability.endsWith('rocket_barrage');
+    const electric = ability === 'citadel_ability_lightning_ball';
+    const bolt = rocket || /homingbrush|throwbishop|incendiary|withering_whip|containment/.test(ability);
+    const blast = rocket || /bomb|grenade|flashbang|incendiary/.test(ability);
+    const pickup = ability === 'ability_item_pickup_effects';
+    return { projectile, start, end, color, bolt, rocket, electric, blast, pickup };
+  });
+  const positions = new Float32Array(MAX_SEGMENTS * 6);
+  const lineColors = new Float32Array(positions.length);
   const geometry = new LineSegmentsGeometry().setPositions(positions).setColors(lineColors);
   const material = new LineMaterial({ vertexColors: true, linewidth: 3, transparent: true, blending: THREE.AdditiveBlending, depthWrite: false });
   const lines = new LineSegments2(geometry, material);
@@ -44,14 +85,68 @@ export function createShots(replay: Replay, parent: THREE.Object3D, teamColor: (
   );
   orbs.frustumCulled = false;
   parent.add(orbs);
+  const impacts = new THREE.InstancedMesh(new THREE.RingGeometry(0.84, 1, 32),
+    new THREE.MeshBasicMaterial({ side: THREE.DoubleSide, transparent: true, blending: THREE.AdditiveBlending, depthWrite: false }),
+    MAX_PROJECTILES);
+  impacts.frustumCulled = false;
+  parent.add(impacts);
+  const glows = new THREE.InstancedMesh(new THREE.PlaneGeometry(2, 2), new THREE.ShaderMaterial({
+    transparent: true, blending: THREE.AdditiveBlending, depthWrite: false,
+    vertexShader: `
+      varying vec2 offset;
+      varying vec3 tint;
+      void main() {
+        offset = position.xy;
+        tint = instanceColor;
+        vec4 center = modelViewMatrix * instanceMatrix[3];
+        center.xy += offset * instanceMatrix[0].x;
+        gl_Position = projectionMatrix * center;
+      }`,
+    fragmentShader: `
+      varying vec2 offset;
+      varying vec3 tint;
+      void main() {
+        float d = dot(offset, offset);
+        float light = (exp(-5.0*d) + 2.0*exp(-32.0*d)) * (1.0-smoothstep(0.6, 1.0, d));
+        gl_FragColor = vec4(tint * light, 1.0);
+      }`,
+  }), MAX_PROJECTILES * 2);
+  glows.frustumCulled = false;
+  parent.add(glows);
+  const tint = new THREE.Color();
   const matrix = new THREE.Matrix4();
   const head = [0, 0, 0];
   const tail = [0, 0, 0];
+  const along = new THREE.Quaternion();
+  const lastPoint = new THREE.Vector3();
+  const axis = new THREE.Vector3(0, 0, 1);
+  const scale = new THREE.Vector3();
   const from = new THREE.Vector3();
   const direction = new THREE.Vector3();
-  const longest = (MAX_RANGE / BULLET_SPEED) * replay.tickRate;
+  let glowCount = 0;
+  function glow(position: THREE.Vector3, radius: number, color: THREE.Color, brightness: number) {
+    glows.setMatrixAt(glowCount, matrix.makeScale(radius, radius, radius).setPosition(position));
+    glows.setColorAt(glowCount++, tint.copy(color).multiplyScalar(brightness));
+  }
 
-  let first = 0;
+  let drawn = 0;
+  function streak(a: THREE.Vector3, b: THREE.Vector3, color: THREE.Color, low: number, high: number) {
+    if (drawn >= MAX_SEGMENTS) return;
+    a.toArray(positions, drawn * 6);
+    b.toArray(positions, drawn * 6 + 3);
+    tint.copy(color).multiplyScalar(low).toArray(lineColors, drawn * 6);
+    tint.copy(color).multiplyScalar(high).toArray(lineColors, drawn * 6 + 3);
+    drawn++;
+  }
+
+  function updateInstances(mesh: THREE.InstancedMesh, count: number) {
+    mesh.count = count;
+    mesh.visible = count > 0;
+    upload(mesh.instanceMatrix, count);
+    if (mesh.instanceColor) upload(mesh.instanceColor, count);
+  }
+
+  const longest = (MAX_RANGE / BULLET_SPEED) * replay.tickRate;
 
   return {
     setResolution(width: number, height: number) {
@@ -59,61 +154,117 @@ export function createShots(replay: Replay, parent: THREE.Object3D, teamColor: (
     },
 
     update(tick: number) {
-      while (first > 0 && replay.shots[first - 1].tick >= tick - longest) first--;
-      while (first < replay.shots.length && replay.shots[first].tick < tick - longest) first++;
+      const first = firstAtOrAfter(replay.shots, tick - longest);
 
-      let drawn = 0;
-      for (let s = first; s < replay.shots.length && drawn < MAX_TRACERS - MAX_PROJECTILES; s++) {
+      drawn = glowCount = 0;
+      let orbCount = 0;
+      let impactCount = 0;
+      for (let s = first; s < replay.shots.length && drawn < MAX_TRACERS; s++) {
         const shot = replay.shots[s];
         if (shot.tick > tick) break;
         from.set(shot.x, shot.y, shot.z);
-        const target = victims[s] >= 0 ? chest(victims[s]) : null;
-        let range = MISS_RANGE;
-        if (target) {
-          direction.subVectors(target, from);
-          range = direction.length();
-          direction.normalize();
-        } else {
-          const pitch = THREE.MathUtils.degToRad(shot.pitch);
-          const yaw = THREE.MathUtils.degToRad(shot.yaw);
-          direction.set(Math.cos(pitch) * Math.cos(yaw), Math.cos(pitch) * Math.sin(yaw), -Math.sin(pitch));
+        const age = (tick - shot.tick) / replay.tickRate;
+        if (age < 0.055 && orbCount < MAX_PROJECTILES / 2) {
+          const size = (shot.hero >= 0 ? 6 : 3) * (1 - age / 0.055);
+          orbs.setMatrixAt(orbCount, matrix.makeScale(size, size, size).setPosition(from));
+          orbs.setColorAt(orbCount++, tint.copy(colorOf(shot.team)).multiplyScalar(4));
+          glow(from, size * 4, colorOf(shot.team), 0.9);
         }
-        const travelled = ((tick - shot.tick) / replay.tickRate) * BULLET_SPEED;
+        const pitch = THREE.MathUtils.degToRad(shot.pitch);
+        const yaw = THREE.MathUtils.degToRad(shot.yaw);
+        direction.set(Math.cos(pitch) * Math.cos(yaw), Math.cos(pitch) * Math.sin(yaw), -Math.sin(pitch));
+        let range = MISS_RANGE;
+        const impact = impactsByShot[s];
+        if (impact) {
+          lastPoint.set(impact.x, impact.y, impact.z).sub(from);
+          const distance = lastPoint.length();
+          if (distance > 0 && distance <= MAX_RANGE && direction.dot(lastPoint) > distance * 0.96) {
+            direction.copy(lastPoint).normalize();
+            range = distance;
+          }
+        }
+        const travelled = age * BULLET_SPEED;
         if (travelled > range) continue;
         const start = Math.max(0, travelled - TRACER_LENGTH);
-        positions.set([
-          from.x + direction.x * start, from.y + direction.y * start, from.z + direction.z * start,
-          from.x + direction.x * travelled, from.y + direction.y * travelled, from.z + direction.z * travelled,
-        ], drawn * 6);
-        const { r, g, b } = colorOf(shot.team);
-        // Brighter than 1, so the tracer's head stands out on lit streets after tone mapping.
-        lineColors.set([r * 0.2, g * 0.2, b * 0.2, r * 3, g * 3, b * 3], drawn * 6);
-        drawn++;
+        lastPoint.copy(from).addScaledVector(direction, start);
+        from.addScaledVector(direction, travelled);
+        streak(lastPoint, from, colorOf(shot.team), 0.2, 3);
       }
 
-      let orbCount = 0;
-      const trail = TRAIL_SECONDS * replay.tickRate;
-      for (const projectile of replay.projectiles) {
-        if (orbCount >= MAX_PROJECTILES) break;
-        if (!sampleProjectile(replay, projectile, tick, head)) continue;
-        const size = THREE.MathUtils.clamp(projectile.radius * 0.2, 12, 45);
-        matrix.makeScale(size, size, size).setPosition(head[0], head[1], head[2]);
+      for (const { projectile, start, end, color, bolt, rocket, electric, blast, pickup } of flights) {
+        if (tick < start || tick >= end + replay.tickRate * 0.24) continue;
+        const age = (tick - end) / replay.tickRate;
+        if (age > 0) {
+          if (pickup || impactCount >= MAX_PROJECTILES) continue;
+          const t = age / 0.24;
+          const radius = THREE.MathUtils.clamp(projectile.radius, blast ? 85 : 40, 220) * Math.sqrt(t);
+          from.fromArray(projectile.pos, projectile.pos.length - 3);
+          from.z += 2;
+          matrix.makeScale(radius, radius, 1).setPosition(from);
+          impacts.setMatrixAt(impactCount, matrix);
+          impacts.setColorAt(impactCount++, tint.copy(color).multiplyScalar(2 * (1 - t)));
+          glow(from, radius * 1.6, color, (blast ? 3 : 1) * (1 - t) ** 2);
+          if (blast) {
+            for (let i = 0; i < 14; i++) {
+              const angle = start + i * 2.4;
+              const speed = 175 + (i * 73 % 220);
+              direction.set(Math.cos(angle), Math.sin(angle), 0.35 + i % 5 * 0.22).multiplyScalar(speed);
+              const before = age * 0.7;
+              lastPoint.copy(from).addScaledVector(direction, before);
+              lastPoint.z -= 400 * before * before;
+              direction.multiplyScalar(age).add(from);
+              direction.z -= 400 * age * age;
+              streak(lastPoint, direction, color, 0, 4 * (1 - t));
+            }
+          }
+          continue;
+        }
+        if (orbCount >= MAX_PROJECTILES || !sampleProjectile(replay, projectile, tick, head)) continue;
+        const size = pickup ? 3 : rocket ? 6 : bolt ? 4 : THREE.MathUtils.clamp(projectile.radius * 0.07, 7, 20);
+        const trail = replay.tickRate * (rocket ? 0.38 : pickup ? 0.06 : TRAIL_SECONDS);
+        from.fromArray(head);
+        const seconds = (tick - start) / replay.tickRate;
+        glow(from, size * (electric ? 5 : 4), color, electric ? 0.9 + 0.3 * Math.sin(seconds * 15) : 0.6);
+        if (electric) {
+          for (let arc = 0; arc < 3; arc++) {
+            lastPoint.copy(from);
+            for (let i = 1; i <= 8; i++) {
+              const phase = arc * 2.1 + seconds * 3 + i * 0.15;
+              const jitter = Math.sin(Math.floor(seconds * 18) * 79 + i * 61 + arc);
+              const radius = size * (0.65 * i + 0.55 * jitter);
+              direction.set(Math.cos(phase), Math.sin(phase), 0.6 * Math.cos(phase * 2) + jitter * 0.26);
+              direction.multiplyScalar(radius).add(from);
+              streak(lastPoint, direction, color, 3 - i / 3, 3 - (i + 1) / 3);
+              lastPoint.copy(direction);
+            }
+          }
+        }
+        along.identity();
+        for (let segment = 0; segment < TRAIL_SEGMENTS; segment++) {
+          const at = Math.max(start, tick - trail * (segment + 1) / TRAIL_SEGMENTS);
+          if (!sampleProjectile(replay, projectile, at, tail)) break;
+          direction.fromArray(head).sub(lastPoint.fromArray(tail));
+          if (direction.lengthSq() > 0.01) {
+            if (bolt && !segment) along.setFromUnitVectors(axis, direction.normalize());
+            const high = 1 - segment / TRAIL_SEGMENTS;
+            const low = 1 - (segment + 1) / TRAIL_SEGMENTS;
+            streak(lastPoint, direction.fromArray(head), color, low, high);
+          }
+          if (at === start) break;
+          head[0] = tail[0];
+          head[1] = tail[1];
+          head[2] = tail[2];
+        }
+        matrix.compose(from, along, scale.set(size, size, bolt ? 18 : size));
         orbs.setMatrixAt(orbCount, matrix);
-        orbs.setColorAt(orbCount, colorOf(projectile.team));
-        orbCount++;
-        if (!sampleProjectile(replay, projectile, tick - trail, tail)) sampleProjectile(replay, projectile, projectile.start * replay.ticksPerSample, tail);
-        positions.set([...tail, ...head], drawn * 6);
-        const { r, g, b } = colorOf(projectile.team);
-        lineColors.set([0, 0, 0, r, g, b], drawn * 6);
-        drawn++;
+        orbs.setColorAt(orbCount++, tint.copy(color).multiplyScalar(2.5));
       }
-      orbs.count = orbCount;
-      orbs.instanceMatrix.needsUpdate = true;
-      if (orbs.instanceColor) orbs.instanceColor.needsUpdate = true;
-
+      updateInstances(glows, glowCount);
+      updateInstances(impacts, impactCount);
+      updateInstances(orbs, orbCount);
       geometry.instanceCount = drawn;
-      (geometry.attributes.instanceStart as THREE.InterleavedBufferAttribute).data.needsUpdate = true;
-      (geometry.attributes.instanceColorStart as THREE.InterleavedBufferAttribute).data.needsUpdate = true;
+      upload((geometry.attributes.instanceStart as THREE.InterleavedBufferAttribute).data, drawn);
+      upload((geometry.attributes.instanceColorStart as THREE.InterleavedBufferAttribute).data, drawn);
     },
   };
 }

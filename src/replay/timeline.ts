@@ -1,0 +1,173 @@
+import { sampleHero } from './sample.ts';
+import type { HeroState } from './sample.ts';
+import { CHANNEL, LIGHT_MELEE, MELEE, MELEE_LUNGE, MELEE_WINDUP, RELOAD, RELOAD_STEP, WINDUP } from './types.ts';
+import type { Replay } from './types.ts';
+
+const DEATH_SECONDS = 3;
+
+interface Melee {
+  tick: number;
+  /** Seconds on the replay clock. A canceled charge has no finite strike. */
+  start: number;
+  lunge: number;
+  strike: number;
+  end: number;
+  light: boolean;
+}
+
+export interface HeroPose {
+  sample: number;
+  seconds: number;
+  pitch: number;
+  turn: number;
+  sinceShot: number;
+  /** Negative during a confirmed windup. The HUD still uses the release tick. */
+  sinceCast: number;
+  windupSeconds?: number;
+  channelSeconds?: number;
+  ability: string;
+  sinceDeath: number;
+  meshMask?: bigint;
+  meshPhase?: number;
+  reloadPhase?: number;
+  /** Completed loading cycles plus progress through the current one. */
+  reloadCycle?: number;
+  melee?: Melee;
+  sinceMeleeHit?: number;
+  hitDirection?: number;
+}
+
+export function firstAtOrAfter(events: readonly { tick: number }[], tick: number, inclusive = true) {
+  let lo = 0;
+  let hi = events.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1;
+    if (events[mid].tick < tick || (!inclusive && events[mid].tick === tick)) lo = mid + 1;
+    else hi = mid;
+  }
+  return lo;
+}
+
+export function lastAtOrBefore<T extends { tick: number }>(events: readonly T[], tick: number): T | undefined {
+  return events[firstAtOrAfter(events, tick, false) - 1];
+}
+
+/** Reuses one state and pose per hero. A seek has no dependency on the preceding frame. */
+export function heroTimeline(replay: Replay, index: number) {
+  const { tickRate, ticksPerSample } = replay;
+  const hero = replay.heroes[index];
+  const casts = replay.casts.filter((event) => event.hero === index);
+  const abilities = casts.filter((event) => !event.ability.startsWith('upgrade_')).map(({ tick, ability }) => {
+    const release = Math.ceil(tick / ticksPerSample);
+    let start = release;
+    let end = release;
+    while (start > 0 && hero.health[start - 1] && (hero.moves[start - 1] & WINDUP)) start--;
+    while (end < replay.sampleCount && hero.health[end] && (hero.moves[end] & CHANNEL)) end++;
+    let until = end > release ? end * ticksPerSample : tick;
+    // Life Drain reports damage pulses without setting the channel flag.
+    if (ability === 'ability_life_drain' && until === tick) {
+      for (let i = firstAtOrAfter(replay.hits, tick); i < replay.hits.length; i++) {
+        const hit = replay.hits[i];
+        if (hit.tick - until > tickRate * 0.25) break;
+        if (hit.attacker === index && hit.beam === 'drain') until = hit.tick;
+      }
+    }
+    return {
+      tick, ability,
+      start: start < release ? start * ticksPerSample : tick,
+      end: until,
+    };
+  });
+  const impacts = replay.hits.filter((hit) => hit.melee && hit.victim === index).map(({ tick, attacker }) => {
+    const i = Math.min(replay.sampleCount - 1, Math.floor(tick / ticksPerSample)) * 3;
+    const from = replay.heroes[attacker].pos;
+    return { tick, yaw: Math.atan2(from[i + 1] - hero.pos[i + 1], from[i] - hero.pos[i]) };
+  });
+  const attacks: Melee[] = [];
+  const reloads: { tick: number; end: number; steps: number[] }[] = [];
+  let nextMelee = 0;
+  const dt = ticksPerSample / tickRate;
+  const { moves, health } = hero;
+  for (let i = 0; i < moves.length; i++) {
+    if (!health[i]) continue;
+    if ((moves[i] & RELOAD) && !(health[i - 1] && (moves[i - 1] & RELOAD))) {
+      let end = i + 1;
+      const steps = [i * ticksPerSample];
+      while (health[end] && (moves[end] & RELOAD)) {
+        if (moves[end] & RELOAD_STEP) steps.push(end * ticksPerSample);
+        end++;
+      }
+      reloads.push({ tick: steps[0], end: end * ticksPerSample, steps });
+    }
+    if (i < nextMelee || !(moves[i] & (MELEE_WINDUP | MELEE_LUNGE | MELEE))) continue;
+    let j = i;
+    while (health[j] && (moves[j] & MELEE_WINDUP)) j++;
+    const lunge = moves[j] & MELEE_LUNGE ? j * dt : Infinity;
+    while (health[j] && (moves[j] & MELEE_LUNGE)) j++;
+    const strike = health[j] && (moves[j] & MELEE) ? j * dt : Infinity;
+    const light = !!(moves[j] & LIGHT_MELEE);
+    while (health[j] && (moves[j] & MELEE)) j++;
+    nextMelee = j;
+    attacks.push({ tick: i * ticksPerSample, start: i * dt, lunge, strike, end: j * dt, light });
+  }
+  const shots = replay.shots.filter((event) => event.hero === index);
+  const state = {} as HeroState;
+  const pose = {} as HeroPose;
+
+  function update(tick: number) {
+    sampleHero(replay, hero, tick, state);
+    pose.sample = tick / ticksPerSample;
+    pose.sinceDeath = Infinity;
+    if (!state.health) {
+      let last = Math.floor(pose.sample) - 1;
+      while (last >= 0 && tick - (last + 1) * ticksPerSample < DEATH_SECONDS * tickRate) {
+        if (hero.health[last]) {
+          pose.sample = last;
+          pose.sinceDeath = (tick - (last + 1) * ticksPerSample) / tickRate;
+          sampleHero(replay, hero, last * ticksPerSample, state);
+          state.health = 0;
+          break;
+        }
+        last--;
+      }
+    }
+    const impact = lastAtOrBefore(impacts, tick);
+    pose.sinceMeleeHit = impact ? (tick - impact.tick) / tickRate : Infinity;
+    pose.hitDirection = impact ? impact.yaw - state.bodyYaw * Math.PI / 180 : 0;
+    const attack = lastAtOrBefore(attacks, tick);
+    pose.melee = state.health && attack && tick < attack.end * tickRate ? attack : undefined;
+    const reload = lastAtOrBefore(reloads, tick);
+    if (state.health && reload && tick < reload.end) {
+      const { steps, end } = reload;
+      let i = 0;
+      while (steps[i + 1] <= tick) i++;
+      pose.reloadPhase = (tick - reload.tick) / (end - reload.tick);
+      pose.reloadCycle = i + (tick - steps[i]) / ((steps[i + 1] ?? end) - steps[i]);
+    } else {
+      pose.reloadPhase = pose.reloadCycle = undefined;
+    }
+    const shot = lastAtOrBefore(shots, tick);
+    const next = firstAtOrAfter(abilities, tick, false);
+    const upcoming = abilities[next];
+    const cast = upcoming && upcoming.start <= tick ? upcoming : abilities[next - 1];
+    if (hero.meshGroups) {
+      const at = pose.sample * ticksPerSample;
+      const next = firstAtOrAfter(hero.meshGroups, at, false);
+      const current = hero.meshGroups[next - 1];
+      const end = hero.meshGroups[next]?.tick ?? replay.sampleCount * ticksPerSample;
+      pose.meshMask = current?.mask;
+      pose.meshPhase = current && end > current.tick ? (at - current.tick) / (end - current.tick) : 0;
+    }
+    pose.seconds = pose.sample * ticksPerSample / tickRate;
+    pose.pitch = state.pitch;
+    pose.turn = ((state.yaw - state.bodyYaw + 540) % 360) - 180;
+    pose.sinceShot = shot ? (tick - shot.tick) / tickRate : Infinity;
+    pose.sinceCast = cast ? (tick - cast.tick) / tickRate : Infinity;
+    pose.ability = cast?.ability ?? '';
+    pose.windupSeconds = cast ? (cast.tick - cast.start) / tickRate : 0;
+    pose.channelSeconds = cast ? (cast.end - cast.tick) / tickRate : 0;
+    return lastAtOrBefore(casts, tick);
+  }
+
+  return { state, pose, update };
+}

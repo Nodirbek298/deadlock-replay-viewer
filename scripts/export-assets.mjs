@@ -35,7 +35,7 @@ const { values: options } = parseArgs({
 // Heroes reach about ±9,600 x and ±10,400 y on dl_midtown; past that is backdrop.
 const KEEP = { x: 11000, y: 12000, zMin: -3000, zMax: 9000 };
 // In Source units (inches).
-const SIMPLIFY_ERROR = 6;
+const SIMPLIFY_ERROR = 3;
 // Decals, effects, invisible helpers, and the skyline around the map, which hides the action.
 const SKIP = /_agg_overlay_|backdrop|cloud|flame|_fx|particle|tools|nodraw|_mt_|skybox|water_|ghosts_passive/;
 const UNKNOWN = { tint: [0.25, 0.25, 0.25], paint: false };
@@ -46,30 +46,37 @@ const FOLIAGE = [0.05, 0.12, 0.03];
 const FOLIAGE_TINT = [0.16, 0.36, 0.1];
 // Leaf cards do not simplify; this fraction of them is kept.
 const FOLIAGE_KEPT = 0.5;
-const MAP_TEXTURE = 1024;
+const MAP_TEXTURE = 2048;
 
 // Hero clips the viewer plays, by the name it plays them under.
 // Each clip is the first of its source names the model has, as named or after a prefix such as
 // vampirebat_; heroes name theirs differently.
 const HERO_CLIPS = {
   idle: ['primary_stand_idle', 'weapon_stand_idle', 'out_of_combat_stand_idle', 'primary_idle'],
-  sprint: ['primary_sprint_n', 'overview_sprint'],
+  sprint: ['primary_sprint_n', 'primary_sprint_center', 'primary_sprint_aim', 'weapon_sprint_n', 'overview_sprint', 'sprint_n'],
   ...Object.fromEntries(['n', 'ne', 'e', 'se', 's', 'sw', 'w', 'nw'].map((d) => [`run_${d}`, [`primary_run_${d}`, `weapon_run_${d}`, `out_of_combat_run_${d}`]])),
   zipline: ['zipline_loop', 'zipline_attached_loop'],
-  air: ['jump_in_air_loop', 'in_air_loop_down', 'in_air_loop_apex'],
+  air: ['jump_in_air_loop', 'in_air_loop_down', 'in_air_loop_apex', 'jump_loop', 'jump_in_air'],
   slide: ['slide_forward', 'slide_loop'],
   cast: ['generic_cast_end', 'cast_end', 'generic_cast_start', 'cast_start'],
-  shoot: ['primary_stand_fire_r', 'primary_fire_r', 'primary_stand_fire', 'primary_idle_fire_one_shot', 'primary_hip_fire', 'shoot_idle_r', 'shoot_idle', 'idle_shoot', 'weapon_shoot'],
-  death: ['death_static_1', 'death_running_1', 'death_undefined', 'death_static_2'],
+  shoot: ['primary_stand_fire_r', 'primary_fire_r', 'primary_stand_fire', 'primary_idle_fire_one_shot', 'primary_hip_fire', 'shoot_idle_r', 'shoot_idle', 'idle_shoot', 'weapon_shoot', 'primary_shoot', 'primary_fire', 'primary_stand_fire_l', 'shoot'],
+  death: ['death_static_1', 'death_running_1', 'death_undefined', 'death_static_2', 'death_running_2', 'death_1', 'death'],
 };
 // Bones of the clips that play over the legs' run or idle.
 const UPPER_BODY = /^(spine_[1-9]|neck_|head$|clavicle_|arm_|hand_|weapon)/;
 const HERO_UPPER = { shoot: UPPER_BODY, cast: UPPER_BODY };
-// Bones that read at replay distance; face, finger and cloth bones are dropped from the clips.
-const HERO_BODY = /^(pelvis|spine_\d|neck_\d|head$|clavicle_|arm_|hand_|leg_|ankle_|ball_|weapon)/;
-const HERO_TRIANGLES = 0.3;
-const HERO_TEXTURE = 1024;
-const HERO = { clips: HERO_CLIPS, bones: HERO_BODY, upper: HERO_UPPER, triangles: HERO_TRIANGLES };
+const HERO_TRIANGLES = 0.7;
+const HERO_TEXTURE = 2048;
+
+function heroOptions(body) {
+  const clips = { ...HERO_CLIPS };
+  for (const [, ability] of body.matchAll(/ESlot_Signature_\d = "(\w+)"/g)) {
+    const name = ability.replace(/^(citadel_)?ability_/, '');
+    const short = name.replace(/^[^_]+_/, '');
+    clips[ability] = [ability, `ability_${name}`, name, `${name}_cast`, `${name}_start`, `${short}_cast`];
+  }
+  return { clips, bones: /^(?!root_motion$).+/, upper: HERO_UPPER, triangles: HERO_TRIANGLES };
+}
 
 // Objective models by the file the viewer loads, with the clip it plays as idle (null for none).
 const OBJECTIVE_MODELS = {
@@ -134,7 +141,7 @@ async function webp(input, size, keepAlpha) {
     const { data, info } = await image.removeAlpha().raw().toBuffer({ resolveWithObject: true });
     image = sharp(data, { raw: info });
   }
-  const buffer = await image.resize(size, size, { fit: 'inside', withoutEnlargement: true }).webp({ quality: 80 }).toBuffer();
+  const buffer = await image.resize(size, size, { fit: 'inside', withoutEnlargement: true }).webp({ quality: 90 }).toBuffer();
   return new Uint8Array(buffer);
 }
 
@@ -156,7 +163,9 @@ async function materialInfo(vmatFile, root, key) {
   }
   const paint = /"F_PAINT_VERTEX_COLORS"\s+"1"/.test(text);
   if (texture && existsSync(join(root, texture))) {
-    return { texture: join(root, texture), tint, paint, cutout: /"F_(ALPHA_TEST|TRANSLUCENT)"\s+"1"/.test(text) };
+    const normal = text.match(/"TextureNormal\d*"\s+"([^"]+\.png)"/)?.[1];
+    const normalMap = normal && existsSync(join(root, normal)) ? join(root, normal) : null;
+    return { texture: join(root, texture), normalMap, tint, paint, cutout: /"F_(ALPHA_TEST|TRANSLUCENT)"\s+"1"/.test(text) };
   }
   const rgb = vector('TextureColor\\w*')?.slice(0, 3).map(toLinear) ?? (FOLIAGE_MATERIAL.test(key) ? FOLIAGE : null);
   return rgb && { tint: rgb.map((c, k) => c * tint[k]), paint };
@@ -358,6 +367,13 @@ async function exportMap(temp) {
         textures.set(texture, document.createTexture().setMimeType('image/webp').setImage(await webp(texture, MAP_TEXTURE, cutout)));
       }
       material.setBaseColorTexture(textures.get(texture));
+      const normal = group.material.normalMap;
+      if (normal) {
+        if (!textures.has(normal)) {
+          textures.set(normal, document.createTexture().setMimeType('image/webp').setImage(await webp(normal, 1024, false)));
+        }
+        material.setNormalTexture(textures.get(normal));
+      }
       if (cutout) material.setAlphaMode('MASK').setDoubleSided(true);
       primitive.setAttribute('TEXCOORD_0', accessor('VEC2', new Float32Array(group.uvs)));
     }
@@ -382,20 +398,17 @@ async function exportMap(temp) {
 async function exportHeroes(temp) {
   runCli(['--input', assetPackage, '--vpk_filepath', 'scripts/heroes.vdata_c', '--decompile', '--output', temp], { quiet: true });
   const vdata = readFileSync(join(temp, 'scripts', 'heroes.vdata'), 'utf8');
-  const models = new Map(
-    [...vdata.matchAll(/m_HeroID = (\d+)\s+m_strModelName = resource_name:"([^"]+)"/g)].map(([, id, model]) => [Number(id), model]),
-  );
-
   const heroOutput = join(output, 'heroes');
   mkdirSync(heroOutput, { recursive: true });
 
-  // Hero 0 is hero_base, the template the others inherit from.
-  models.delete(0);
-  for (const [id, model] of models) {
+  for (const body of vdata.split(/^\t(?=\w+ =\s*$)/m)) {
+    const id = Number(body.match(/m_HeroID = (\d+)/)?.[1]);
+    const model = body.match(/m_strModelName = resource_name:"([^"]+)"/)?.[1];
+    if (!id || !model) continue;
     const name = HERO_NAMES[id] ?? `hero ${id}`;
     // Unfinished heroes use this stand-in; the viewer shows a capsule for them instead.
     if (model.includes('/gen_man/') || (options.hero && options.hero !== String(id))) continue;
-    await exportModel(temp, model, join(heroOutput, `${id}.glb`), name, HERO);
+    await exportModel(temp, model, join(heroOutput, `${id}.glb`), name, heroOptions(body));
   }
 }
 
@@ -478,15 +491,7 @@ async function slimModel(document, { clips, bones, upper = {}, triangles }) {
   }
 
   for (const material of root.listMaterials()) {
-    material
-      .setOcclusionTexture(null)
-      .setMetallicRoughnessTexture(null).setEmissiveTexture(null).setEmissiveFactor([0, 0, 0])
-      .setMetallicFactor(0).setRoughnessFactor(1);
-  }
-  for (const mesh of root.listMeshes()) {
-    for (const primitive of mesh.listPrimitives()) {
-      for (const semantic of primitive.listSemantics()) if (/^(TEXCOORD_[1-9]|TANGENT|COLOR|_)/.test(semantic)) primitive.setAttribute(semantic, null);
-    }
+    if (!material.getMetallicRoughnessTexture()) material.setMetallicFactor(0);
   }
 
   await MeshoptSimplifier.ready;
@@ -496,7 +501,7 @@ async function slimModel(document, { clips, bones, upper = {}, triangles }) {
     resample(),
   );
 
-  // Most of a hero's size is per-bone tracks: drop those of small bones and those that hold the rest pose.
+  // Remove rest tracks only after pruning so bind transforms are final.
   for (const animation of root.listAnimations()) {
     for (const channel of animation.listChannels()) {
       const node = channel.getTargetNode(), path = channel.getTargetPath();

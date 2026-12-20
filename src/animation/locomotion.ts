@@ -1,0 +1,133 @@
+import * as THREE from 'three';
+
+import { CHANNEL, DASH, DUCKED, MANTLE, ON_GROUND, PARRY, RELOAD, SLIDE, SPRINT, WINDUP, ZIPLINE } from '../replay/types.ts';
+import type { HeroPose } from '../replay/timeline.ts';
+import type { HeroTrack } from '../replay/types.ts';
+import { add } from './clips.ts';
+
+// Units per second, from the spread of hero speeds in a match.
+const IDLE_BELOW = 60;
+const FADE = 0.15;
+const DIRECTIONS = ['n', 'nw', 'w', 'sw', 's', 'se', 'e', 'ne'];
+
+// Match repeated native phases gradually. A missing frame or a loop boundary must never reverse a stride.
+export function strideOffsets(hero: HeroTrack, duration: number, sampleSeconds: number) {
+  const { motion, health, stridePhase } = hero;
+  if (!stridePhase) return;
+  const offsets = new Float32Array(stridePhase.length);
+  const maxStep = 4 * sampleSeconds;
+  for (let i = 1; i < offsets.length; i++) {
+    if (!health[i] || !health[i - 1]) continue;
+    const phase = stridePhase[i];
+    const previous = stridePhase[i - 1];
+    const step = ((phase - previous) & 65535) / 65536;
+    offsets[i] = offsets[i - 1];
+    if (!phase || !previous || !step || step > maxStep) continue;
+    const predicted = (motion[i * 4 + 3] - motion[i * 4 - 1]) / duration;
+    const error = phase / 65536 - (motion[i * 4 + 3] / duration + offsets[i]);
+    const adjustment = error - Math.round(error);
+    offsets[i] += THREE.MathUtils.clamp(predicted + adjustment, step / 2, Math.min(maxStep, 1.5 * step)) - predicted;
+  }
+  return offsets;
+}
+
+export function createLocomotion(hero: HeroTrack, sampleSeconds: number, actions: Map<string, THREE.AnimationAction>) {
+  const runs = DIRECTIONS.map((dir) => actions.get(`run_${dir}`) ?? actions.get('idle'));
+  const strideLength = actions.get('run_n')?.getClip().duration || 0.6;
+  const { motion, moves, health } = hero;
+  const offsets = strideOffsets(hero, strideLength, sampleSeconds);
+  const sprint = actions.get('sprint');
+  const air = actions.get('air');
+  const started = new Uint32Array(moves.length);
+  const slide = actions.get('slide');
+  const zipline = actions.get('zipline');
+  const mode = (flags: number) => {
+    if (zipline && (flags & ZIPLINE)) return ZIPLINE;
+    if (flags & MANTLE) return MANTLE;
+    if (slide && (flags & SLIDE)) return SLIDE;
+    return flags & ON_GROUND;
+  };
+  for (let i = 1; i < moves.length; i++) {
+    started[i] = !health[i - 1] || mode(moves[i]) !== mode(moves[i - 1]) ? i : started[i - 1];
+  }
+
+  return ({ sample, seconds, melee, sinceDeath }: HeroPose, fall: number) => {
+    const a = Math.floor(sample);
+    const b = health[a + 1] ? a + 1 : a;
+    const stride = THREE.MathUtils.lerp(motion[a * 4 + 3], motion[b * 4 + 3], sample - a);
+    const offset = offsets ? THREE.MathUtils.lerp(offsets[a], offsets[b], sample - a) : 0;
+    const phase = (stride / strideLength + offset) % 1;
+    const span = FADE / sampleSeconds;
+    let lean = 0;
+    let twist = 0;
+    let guard = 0;
+    let windup = 0;
+    let channel = 0;
+    let reload = 0;
+    for (let i = a; i > sample - span - 1; i--) {
+      const share = (Math.min(sample, i + 1) - Math.max(sample - span, i)) / span;
+      if (share <= 0) continue;
+      const j = i < 0 || !health[i] ? a : i;
+      const forward = motion[j * 4 + 1];
+      const left = motion[j * 4 + 2];
+      const speed = Math.hypot(forward, left);
+      const weight = share * (1 - fall);
+      const flags = moves[j];
+      const elapsed = (sample - started[j]) * sampleSeconds;
+      const current = mode(flags);
+      if (current === ZIPLINE) {
+        add(zipline, weight, elapsed);
+        continue;
+      }
+      if (flags & WINDUP) windup += weight;
+      if (flags & CHANNEL) channel += weight;
+      if (flags & RELOAD) reload += weight;
+      if (flags & PARRY) {
+        guard += weight;
+        lean -= 8 * weight;
+      }
+      if (flags & DASH) {
+        lean += weight * 25 * forward / Math.max(1, speed);
+        twist += weight * 18 * left / Math.max(1, speed);
+      }
+      if (current === MANTLE) {
+        add(air ?? actions.get('idle'), weight, elapsed);
+        lean += 24 * weight;
+      } else if (current === SLIDE) {
+        add(slide, weight, elapsed);
+      } else if (current !== ON_GROUND) {
+        add(air ?? actions.get('idle'), weight, elapsed);
+        if (!air) lean += 9 * weight;
+      } else if (speed < IDLE_BELOW) {
+        add(actions.get('idle'), weight, seconds);
+        if (flags & DUCKED) lean += 18 * weight;
+      } else {
+        const fast = (flags & SPRINT) && !(flags & DASH) ? THREE.MathUtils.smoothstep(forward / speed, 0.65, 0.9) : 0;
+        if (!sprint) lean += 12 * fast * weight;
+        add(sprint, weight * fast, phase * (sprint?.getClip().duration ?? 0));
+        const sector = Math.atan2(left, forward) * 4 / Math.PI + 8;
+        const lo = Math.floor(sector);
+        for (const k of [lo, lo + 1]) {
+          const run = runs[k % 8];
+          add(run, weight * (sprint ? 1 - fast : 1) * (1 - Math.abs(sector - k)), phase * (run?.getClip().duration ?? 0));
+        }
+      }
+    }
+
+    let punch = 0;
+    let extension = 0;
+    if (melee && !(moves[a] & ZIPLINE)) {
+      const { start, lunge, strike, end, light } = melee;
+      const smooth = THREE.MathUtils.smoothstep;
+      const peak = Math.max(strike + 0.035, start + 0.085);
+      const enter = Math.min(light ? 0.065 : 0.22, peak - start);
+      punch = smooth(seconds - start, 0, enter) * smooth(end - seconds, 0, light ? 0.31 : 0.22) * (1 - guard);
+      extension = smooth(seconds - peak, light ? -0.12 : -0.2, 0);
+      const drive = smooth(seconds - lunge, 0, 0.12);
+      twist += punch * (light ? 12 - 22 * extension : 27 - 45 * extension);
+      lean += punch * (light ? 7 * extension : -7 + 12 * drive + 12 * extension);
+    }
+    const riding = Number.isFinite(sinceDeath) ? 0 : THREE.MathUtils.clamp(zipline?.weight ?? 0, 0, 1);
+    return { lean, twist, guard, windup, channel, reload, punch, extension, riding };
+  };
+}

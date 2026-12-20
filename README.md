@@ -10,10 +10,10 @@ A 3D viewer for Deadlock `.dem` replay files that runs entirely in the browser. 
 - A hero camera that watches over any hero's shoulder, turning with where they aimed, as the player saw the match
 - The real map with its own textures, sun shadows and ambient occlusion, under a golden-hour sky
 - The game's own models for Guardians, Walkers, Base Guardians, Shrines, Patrons and the Mid Boss, idling on team-colored rings, placed and turned from the replay itself
-- Zipline cables, team-colored, traced from the replay's zipline nodes and faintly visible through buildings
-- Animated hero models on team-colored rings, with their name and health overhead, and visible through walls. They run, sprint or idle by how they move, ride ziplines, jump, slide, shoot, cast their signature abilities and fall where they die, all read from the replay
+- Team-colored zipline cables traced from the replay nodes. When attachment data is available, the riding pose starts after latching and uses the recorded grip offset. Pocket’s frog, Ivy’s tail and Mirage’s floating hand use their own attachment poses. The viewer aligns McGinnis’s pack, Billy’s jaw and the bent legs of Shiv and Celeste using contact points on the bundled models.
+- Animated hero models with team-colored rings on the ground, overhead names and health, and silhouettes through walls. Zooming in restores life-size proportions. Movement, aim, firing, casts and deaths follow the replay timeline. Missing clips use approximations
 - Lane troopers, each wave marching, shooting and dying as it did in the match
-- A tracer for every shot heroes and troopers fire, and ability projectiles in flight with their trails
+- Shot tracers and muzzle flashes for heroes and troopers, plus curved projectile trails and impact rings
 - Hit lines and floating damage numbers for every hit one hero lands on another, and the name of each ability or item a hero uses
 - Fights found from where heroes take damage, circled on the map and minimap and marked on the timeline
 - A HUD in the game's style: each team's portraits with health, souls and respawn timers, a kill feed, and the followed hero's health, souls and ability cooldowns, with the game's own portraits and ability icons
@@ -46,8 +46,8 @@ Replays you download in game are saved to `<Steam>/steamapps/common/Deadlock/gam
 
 ```sh
 npm run build                      # type-check and build into dist/
-npm run check                      # interpolation and fight detection self-checks
-npm run check -- path/to/match.dem # also parse a real replay and sanity-check the result
+npm run check                      # clock, timeline, fights and movement on every bundled hero
+npm run check -- path/to/match.dem # parse the demo and compare bone transforms after seeking
 ```
 
 ## How it works
@@ -61,12 +61,22 @@ npm run check -- path/to/match.dem # also parse a real replay and sanity-check t
 - `src/replay/worker.ts` is the only file that names a backend. Another parser can replace it by implementing the same interface.
 - `src/replay/fights.ts` finds fights in a `Replay`: stretches where heroes lose health with an enemy hero close by.
 - `src/viewer/` renders a `Replay` and knows nothing about demo files. `src/viewer/map.ts` loads the map and `src/viewer/heroModel.ts` the hero and objective models.
+- `src/replay/playback.ts` controls one clock for all views. `src/replay/timeline.ts` samples hero poses and finds events at a given tick.
+- `src/animation/` corrects clip coordinates, blends movement and applies combat and aim to the skeleton.
+
+The viewer samples heroes 32 times per second and troopers 16 times per second on a 64-tick replay. Body direction and aim are recorded separately. Each frame uses a short window of movement and the time of the last shot, cast or death, so seeking back to the same tick restores the pose. The viewer approximates the game's animation graph. When a model lacks a fall or recoil clip, the viewer adapts joint rotations from an existing compatible rig. Unusual skeletons keep the simpler fallback. Matching ability clips take priority. Where clips are missing, the viewer groups abilities by name and blends arm and torso movements into the pose. Throws, strikes, guards and sustained casts use recorded windup and channel timing when available. Weapon abilities keep the firing stance. Unknown abilities use the generic cast.
+
+The parser reads the run cycle from paired clip samples in version 3 animation data when both phases agree and the server tick matches. It uses velocity between reliable observations and eases back into sync. This decodes part of the movement timing. It does not identify every clip in the native graph.
+
+The parser reads sprint, slide, melee, cast windup, channeling and reload state from ability entities. The viewer distinguishes quick and charged strikes, tracks windup and lunge before release, and skips the punch when a charge is canceled. Confirmed basic melee hits trigger a brief impact at the target and a directional reaction. Garments without recorded cloth motion follow the skeleton, with weights blended across seams. Lady Geist’s dress also checks the current pose of both legs and moves the fabric away from them. This approximation can still clip around the slit during deep bends. Arm and finger motion is procedural. Reloads follow the recorded interval, with individual loading cycles when the ammo count and reload start time advance together. On supported weapons the viewer moves the mechanism and guides the free hand to its grip. Dash, mantle and parry starts use server time. When the replay lacks an end marker, the viewer estimates the duration. The bundled models use approximate poses for these actions. Slides use the opening leg and foot pose to set ground clearance. Loose fabric folds against the ground plane and hanging gear rotates at its attachment. Air and slide clips with mismatched endpoints ease back into the first pose. Dashing during a slide keeps its animation clock running.
+
+The viewer matches projectile IDs to names in the demo's entity and combat log tables and cast events. Unknown or ambiguous IDs keep their team color. Rockets scatter sparks on impact, lightning balls pulse and pickups disappear without a blast. Recorded mesh changes select equipment such as Rat King's ammunition, McGinnis's turret and canister, and Solomon's chess pieces. The Doorman's door and Violet's ink jar use approximate hand attachments during the recorded action. Recorded damage drives tether, drain, lightning and laser effects. Bullet tracers use an impact point only when the attacker, weapon, time and direction agree.
 
 ## Game assets
 
-`public/game/map.glb` is the map's visible geometry, simplified, cropped to the playable area and Draco-compressed, in the same coordinates as the replay. Each material keeps its color texture, scaled down to 1024 pixels as WebP, with its tint as a vertex color, and every vertex its normal.
+`public/game/map.glb` contains the playable area in replay coordinates. The viewer uses dynamic sunlight, foot contact shadows and ambient occlusion. The export omits the game's baked lighting. For the bundled map, the viewer corrects missing material tints and adds procedural cobblestone relief where surface details are absent.
 
-`public/game/heroes/<hero id>.glb` holds each released hero: the model simplified, with its color and normal textures as 1024-pixel WebP, with its idle, eight-way run, sprint, zipline, in-air, slide and death animations on the body bones only, and its shooting and casting animations on the upper body.
+`public/game/heroes/<hero id>.glb` contains a skinned hero and its available animation clips. The bundled assets use textures up to 1024 pixels. The viewer preserves opaque parts when drawing through-wall silhouettes. It estimates missing vertex colors for some untextured parts from the portraits. New exports keep more geometry, material maps, secondary bone tracks and matching signature clips. The new texture limit is 2048 pixels for heroes and map color textures. Larger exports can increase download time and graphics memory use.
 
 `public/game/objectives/<name>.glb` holds each objective's model the same way, with its idle animation; Base Guardians, Shrines and Patrons have one per team.
 
@@ -95,7 +105,7 @@ Disable any mods first: Source2Viewer-CLI loads `game/citadel/addons` when a mod
 1. Replay playback on a placeholder map (done)
 2. Real map geometry as Draco-compressed glTF (done, with material textures)
 3. Hero models with velocity-driven animations (done)
-4. Ability effects and fight markers (done, as hit tracers and ability names)
+4. Ability effects and fight markers (partial coverage of casts, projectiles and hit effects)
 
 ## License
 

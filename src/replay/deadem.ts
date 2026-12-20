@@ -1,18 +1,62 @@
 import { InterceptorStage, Logger, MessagePacketType, Parser, ParserConfiguration } from '@deademx/deadlock';
 import type { Entity } from '@deademx/deadlock';
 
+import { abilityId, abilityIndex } from './ability.ts';
 import { HERO_NAMES } from './heroNames.ts';
-import { DUCKED, ON_GROUND, ZIPLINE } from './types.ts';
+import { recordedStride } from './stride.ts';
+import { CHANNEL, DASH, DUCKED, LIGHT_MELEE, MANTLE, MELEE, MELEE_LUNGE, MELEE_WINDUP, ON_GROUND, PARRY, RELOAD, RELOAD_STEP, SLIDE, SPRINT, WINDUP, ZIPLINE } from './types.ts';
 import type { Cast, Hit, Kill, Objective, Projectile, Replay, ReplayParser, Shot, Team, Unit, Zipline } from './types.ts';
 
-// 16 samples per second at the 64-tick server rate; the viewer interpolates between them.
-const TICKS_PER_SAMPLE = 4;
-// Troopers are sampled at 8 per second, which keeps a match's waves to a few megabytes.
+// 32 samples per second at the 64-tick server rate; the viewer interpolates between them.
+const TICKS_PER_SAMPLE = 2;
+// Troopers are sampled at 16 per second, which keeps a match's waves to a few megabytes.
 const UNIT_STRIDE = 2;
 // A trooper moving further than this between its samples was reused for a new trooper.
 const UNIT_JUMP = 1500;
 
 const GAME_STATE_IN_PROGRESS = 7;
+
+const MOVEMENT: Record<string, (entity: Entity, now: number) => number> = {
+  CCitadel_Ability_ZipLine: (a) => {
+    // The start timestamp also covers the approach and latch before the rider reaches the cable.
+    const state = a.getField<number>('m_eAttachState');
+    if (state !== undefined) return state === 3 ? ZIPLINE : 0;
+    return a.getField<number>('m_flTimeStartZipping')! > a.getField<number>('m_flTimeStopZipping')! ? ZIPLINE : 0;
+  },
+  CCitadel_Ability_Sprint: (a) => a.getField('m_bSprinting') ? SPRINT : 0,
+  CCitadel_Ability_Slide: (a) => a.getField('m_bIsSliding') ? SLIDE : 0,
+  CCitadel_Ability_HoldMelee: (a) => {
+    const state = a.getField<number>('m_eCurrentAttackState');
+    if (state === 1) return MELEE_WINDUP;
+    if (state === 2 || state === 3) return MELEE_LUNGE;
+    if (state === 4 || a.getField('m_bUsingThisMelee')) return a.getField('m_eCurrentAttackType') === 1 ? MELEE | LIGHT_MELEE : MELEE;
+    return 0;
+  },
+  CCitadel_Ability_MeleeParry: (a, now) => recent(a, 'm_flParryStartTime', now, 0.4) ? PARRY : 0,
+  CCitadel_Ability_Mantle: (a, now) => recent(a, 'm_flStartTime', now, 0.45) ? MANTLE : 0,
+  CCitadel_Ability_Dash: (a, now) => {
+    const ground = a.getField<number>('m_GroundDashExecuteTime') ?? 0;
+    const cancel = a.getField<number>('m_GroundDashCancelExecuteTime') ?? 0;
+    if (ground > cancel && now >= ground && now - ground < 0.5) return DASH;
+    const air = a.getField<number>('m_flAirDashCastTime') ?? 0;
+    const drag = a.getField<number>('m_flAirDashDragStartTime') ?? 0;
+    return air > 0 && now >= air && now < drag ? DASH : 0;
+  },
+};
+
+// These actions record a server start time without a reliable end marker.
+function recent(entity: Entity, field: string, now: number, duration: number) {
+  const start = entity.getField<number>(field) ?? 0;
+  return start > 0 && now >= start && now - start < duration;
+}
+
+const BEAMS = new Map<number, Hit['beam']>([
+  [abilityId('ability_artist_tether'), 'tether'],
+  [abilityId('ability_punkgoat_tether'), 'tether'],
+  [abilityId('ability_life_drain'), 'drain'],
+  [abilityId('citadel_ability_storm_cloud'), 'lightning'],
+  [abilityId('citadel_ability_bebop_laser_beam'), 'laser'],
+]);
 
 const OBJECTIVE_KINDS: Record<string, string> = {
   CNPC_TrooperBoss: 'Guardian',
@@ -47,10 +91,14 @@ interface TrackBuilder {
   team: Team;
   pos: number[];
   ang: number[];
+  motion: number[];
+  stridePhase: number[];
   health: number[];
   maxHealth: number[];
   souls: number[];
   moves: number[];
+  ziplineOffset?: [number, number, number];
+  meshGroups: { tick: number; mask: bigint }[];
 }
 
 interface UnitBuilder {
@@ -79,15 +127,15 @@ export const deademParser: ReplayParser = {
         'CCitadelPlayerController',
         'CCitadelPlayerPawn',
         'CCitadelZipLineNode',
-        'CCitadel_Ability_ZipLine',
+        ...Object.keys(MOVEMENT),
         'CNPC_Trooper',
         ...Object.keys(OBJECTIVE_KINDS),
       ],
     });
-    // Each hero's projectiles have their own class, and entityClasses only takes exact names.
+    // Each hero has different weapon, ability and projectile classes.
     const filter = configuration as unknown as { _entityClassFilter: (name: string) => boolean };
     const listed = filter._entityClassFilter;
-    filter._entityClassFilter = (name) => listed(name) || name.includes('Projectile');
+    filter._entityClassFilter = (name) => listed(name) || name.includes('Projectile') || name.startsWith('CCitadel_Ability_');
     const parser = new Parser(configuration, Logger.CONSOLE_WARN);
     const demo = parser.getDemo();
 
@@ -97,7 +145,8 @@ export const deademParser: ReplayParser = {
     const clock: number[] = [];
     const kills: Kill[] = [];
     const hits: Hit[] = [];
-    const lastHit = new Map<number, Hit>();
+    const meleeDamage = new Map<Hit, number>();
+    const lastHit = new Map<string, Hit>();
     const casts: Cast[] = [];
     const objectives: Objective[] = [];
     const ziplines: Zipline[] = [];
@@ -105,6 +154,7 @@ export const deademParser: ReplayParser = {
     const units: Unit[] = [];
     const liveUnits = new Map<number, UnitBuilder>();
     const projectiles: Projectile[] = [];
+    const projectileIds = new Map<Projectile, number>();
     const liveProjectiles = new Map<string, ProjectileBuilder>();
     let tick = 0;
 
@@ -142,16 +192,21 @@ export const deademParser: ReplayParser = {
         projectileClasses = demo.getClasses().map((c) => c.name).filter((name) => name.includes('Projectile'));
       }
       for (const entity of projectileClasses.flatMap((name) => demo.getEntitiesByClassName(name))) {
-        const key = `${entity.index}:${entity.getField('m_flCreateTime')}`;
+        // Some ability and item class names contain "Projectile" but have no flight path.
+        const point = position(entity);
+        if (!point.every(Number.isFinite)) continue;
+        const key = `${entity.handle}:${entity.getField('m_flCreateTime')}`;
         let live = liveProjectiles.get(key);
         if (!live) {
           const team = toTeam(entity.getField('m_iTeamNum'));
           const radius = entity.getField<number>('m_flParticleRadius') ?? 0;
-          live = { projectile: { team, radius, start: n, pos: new Float32Array() }, pos: [] };
+          live = { projectile: { team, radius: Number.isFinite(radius) ? radius : 0, start: n, pos: new Float32Array() }, pos: [] };
           liveProjectiles.set(key, live);
           projectiles.push(live.projectile);
+          const id = entity.getField<number>('m_abilityID');
+          if (id !== undefined) projectileIds.set(live.projectile, id);
         }
-        live.pos.push(...position(entity));
+        live.pos.push(...point);
         seen.add(key);
       }
       for (const [key, live] of liveProjectiles) {
@@ -204,15 +259,30 @@ export const deademParser: ReplayParser = {
       return controller ? tracks.indexOf(trackByController.get(controller.index)!) : -1;
     };
 
+    const movements = new Map<number, number>();
+    const riders = new Map<number, Entity>();
+    const loading = new Map<TrackBuilder, { handle: number; clip: number; start: number }>();
     const sample = () => {
       const n = clock.length;
       clock.push(matchClock());
 
-      const zipping = new Set<number>();
-      for (const ability of demo.getEntitiesByClassName('CCitadel_Ability_ZipLine')) {
-        if (ability.getField<number>('m_flTimeStartZipping')! <= ability.getField<number>('m_flTimeStopZipping')!) continue;
-        const pawn = demo.getEntityByHandle(ability.getField<number>('m_hOwnerEntity')!);
-        if (pawn) zipping.add(pawn.index);
+      movements.clear();
+      riders.clear();
+      const now = (demo.serverTick ?? 0) * (demo.server?.tickInterval ?? 0);
+      let hasSlide = false;
+      let hasSprint = false;
+      for (const name in MOVEMENT) {
+        const abilities = demo.getEntitiesByClassName(name);
+        if (name === 'CCitadel_Ability_Slide') hasSlide = abilities.length > 0;
+        if (name === 'CCitadel_Ability_Sprint') hasSprint = abilities.length > 0;
+        for (const ability of abilities) {
+          const bit = MOVEMENT[name](ability, now);
+          if (!bit) continue;
+          const owner = ability.getField<number>('m_hOwnerEntity');
+          if (owner === undefined) continue;
+          movements.set(owner, (movements.get(owner) ?? 0) | bit);
+          if (bit === ZIPLINE) riders.set(owner, ability);
+        }
       }
 
       for (const controller of demo.getEntitiesByClassName('CCitadelPlayerController')) {
@@ -228,27 +298,76 @@ export const deademParser: ReplayParser = {
             team,
             pos: new Array(n * 3).fill(0),
             ang: new Array(n * 2).fill(0),
+            motion: new Array(n * 4).fill(0),
+            stridePhase: new Array(n).fill(0),
             health: new Array(n).fill(0),
             maxHealth: new Array(n).fill(0),
             souls: new Array(n).fill(0),
             moves: new Array(n).fill(0),
+            meshGroups: [],
           };
           trackByController.set(controller.index, track);
           tracks.push(track);
         }
         const pawn = demo.getEntityByHandle(controller.getField<number>('m_hHeroPawn')!);
         if (!pawn) continue;
+        const mask = pawn.getField<bigint>('CBodyComponent.m_skeletonInstance.m_modelState.m_MeshGroupMask');
+        if (typeof mask === 'bigint' && mask !== track.meshGroups.at(-1)?.mask) {
+          track.meshGroups.push({ tick: n * TICKS_PER_SAMPLE, mask });
+        }
         const eye = pawn.getField<ArrayLike<number>>('m_angEyeAngles');
         const alive = controller.getField('m_PlayerDataGlobal.m_bAlive');
         track.pos.push(coord(pawn, 0), coord(pawn, 1), coord(pawn, 2));
         track.ang.push(eye?.[0] ?? 0, eye?.[1] ?? 0);
+        const yaw = pawn.getField<number[]>(ROTATION)?.[1] ?? eye?.[1] ?? 0;
+        const radians = yaw * Math.PI / 180;
+        const dt = TICKS_PER_SAMPLE * (demo.server?.tickInterval ?? 1 / 64);
+        const vx = pawn.getField<number>('m_vecVelocity.m_vecX') ?? (n ? (track.pos[n * 3] - track.pos[n * 3 - 3]) / dt : 0);
+        const vy = pawn.getField<number>('m_vecVelocity.m_vecY') ?? (n ? (track.pos[n * 3 + 1] - track.pos[n * 3 - 2]) / dt : 0);
+        const speed = Math.hypot(vx, vy);
+        const stride = alive && track.health[n - 1] ? track.motion[n * 4 - 1] + dt * Math.min(speed / 300, 2.3) : 0;
+        track.motion.push(yaw, vx * Math.cos(radians) + vy * Math.sin(radians), vy * Math.cos(radians) - vx * Math.sin(radians), stride);
         track.health.push(alive ? (controller.getField<number>('m_PlayerDataGlobal.m_iHealth') ?? 0) : 0);
         track.maxHealth.push(controller.getField<number>('m_PlayerDataGlobal.m_iHealthMax') ?? 0);
         track.souls.push(controller.getField<number>('m_PlayerDataGlobal.m_iGoldNetWorth') ?? 0);
         const flags = pawn.getField<number>('m_fFlags') ?? 0;
-        track.moves.push(
-          (flags & FL_ONGROUND ? ON_GROUND : 0) | (flags & FL_DUCKING ? DUCKED : 0) | (zipping.has(pawn.index) ? ZIPLINE : 0),
-        );
+        let moves = movements.get(pawn.handle) ?? 0;
+        if ((moves & ZIPLINE) && !track.ziplineOffset) {
+          const offset = riders.get(pawn.handle)?.getField<ArrayLike<number>>('m_vAttachZipLineOffset');
+          if (offset?.length === 3 && offset[2] > 0 && Array.from(offset).every(Number.isFinite)) track.ziplineOffset = [offset[0], offset[1], offset[2]];
+        }
+        if (flags & FL_ONGROUND) moves |= ON_GROUND;
+        if (flags & FL_DUCKING) moves |= DUCKED;
+        if (!hasSlide && (moves & DUCKED) && speed >= 60) moves |= SLIDE;
+        if (!hasSprint && speed > 480) moves |= SPRINT;
+        const windup = demo.getEntityByHandle(pawn.getField<number>('m_CCitadelAbilityComponent.m_hCastDelayingAbility')!);
+        const channel = demo.getEntityByHandle(pawn.getField<number>('m_CCitadelAbilityComponent.m_hChannellingAbility')!);
+        let weapon = demo.getEntityByHandle(pawn.getField<number>('m_CCitadelAbilityComponent.m_hSelectedAbility')!);
+        // A selected spell can mask the primary weapon while its reload continues.
+        if (weapon?.getField('m_iClip') === undefined && !weapon?.getField('m_bInReload')) {
+          for (const handle of pawn.getField<number[]>('m_CCitadelAbilityComponent.m_vecAbilities') ?? []) {
+            const ability = demo.getEntityByHandle(handle);
+            if (ability?.getField('m_eAbilitySlot') === 42) {
+              weapon = ability;
+              break;
+            }
+          }
+        }
+        if (windup?.getField('m_bInCastDelay')) moves |= WINDUP;
+        if (channel?.getField('m_bChanneling')) moves |= CHANNEL;
+        if (alive && weapon?.getField('m_bInReload')) {
+          moves |= RELOAD;
+          const clip = weapon.getField<number>('m_iClip') ?? NaN;
+          const start = weapon.getField<number>('m_flLastReloadStartTime') ?? NaN;
+          const previous = loading.get(track);
+          if (previous?.handle === weapon.handle && clip > previous.clip && start > previous.start) moves |= RELOAD_STEP;
+          loading.set(track, { handle: weapon.handle, clip, start });
+        } else {
+          loading.delete(track);
+        }
+        track.moves.push(moves);
+        const running = alive && (moves & ON_GROUND) && !(moves & (SLIDE | DASH | MANTLE | ZIPLINE)) && speed >= 60;
+        track.stridePhase.push(running ? recordedStride(pawn, demo.serverTick) : 0);
       }
 
       // A hero without a pawn (disconnected, mid hero swap) holds its last position, dead.
@@ -256,10 +375,13 @@ export const deademParser: ReplayParser = {
         if (track.health.length > n) continue;
         track.pos.push(...(n ? track.pos.slice(-3) : [0, 0, 0]));
         track.ang.push(...(n ? track.ang.slice(-2) : [0, 0]));
+        track.motion.push(0, 0, 0, 0);
+        track.stridePhase.push(0);
         track.health.push(0);
         track.maxHealth.push(0);
         track.souls.push(n ? track.souls[n - 1] : 0);
         track.moves.push(ON_GROUND);
+        loading.delete(track);
       }
 
       if (n % UNIT_STRIDE === 0) sampleUnits(n / UNIT_STRIDE);
@@ -293,17 +415,23 @@ export const deademParser: ReplayParser = {
         const victim = heroOfPawn(entindexVictim);
         if (victim >= 0) kills.push({ tick, victim, killer: heroOfPawn(entindexScorer ?? entindexAttacker) });
       } else if (messagePacket.is(MessagePacketType.CITADEL_USER_MESSAGE_DAMAGE)) {
-        const { entindexAttacker, entindexVictim, damage } = messagePacket.data;
+        const { entindexAttacker, entindexVictim, damage, abilityId, citadelType, origin } = messagePacket.data;
         const attacker = heroOfPawn(entindexAttacker);
         const victim = heroOfPawn(entindexVictim);
         if (attacker < 0 || victim < 0 || attacker === victim || !damage) return;
-        // Weapons hit many times a second; one hit per pair per sample is plenty to draw.
-        const key = attacker * 64 + victim;
+        // An ability can deal damage on the same sample as a bullet.
+        const key = `${attacker}:${victim}:${citadelType}:${abilityId}`;
         const previous = lastHit.get(key);
         if (previous && Math.floor(previous.tick / TICKS_PER_SAMPLE) === Math.floor(tick / TICKS_PER_SAMPLE)) {
           previous.damage += damage;
         } else {
-          const hit = { tick, attacker, victim, damage };
+          const hit: Hit = { tick, attacker, victim, damage };
+          if (citadelType === 1 && abilityId && origin && [origin.x, origin.y, origin.z].every(Number.isFinite)) {
+            hit.impact = { weapon: abilityId, x: origin.x, y: origin.y, z: origin.z };
+          }
+          if (citadelType === 3) meleeDamage.set(hit, abilityId);
+          const beam = BEAMS.get(abilityId);
+          if (beam) hit.beam = beam;
           hits.push(hit);
           lastHit.set(key, hit);
         }
@@ -313,13 +441,13 @@ export const deademParser: ReplayParser = {
         const hero = pawn ? heroOfPawn(pawn.index) : -1;
         if (hero >= 0 && abilityName) casts.push({ tick, hero, ability: abilityName });
       } else if (messagePacket.is(MessagePacketType.GE_FIRE_BULLETS)) {
-        const { shooterEntity, origin, angles } = messagePacket.data;
+        const { shooterEntity, origin, angles, weaponSubclassId } = messagePacket.data;
         if (shooterEntity === undefined || !origin || !angles) return;
         const hero = heroOfPawn(shooterEntity);
         const shooter = hero < 0 ? demo.getEntity(shooterEntity) : null;
         if (hero < 0 && shooter?.class.name !== 'CNPC_Trooper') return;
         const team = hero >= 0 ? tracks[hero].team : toTeam(shooter!.getField('m_iTeamNum'));
-        shots.push({ tick, hero, team, x: origin.x, y: origin.y, z: origin.z, pitch: angles.x, yaw: angles.y });
+        shots.push({ tick, hero, team, weapon: weaponSubclassId, x: origin.x, y: origin.y, z: origin.z, pitch: angles.x, yaw: angles.y });
       } else if (messagePacket.is(MessagePacketType.CITADEL_USER_MESSAGE_BOSS_KILLED)) {
         const entity = demo.getEntityByHandle(messagePacket.data.entityKilled);
         const objective = entity && liveObjectives.get(entity.index);
@@ -356,6 +484,15 @@ export const deademParser: ReplayParser = {
       for (const [index, live] of liveUnits) endUnit(index, live);
       for (const live of liveProjectiles.values()) live.projectile.pos = Float32Array.from(live.pos);
 
+      const names = ['EntityNames', 'CombatLogNames'].flatMap((table) =>
+        demo.stringTableContainer.getByName(table)?.getEntries().map((entry) => entry.key) ?? []);
+      const abilityNames = abilityIndex([...names, ...casts.map((cast) => cast.ability)]);
+      // The melee damage category also contains ability and item damage.
+      for (const [hit, id] of meleeDamage) {
+        if (/^(citadel_)?ability_melee_/.test(abilityNames.get(id) ?? '')) hit.melee = true;
+      }
+      for (const [projectile, id] of projectileIds) projectile.ability = abilityNames.get(id) || undefined;
+
       return {
         tickRate: demo.server.tickRate,
         ticksPerSample: TICKS_PER_SAMPLE,
@@ -365,10 +502,12 @@ export const deademParser: ReplayParser = {
           ...track,
           pos: new Float32Array(track.pos),
           ang: new Float32Array(track.ang),
+          motion: new Float32Array(track.motion),
+          stridePhase: new Uint16Array(track.stridePhase),
           health: new Uint16Array(track.health),
           maxHealth: new Uint16Array(track.maxHealth),
           souls: new Uint32Array(track.souls),
-          moves: new Uint8Array(track.moves),
+          moves: new Uint16Array(track.moves),
         })),
         kills,
         hits,

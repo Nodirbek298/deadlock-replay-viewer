@@ -4,24 +4,16 @@ import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import type { GLTF } from 'three/addons/loaders/GLTFLoader.js';
 import { clone } from 'three/addons/utils/SkeletonUtils.js';
 
-import { DUCKED, ON_GROUND, ZIPLINE } from '../replay/types.ts';
-import type { Team } from '../replay/types.ts';
+import { bindCloth, createClothCollision } from '../animation/cloth.ts';
+import { createEquipment } from './equipment.ts';
+import { heroAnimator, OVERLAY_WEIGHT } from '../animation/animator.ts';
+import { prepareClip, REFERENCE_RIG, sharedClips } from '../animation/clips.ts';
+import type { HeroPose } from '../replay/timeline.ts';
+import { MANTLE, ON_GROUND, ZIPLINE } from '../replay/types.ts';
+import type { HeroTrack, Team } from '../replay/types.ts';
 
 const loader = new GLTFLoader().setMeshoptDecoder(MeshoptDecoder);
 const loaded = new Map<string, Promise<GLTF | null>>();
-
-// Units per second, from the spread of hero speeds in a match.
-const IDLE_BELOW = 60;
-const SPRINT_ABOVE = 480;
-const RUN_SPEED = 300;
-const SPRINT_SPEED = 600;
-const FADE = 0.15;
-// Upper-body clips weigh this much against the run or idle under them, which still moves the hips.
-const OVERLAY_WEIGHT = 4;
-// How long the shoot clip holds after the last shot, in seconds.
-const SHOOT_HOLD = 0.3;
-const TROOPER_RUN_SPEED = 400;
-const DIRECTIONS = ['n', 'nw', 'w', 'sw', 's', 'se', 'e', 'ne'];
 
 /**
  * Skinned meshes are culled by fixed bounds, since three.js does not follow the animation. All parts
@@ -40,6 +32,7 @@ function fitBounds(model: THREE.Object3D, slack: number) {
   const bounds = box.getBoundingSphere(new THREE.Sphere());
   bounds.radius *= slack;
   for (const mesh of meshes) mesh.boundingSphere = bounds;
+  return box;
 }
 function skinnedMeshes(model: THREE.Object3D) {
   const meshes: THREE.SkinnedMesh[] = [];
@@ -76,7 +69,10 @@ export const HERO_ORDER = 2;
 
 /** Written by scripts/export-assets.mjs: meters, Y up, facing +Z. */
 function load(url: string) {
-  if (!loaded.has(url)) loaded.set(url, loader.loadAsync(url).catch(() => null));
+  if (!loaded.has(url)) loaded.set(url, loader.loadAsync(url).then((gltf) => {
+    if (url.startsWith('game/heroes/')) bindCloth(gltf);
+    return gltf;
+  }).catch(() => null));
   return loaded.get(url)!;
 }
 
@@ -92,7 +88,7 @@ function toSource(model: THREE.Object3D, scale: number) {
 
 export interface ObjectiveModel {
   object: THREE.Object3D;
-  animate(dt: number): void;
+  animate(seconds: number): void;
 }
 
 /** An objective's model, written by scripts/export-assets.mjs to game/objectives/, playing its idle clip if it has one. */
@@ -108,121 +104,143 @@ export async function createObjectiveModel(name: string): Promise<ObjectiveModel
   const mixer = new THREE.AnimationMixer(model);
   const idle = gltf.animations.find((clip) => clip.name === 'idle');
   if (idle) mixer.clipAction(idle).play();
-  return { object: toSource(model, 1), animate: (dt) => mixer.update(dt) };
+  return { object: toSource(model, 1), animate: (seconds) => mixer.setTime(seconds) };
 }
 
-/** What a hero is doing besides moving. */
-export interface HeroPose {
-  /** ON_GROUND, DUCKED and ZIPLINE bits. */
-  moves: number;
-  /** Seconds since the hero last fired, its last signature cast, and its death; Infinity for never. */
-  sinceShot: number;
-  sinceCast: number;
-  sinceDeath: number;
+const contact = new THREE.PlaneGeometry(2, 2, 12, 12);
+const points = contact.attributes.position;
+const opacity = new THREE.BufferAttribute(new Float32Array(points.count * 4), 4);
+for (let i = 0; i < points.count; i++) {
+  const radius = Math.hypot(points.getX(i), points.getY(i));
+  opacity.setXYZW(i, 0, 0, 0, Math.max(0, 1 - radius * radius) ** 3);
+}
+contact.setAttribute('color', opacity);
+contact.rotateX(-Math.PI / 2);
+
+export function grounded(flags: number) {
+  return !!(flags & ON_GROUND) && !(flags & (ZIPLINE | MANTLE));
+}
+
+export function footContacts(model: THREE.Object3D, hero: HeroTrack) {
+  const feet = ['L', 'R'].flatMap((side) => {
+    const ankle = model.getObjectByName(`ankle_${side}`);
+    const toe = model.getObjectByName(`ball_${side}`);
+    if (!ankle || !toe) return [];
+    const shadow = new THREE.Mesh(contact, new THREE.MeshBasicMaterial({
+      transparent: true, vertexColors: true, depthWrite: false,
+    }));
+    model.add(shadow);
+    return [{ ankle, toe, shadow }];
+  });
+  const heel = new THREE.Vector3();
+  const tip = new THREE.Vector3();
+  return ({ sample, sinceDeath }: Pick<HeroPose, 'sample' | 'sinceDeath'>) => {
+    const i = Math.floor(sample);
+    const flags = hero.moves[i];
+    for (const { ankle, toe, shadow } of feet) {
+      shadow.visible = false;
+      if (Number.isFinite(sinceDeath) || !hero.health[i] || !grounded(flags)) continue;
+      model.worldToLocal(ankle.getWorldPosition(heel));
+      model.worldToLocal(toe.getWorldPosition(tip));
+      const height = Math.min(heel.y, tip.y) + model.position.y;
+      if (height > 0.35) continue;
+      shadow.material.opacity = 0.62 * (1 - THREE.MathUtils.smoothstep(height, 0.04, 0.35));
+      shadow.position.lerpVectors(heel, tip, 0.55).setY(0.025 - model.position.y);
+      shadow.rotation.y = Math.atan2(tip.x - heel.x, tip.z - heel.z);
+      shadow.scale.set(0.22, 1, 0.2 + Math.hypot(tip.x - heel.x, tip.z - heel.z));
+      shadow.visible = true;
+    }
+  };
+}
+
+// Approximate missing vertex paint from the bundled portraits.
+const TINTS: Record<string, string> = {
+  mcginnisbody_3: '#9c3926',
+  miragehand: '#80b69f',
+  pocket_hair: '#2a2326',
+  doorman_hair: '#a5442e',
+  doorman_door: '#883c2d',
+  geist_hair: '#ebe3cf',
+  ratking_vc: '#5a4842',
+  ratking_vc_fur: '#82705e',
+  ratking_ult_diorama: '#7c5b36',
+  chessmaster_vc_hair: '#e5dace',
+  unicorn_vc: '#aca1e3',
+  vindicta_head: '#93aff5',
+  wraith_head: '#895d53',
+};
+
+export function prepareHeroMaterial(material: THREE.MeshStandardMaterial, part: string) {
+  // Render after the silhouette without interpreting unused glTF alpha as translucency.
+  if (!material.transparent) {
+    if (!material.alphaTest) material.opacity = 1;
+    material.blending = THREE.NoBlending;
+    material.transparent = true;
+    material.forceSinglePass = true;
+  }
+  if (!material.map && !material.vertexColors && material.color.getHex() === 0xffffff) {
+    const tint = TINTS[part] ?? TINTS[material.name];
+    if (tint) material.color.set(tint);
+  }
+  if (material.map) material.map.anisotropy = 8;
+  if (material.normalMap) material.normalMap.anisotropy = 4;
 }
 
 export interface HeroModel {
+  hand?: THREE.Object3D;
+  rearExtent: number;
   object: THREE.Object3D;
-  /** Whether the model has a death clip to play where the hero fell. */
-  canDie: boolean;
-  /** Plays the clips for this pose and velocity, in Source units per second, relative to the hero's facing. */
-  animate(forward: number, left: number, pose: HeroPose, dt: number): void;
+  animate(pose: HeroPose): void;
 }
 
 /**
  * A hero's model in Source units, facing +X, with an x-ray copy in `xray` drawn over the map.
  * Null when there is no model for the hero.
  */
-export async function createHeroModel(heroId: number, scale: number, xray: THREE.Material): Promise<HeroModel | null> {
-  const gltf = await load(`game/heroes/${heroId}.glb`);
+export async function createHeroModel(hero: HeroTrack, sampleSeconds: number, scale: number, xray: THREE.Material): Promise<HeroModel | null> {
+  const gltf = await load(`game/heroes/${hero.heroId}.glb`);
   if (!gltf) return null;
 
   const model = clone(gltf.scene);
-  const meshes: THREE.SkinnedMesh[] = [];
-  model.traverse((object) => {
-    if (object instanceof THREE.SkinnedMesh) meshes.push(object);
-  });
+  const meshes = skinnedMeshes(model);
   if (!meshes.length) return null;
   shareSkeletons(model);
-  fitBounds(model, HERO_SLACK);
+  const bounds = fitBounds(model, HERO_SLACK);
+  const equipment = createEquipment(model);
+  const collide = createClothCollision(model);
   for (const object of meshes) {
+    if (!object.visible) continue;
     object.castShadow = object.receiveShadow = true;
-    (object.material as THREE.Material).transparent = true;
+    prepareHeroMaterial(object.material as THREE.MeshStandardMaterial, object.name);
     object.renderOrder = HERO_ORDER;
     const ghost = new THREE.SkinnedMesh(object.geometry, xray);
     ghost.bind(object.skeleton, object.bindMatrix);
     ghost.boundingSphere = object.boundingSphere;
     ghost.renderOrder = XRAY_ORDER;
-    object.parent!.add(ghost);
+    // The silhouette inherits the same visibility as the equipped part.
+    object.add(ghost);
   }
 
+  const complete = ['death', 'shoot'].every((name) => gltf.animations.some((clip) => clip.name === name));
+  const reference = complete ? null : await load(`game/heroes/${REFERENCE_RIG}.glb`);
+  const clips = reference ? sharedClips(model, gltf.animations, reference) : gltf.animations;
+  const animate = heroAnimator(model, clips, hero, sampleSeconds);
   const object = toSource(model, scale);
-
-  const mixer = new THREE.AnimationMixer(model);
-  const actions = new Map(gltf.animations.map((clip) => [clip.name, mixer.clipAction(clip)]));
-  let current: THREE.AnimationAction | undefined;
-  const shoot = actions.get('shoot')?.setEffectiveWeight(OVERLAY_WEIGHT).play();
-  if (shoot) shoot.enabled = false;
-  const cast = actions.get('cast')?.setLoop(THREE.LoopOnce, 1);
-  const death = actions.get('death')?.setLoop(THREE.LoopOnce, 1);
-  if (death) death.clampWhenFinished = true;
-
+  const contacts = footContacts(model, hero);
   return {
-    object,
-    canDie: !!death,
-    animate(forward, left, { moves, sinceShot, sinceCast, sinceDeath }, dt) {
-      if (sinceDeath < Infinity && death) {
-        if (current !== death) {
-          death.reset().play();
-          current?.stop();
-          current = death;
-        }
-        if (shoot) shoot.enabled = false;
-        cast?.stop();
-        death.time = Math.min(sinceDeath, death.getClip().duration);
-        mixer.update(0);
-        return;
-      }
-
-      const speed = Math.hypot(forward, left);
-      let name = 'idle';
-      let rate = 1;
-      if (moves & ZIPLINE && actions.has('zipline')) {
-        name = 'zipline';
-      } else if (!(moves & ON_GROUND) && actions.has('air')) {
-        name = 'air';
-      } else if (moves & DUCKED && speed >= IDLE_BELOW && actions.has('slide')) {
-        name = 'slide';
-      } else if (speed >= IDLE_BELOW) {
-        const sprint = speed > SPRINT_ABOVE && actions.has('sprint') && forward > speed * 0.7;
-        const sector = Math.round(Math.atan2(left, forward) / (Math.PI / 4));
-        name = sprint ? 'sprint' : `run_${DIRECTIONS[(sector + 8) % 8]}`;
-        rate = THREE.MathUtils.clamp(speed / (sprint ? SPRINT_SPEED : RUN_SPEED), 0.5, 1.6);
-      }
-      const next = actions.get(name) ?? actions.get('idle');
-      if (next && next !== current) {
-        next.reset().fadeIn(FADE).play();
-        current?.fadeOut(FADE);
-        current = next;
-      }
-      if (current) current.timeScale = rate;
-
-      if (shoot) shoot.enabled = sinceShot < SHOOT_HOLD;
-      if (cast) {
-        const playing = sinceCast < cast.getClip().duration;
-        if (playing && !cast.isRunning()) cast.reset().setEffectiveWeight(OVERLAY_WEIGHT).play();
-        if (playing) cast.time = sinceCast;
-        else cast.stop();
-      }
-      mixer.update(dt);
+    object, hand: model.getObjectByName('hand_R'), rearExtent: -bounds.min.z / 0.0254,
+    animate(pose) {
+      equipment(pose);
+      const slide = animate(pose, scale * (object.parent?.scale.x ?? 1));
+      collide?.(slide);
+      contacts(pose);
     },
   };
 }
 
 export interface TrooperModel {
   object: THREE.Object3D;
-  /** Runs at this speed in Source units per second, or idles, shooting if `shooting`. */
-  animate(speed: number, shooting: boolean, dt: number): void;
+  animate(speed: number, sinceShot: number, seconds: number, stride: number): void;
 }
 
 /** Makes lane troopers of this team, written by scripts/export-assets.mjs to game/troopers/. */
@@ -242,25 +260,29 @@ function createTrooperModel(gltf: GLTF): TrooperModel {
   const mixer = new THREE.AnimationMixer(model);
   const action = (name: string) => {
     const clip = gltf.animations.find((c) => c.name === name);
-    return clip ? mixer.clipAction(clip) : undefined;
+    return clip ? mixer.clipAction(name === 'shoot' ? prepareClip(clip) : clip) : undefined;
   };
   const idle = action('idle')?.play();
   const run = action('run')?.play();
-  const shoot = action('shoot')?.setEffectiveWeight(OVERLAY_WEIGHT).play();
-  // Troopers start their clips at different points, or a wave moves in step.
-  mixer.setTime(Math.random() * 2);
+  const shoot = action('shoot')?.play();
+  if (shoot && shoot.blendMode !== THREE.AdditiveAnimationBlendMode) shoot.setEffectiveWeight(OVERLAY_WEIGHT);
   return {
     object: toSource(model, 1.1),
-    animate(speed, shooting, dt) {
-      const running = speed >= IDLE_BELOW;
-      // Disabled actions cost nothing, where a weight of 0 is still sampled.
-      if (idle) idle.enabled = !running;
-      if (run) {
-        run.enabled = running;
-        run.timeScale = THREE.MathUtils.clamp(speed / TROOPER_RUN_SPEED, 0.5, 1.6);
+    animate(speed, sinceShot, seconds, stride) {
+      const running = THREE.MathUtils.smoothstep(speed, 30, 100);
+      if (idle) {
+        idle.weight = 1 - running;
+        idle.time = seconds % (idle.getClip().duration || 1);
       }
-      if (shoot) shoot.enabled = shooting;
-      mixer.update(dt);
+      if (run) {
+        run.weight = running;
+        run.time = stride % (run.getClip().duration || 1);
+      }
+      if (shoot) {
+        shoot.enabled = Number.isFinite(sinceShot);
+        shoot.time = Math.min(sinceShot, shoot.getClip().duration);
+      }
+      mixer.update(0);
     },
   };
 }

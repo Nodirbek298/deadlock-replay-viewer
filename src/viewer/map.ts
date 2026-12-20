@@ -11,6 +11,48 @@ const TILED_ABOVE = 20000;
 // Lamps, neon, lit windows and the like, by material name: the export keeps no self-illumination.
 const GLOWS = /illum|neon|glow|emissive|bulb|lightbox|stringlights|search_light|lamp_02_light|light_(glass|ball|caged|mounted|01)/;
 
+const FLAT_TINTS: [RegExp, string][] = [
+  [/dark_brown|painted_brown|theatre_wood/, '#594034'],
+  [/varnished_wood/, '#885e43'],
+  [/brass|gold/, '#bf9051'],
+  [/cast_iron|sign_dark/, '#383737'],
+  [/silver/, '#a6a9a8'],
+  [/glass|window/, '#526373'],
+  [/brick|dark_red/, '#884736'],
+  [/blue/, '#385875'],
+  [/concrete|stone|cloth/, '#b3a899'],
+];
+
+let paving: THREE.DataTexture | undefined;
+
+// The bundled cobblestone materials have only a flat color layer.
+function pavingRelief() {
+  const size = 512;
+  const data = new Uint8Array(size * size);
+  for (let y = 0; y < size; y++) {
+    const row = y >> 5;
+    for (let x = 0; x < size; x++) {
+      const u = (x + (row % 2) * 32 + Math.round(Math.sin(row * 19.7) * 10)) % size;
+      const stone = row * 8 + (u >> 6);
+      const grain = Math.sin(x * 123.4 + y * 457.8) * 0.5;
+      const dx = Math.abs((u % 64) - 31.5) - 27;
+      const dy = Math.abs((y % 32) - 15.5) - 11;
+      const edge = Math.hypot(Math.max(dx, 0), Math.max(dy, 0)) + grain;
+      const height = 1 - THREE.MathUtils.smoothstep(edge, 1, 4.5);
+      data[y * size + x] = 118 + height * (101 + 23 * Math.cos(stone * 43)) + grain * 18;
+    }
+  }
+  const texture = new THREE.DataTexture(data, size, size, THREE.RedFormat);
+  texture.channel = 1;
+  texture.wrapS = texture.wrapT = THREE.RepeatWrapping;
+  texture.generateMipmaps = true;
+  texture.minFilter = THREE.LinearMipmapLinearFilter;
+  texture.magFilter = THREE.LinearFilter;
+  texture.anisotropy = 4;
+  texture.needsUpdate = true;
+  return texture;
+}
+
 const loader = new GLTFLoader().setDRACOLoader(new DRACOLoader());
 
 /**
@@ -53,6 +95,71 @@ function tile(mesh: THREE.Mesh): THREE.Mesh[] {
   });
 }
 
+export function prepareMapMesh(mesh: THREE.Mesh) {
+  const material = mesh.material as THREE.MeshStandardMaterial;
+  const { map, name } = material;
+  if (!map && (/^sigil_markings_/.test(name) || name === 'campus_smoke_animated_01')) return false;
+  if (!map && name === 'shrine_sapphire_light_beams') {
+    material.transparent = true;
+    material.depthWrite = false;
+    material.blending = THREE.AdditiveBlending;
+    material.opacity = 0.085;
+    material.color.set('#213e69');
+    material.emissive.set('#6db4fc');
+  }
+  if (map) map.anisotropy = 8;
+  // Older exports have no normals, and are lit from their faces; shadows still need normals
+  // for their offset, without which they speckle.
+  const flatShading = !mesh.geometry.attributes.normal;
+  if (flatShading) mesh.geometry.computeVertexNormals();
+  material.flatShading = flatShading;
+  material.vertexColors = !!mesh.geometry.attributes.color;
+  if (material.normalMap) material.normalMap.anisotropy = 4;
+  if (!material.metalnessMap && /metal|steel|brass|copper|iron/.test(name)) {
+    material.metalness = 0.42;
+    material.roughness = 0.55;
+  }
+  if (GLOWS.test(name) && !material.emissiveMap) {
+    material.emissive.set('#ffe6bf');
+    material.emissiveMap = map;
+    material.emissiveIntensity = 2.5;
+  }
+  if (name.startsWith('glass_') || name.startsWith('window_')) {
+    if (!material.roughnessMap) material.roughness = 0.28;
+  }
+
+  const { color, position } = mesh.geometry.attributes;
+  const flat = !map && name.startsWith('flat_generic_');
+  const tint = flat ? FLAT_TINTS.find(([pattern]) => pattern.test(name))?.[1]
+    : name === 'simple_generic_a' ? '#c8baa3' : undefined;
+  if (tint && color) {
+    const fallback = new THREE.Color(tint);
+    const value = new THREE.Color();
+    for (let i = 0; i < color.count; i++) {
+      value.fromBufferAttribute(color, i);
+      if (Math.min(value.r, value.g, value.b) > 0.98 || (name === 'flat_generic_gold_01_layer' && value.getHex() === 0)) {
+        color.setXYZ(i, fallback.r, fallback.g, fallback.b);
+      }
+    }
+  }
+  if (color && (name === 'asphalt_road_01c_layer' || name === 'concrete_indus_01_blend')) {
+    // The exported blend weights otherwise multiply the asphalt down to black.
+    for (let i = 0; i < color.count; i++) {
+      color.setXYZ(i, 0.7 + 0.3 * color.getX(i), 0.7 + 0.3 * color.getY(i), 0.7 + 0.3 * color.getZ(i));
+    }
+  }
+  if (/^cobblestone_/.test(name) && !material.normalMap && !material.bumpMap && !material.aoMap && !mesh.geometry.attributes.uv1) {
+    const uv = new THREE.BufferAttribute(new Float32Array(position.count * 2), 2);
+    for (let i = 0; i < position.count; i++) uv.setXY(i, position.getX(i) / 128, position.getY(i) / 128);
+    mesh.geometry.setAttribute('uv1', uv);
+    paving ??= pavingRelief();
+    material.bumpMap = material.aoMap = paving;
+    material.bumpScale = 0.65;
+    material.aoMapIntensity = 0.67;
+  }
+  return true;
+}
+
 /** The exported map in replay coordinates, or null if it cannot be loaded. */
 export async function loadMap(): Promise<THREE.Object3D | null> {
   try {
@@ -64,14 +171,10 @@ export async function loadMap(): Promise<THREE.Object3D | null> {
       if (object instanceof THREE.Mesh) meshes.push(object);
     });
     for (const mesh of meshes) {
-      const { map, alphaTest, side, name, color } = mesh.material as THREE.MeshStandardMaterial;
-      if (map) map.anisotropy = 8;
-      // Older exports have no normals, and are lit from their faces; shadows still need normals
-      // for their offset, without which they speckle.
-      const flatShading = !mesh.geometry.attributes.normal;
-      if (flatShading) mesh.geometry.computeVertexNormals();
-      mesh.material = new THREE.MeshLambertMaterial({ map, alphaTest, side, vertexColors: true, flatShading });
-      if (GLOWS.test(name)) Object.assign(mesh.material, { emissive: color, emissiveMap: map });
+      if (!prepareMapMesh(mesh)) {
+        mesh.removeFromParent();
+        continue;
+      }
       const pieces = tile(mesh);
       if (pieces[0] === mesh) continue;
       mesh.parent!.add(...pieces);

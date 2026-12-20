@@ -309,6 +309,13 @@ export async function checkModels(runner: HeroTrack) {
   console.log(`${files.length} hero rigs checked in eight directions, ${falls} shared falls, ${recoils} shared recoils`);
 }
 
+const castChecks: Record<string, [string, string, number]> = {
+  citadel_ability_tengu_airlift: ['airlift', 'wing_0_L', 0.75],
+  citadel_ability_rocket_barrage: ['barrage', 'rocketPackDoor_0', 0.75],
+  ability_familiar_ability01: ['naptime', 'head', 0.8],
+  ability_doorman_hotel: ['hotel', 'arm_upper_L', 0.7],
+};
+
 export async function checkSeeks(replay: Replay) {
   const referenceRig = await model(REFERENCE_RIG);
   let count = 0;
@@ -344,6 +351,7 @@ export async function checkSeeks(replay: Replay) {
     const hand = scene.getObjectByName('hand_R');
     const grip = scene.getObjectByName('weaponHand_R');
     const palm = scene.getObjectByName('attachHand_L');
+    const balloon = scene.getObjectByName('balloon_top');
     const jar = scene.getObjectByName('jar_root');
     const door = scene.getObjectByName('door_scale');
     const bones: THREE.Bone[] = [];
@@ -372,6 +380,10 @@ export async function checkSeeks(replay: Replay) {
           assert.ok(gap < (jar ? 0.001 : 0.3), `tick ${tick} detached equipment`);
         }
       }
+      if (balloon && palm && timeline.state.health && ((timeline.pose.meshMask ?? 0n) & 2n)) {
+        assert.ok(balloon.getWorldPosition(new THREE.Vector3()).y - palm.getWorldPosition(new THREE.Vector3()).y > 0.5,
+          `tick ${tick} balloon below the hand`);
+      }
       const gear = variants.map((part) => part.visible);
       bones.forEach((bone, i) => reference[i].copy(bone.matrixWorld));
       seek(tick > replay.tickRate ? 0 : Math.min(replay.tickRate, (replay.sampleCount - 1) * replay.ticksPerSample));
@@ -393,14 +405,10 @@ export async function checkSeeks(replay: Replay) {
     for (const cast of replay.casts) {
       if (cast.hero !== index || cast.ability.startsWith('upgrade_')) continue;
       check(Math.min(cast.tick + replay.tickRate * 0.1, (replay.sampleCount - 1) * replay.ticksPerSample));
-      const checks: Record<string, [string, number]> = {
-        airlift: ['wing_0_L', 0.75],
-        barrage: ['rocketPackDoor_0', 0.75],
-      };
-      const kind = castMotion(cast.ability);
-      const target = checks[kind];
-      if (!target || timeline.pose.ability !== cast.ability) continue;
-      const [name, delay] = target;
+      const target = castChecks[cast.ability];
+      if (!target) continue;
+      const [kind, name, delay] = target;
+      assert.equal(castMotion(cast.ability), kind);
       const bone = scene.getObjectByName(name);
       if (!bone || animations.some((clip) => clip.name === cast.ability)) continue;
       const at = cast.tick + delay * replay.tickRate;

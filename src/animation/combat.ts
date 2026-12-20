@@ -6,6 +6,8 @@ import type { HeroPose } from '../replay/timeline.ts';
 const smooth = THREE.MathUtils.smoothstep;
 
 export function signatureMotion(ability: string) {
+  if (ability === 'ability_familiar_ability01') return 'naptime';
+  if (ability === 'ability_doorman_hotel') return 'hotel';
   if (ability === 'citadel_ability_tengu_airlift') return 'airlift';
   if (ability === 'citadel_ability_rocket_barrage') return 'barrage';
 }
@@ -155,6 +157,10 @@ export function createGestures(model: THREE.Object3D) {
   }
   const wings = ['L', 'R'].map((side) => joint('wing_0_' + side));
   const hatch = joint('rocketPackDoor_0');
+  const nod = joint('head');
+  const balloon = model.getObjectByName('balloon_scale');
+  const balloonRest = balloon?.quaternion.clone();
+  const up = new THREE.Quaternion();
   const right = arm(model, 'R');
   const left = arm(model, 'L');
   const weapon = createWeaponMotion(model);
@@ -177,6 +183,7 @@ export function createGestures(model: THREE.Object3D) {
 
   return {
     restore() {
+      if (balloon) balloon.quaternion.copy(balloonRest!);
       for (const joint of joints) {
         if (joint.applied) joint.bone.quaternion.copy(joint.rest);
         joint.applied = false;
@@ -188,6 +195,10 @@ export function createGestures(model: THREE.Object3D) {
       fist.restore();
     },
     attach(pose: HeroPose) {
+      if (balloon?.parent && ((pose.meshMask ?? 0n) & 2n)) {
+        balloon.parent.getWorldQuaternion(balloon.quaternion).invert().multiply(model.getWorldQuaternion(up));
+        balloon.rotateZ(-0.18 + 0.12 * Math.sin(4 * pose.seconds));
+      }
       if (loading && weapon?.contact(grip)) left?.place(loading, grip);
       if (!prop?.parent || !palm) return;
       const active = carrying(pose);
@@ -249,6 +260,18 @@ export function createGestures(model: THREE.Object3D) {
       const weight = prepare * (1 - smooth(held, 0.1, 0.42)) * (1 - riding);
       if (!weight) return 0;
       const release = smooth(held, -0.07, 0.12);
+      if (kind === 'naptime') {
+        const sway = Math.sin(4 * sinceCast);
+        nod?.(weight * (0.3 + 0.08 * sway));
+        left?.reach(weight, 0.45 + 0.18 * sway, 0.95, 0.55, 0.42);
+        right?.reach(weight, 0.18, 0.45, 0.42, 1.1, 0.65);
+        return weight * (8 - 4 * sway);
+      }
+      if (kind === 'hotel') {
+        const sweep = smooth(sinceCast, 0.08, 0.68);
+        left?.reach(weight, -0.35 + 1.45 * sweep, 0.12, 0.85 - 0.52 * sweep, 0.85 - 0.7 * sweep);
+        return weight * (4 + 19 * sweep);
+      }
       if (kind === 'airlift') {
         const flap = 0.42 * Math.sin(sinceCast * 11) + 0.08;
         for (const wing of wings) wing?.(weight * flap);

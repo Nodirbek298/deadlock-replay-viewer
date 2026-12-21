@@ -63,6 +63,44 @@ const wood = surface('flat_generic_dark_brown_01_layer');
 prepareMapMesh(wood);
 assert.ok(wood.geometry.attributes.color.getX(0) < 0.3);
 assert.equal(wood.geometry.attributes.color.getX(1), 0.5, 'preserve painted wood');
+for (const name of ['shrub_medium', 'shrub_medium_solid']) {
+  const shrub = surface(name);
+  const color = shrub.geometry.attributes.color;
+  color.setXYZ(3, 0.5, 0.5, 0.5);
+  prepareMapMesh(shrub);
+  assert.ok(color.getY(0) > color.getX(0) && color.getX(0) > color.getZ(0));
+  assert.equal(color.getY(3), color.getY(0) / 2, 'preserve leaf shading');
+  assert.equal(color.getY(1), 0.25, 'keep the authored color');
+  const textured = surface(name);
+  textured.material.map = new THREE.Texture();
+  prepareMapMesh(textured);
+  assert.equal(textured.geometry.attributes.color.getX(0), 1);
+}
+const leaves = surface('park_tree_leaves_01');
+leaves.geometry.deleteAttribute('uv');
+leaves.geometry.setIndex([0, 1, 2, 1, 3, 2]);
+prepareMapMesh(leaves);
+assert.deepEqual([...leaves.geometry.attributes.uv.array], [0, 0, 1, 0, 0, 1, 1, 1]);
+assert.ok(leaves.material.alphaMap && leaves.material.alphaTest);
+assert.equal(createWalls(leaves)(rayOrigin, down, 12), 12, 'leaf cards do not obstruct the camera');
+const fan = surface('shrub_medium');
+fan.geometry.deleteAttribute('uv');
+fan.geometry.setAttribute('position', new THREE.Float32BufferAttribute(new Float32Array(15), 3));
+fan.geometry.setIndex([0, 1, 2, 2, 1, 3, 3, 1, 4, 1, 0, 4]);
+prepareMapMesh(fan);
+assert.deepEqual([...fan.geometry.attributes.uv.array], [0, 0, 0.5, 0.5, 0, 1, 1, 1, 1, 0]);
+assert.equal(fan.material.alphaMap, leaves.material.alphaMap);
+for (const indices of [[0, 1, 2, 1, 3, 2, 3, 4, 2], [0, 1, 2, 2, 1, 3, 1, 4, 3]]) {
+  const partial = fan.clone();
+  partial.geometry = fan.geometry.clone();
+  partial.geometry.deleteAttribute('uv');
+  partial.geometry.setIndex(indices);
+  partial.material = new THREE.MeshStandardMaterial({ name: 'shrub_medium' });
+  prepareMapMesh(partial);
+  const uv = partial.geometry.attributes.uv;
+  assert.equal(uv.getX(indices[3] === 1 ? 2 : 1), 0.5);
+  assert.equal(uv.getY(indices[3] === 1 ? 2 : 1), 0.5);
+}
 const street = surface('cobblestone_01_waterfront_blend');
 const baseUV = street.geometry.attributes.uv.array.slice();
 prepareMapMesh(street);

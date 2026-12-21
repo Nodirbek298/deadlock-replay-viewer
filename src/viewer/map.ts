@@ -110,8 +110,51 @@ const cutouts: Record<string, (u: number, v: number) => boolean> = {
   },
 };
 
-// Some WebP exports keep the color of each card but lose its entire cutout mask.
-function restoreCutout(material: THREE.MeshStandardMaterial) {
+let leafMask: THREE.DataTexture | undefined;
+
+// The export drops UVs from untextured cards. Adjacent faces share a diagonal or a fan center.
+function leafUVs(geometry: THREE.BufferGeometry) {
+  const uv = new THREE.BufferAttribute(new Float32Array(geometry.attributes.position.count * 2), 2);
+  const indices = geometry.index!.array;
+  for (let i = 0; i < indices.length; i += 3) {
+    const a = indices[i], b = indices[i + 1], c = indices[i + 2];
+    uv.setXY(a, 0, 0);
+    uv.setXY(b, 1, 0);
+    uv.setXY(c, 0, 1);
+    const forward = indices[i + 3] === b && indices[i + 5] === c;
+    const reverse = indices[i + 3] === c && indices[i + 4] === b;
+    if (!forward && !reverse) continue;
+    const d = indices[i + (forward ? 4 : 5)];
+    uv.setXY(d, 1, 1);
+    i += 3;
+    const x = indices[i + 3], y = indices[i + 4], z = indices[i + 5];
+    if (x === d && z === c) {
+      uv.setXY(c, 0.5, 0.5);
+      uv.setXY(y, 0, 1);
+      i += 3;
+    } else if ((x === b && z === d) || (x === d && y === b)) {
+      uv.setXY(b, 0.5, 0.5);
+      uv.setXY(x === d ? z : y, 1, 0);
+      i += indices[i + 7] === a ? 6 : 3;
+    }
+  }
+  return uv;
+}
+
+function restoreCutout(geometry: THREE.BufferGeometry, material: THREE.MeshStandardMaterial) {
+  if (!material.map && !material.alphaMap && !geometry.attributes.uv && geometry.index &&
+      (material.name === 'shrub_medium' || material.name === 'park_tree_leaves_01')) {
+    geometry.setAttribute('uv', leafUVs(geometry));
+    material.alphaTest = 0.45;
+    leafMask ??= cutoutTexture((u, v) => {
+      const x = 2 * u - 1, y = 2 * v - 1;
+      const a = Math.atan2(y, x);
+      return x * x + y * y < 0.54 + 0.38 * Math.cos(5 * a + 0.7 * Math.sin(3 * a)) + 0.035 * Math.sin(33 * a);
+    });
+    material.alphaMap = leafMask;
+    return;
+  }
+  // Some WebP exports keep the color of each card but lose its entire cutout mask.
   const mask = cutouts[material.name];
   const image = material.map?.image as CanvasImageSource | undefined;
   if (!mask || !image || material.alphaMap || !material.alphaTest) return;
@@ -121,6 +164,14 @@ function restoreCutout(material: THREE.MeshStandardMaterial) {
   context.drawImage(image, 0, 0, 64, 64);
   const pixels = context.getImageData(0, 0, 64, 64).data;
   for (let i = 3; i < pixels.length; i += 4) if (pixels[i] < 255) return;
+  material.alphaMap = cutoutTexture(mask);
+  if (material.name === 'grass_atlas_01') {
+    material.color.setScalar(2);
+    material.emissive.set('#253511');
+  }
+}
+
+function cutoutTexture(mask: (u: number, v: number) => boolean) {
   const size = 512;
   const data = new Uint8Array(size * size * 2);
   for (let i = 0; i < size * size; i++) {
@@ -133,11 +184,7 @@ function restoreCutout(material: THREE.MeshStandardMaterial) {
   alpha.magFilter = THREE.LinearFilter;
   alpha.anisotropy = 4;
   alpha.needsUpdate = true;
-  material.alphaMap = alpha;
-  if (material.name === 'grass_atlas_01') {
-    material.color.setScalar(2);
-    material.emissive.set('#253511');
-  }
+  return alpha;
 }
 
 export function prepareMapMesh(mesh: THREE.Mesh) {
@@ -152,7 +199,7 @@ export function prepareMapMesh(mesh: THREE.Mesh) {
     material.color.set('#213e69');
     material.emissive.set('#6db4fc');
   }
-  restoreCutout(material);
+  restoreCutout(mesh.geometry, material);
   if (map) map.anisotropy = 8;
   // Older exports have no normals, and are lit from their faces; shadows still need normals
   // for their offset, without which they speckle.
@@ -175,6 +222,13 @@ export function prepareMapMesh(mesh: THREE.Mesh) {
   }
 
   const { color, position } = mesh.geometry.attributes;
+  if (!map && color && /^shrub_medium(_solid)?$/.test(name) && material.color.getHex() === 0xffffff) {
+    // Older exports retained the leaf shading but lost the green tint.
+    for (let i = 0; i < color.count; i++) {
+      const shade = color.getX(i);
+      if (shade === color.getY(i) && shade === color.getZ(i)) color.setXYZ(i, 0.16 * shade, 0.36 * shade, 0.1 * shade);
+    }
+  }
   const flat = !map && name.startsWith('flat_generic_');
   const tint = flat ? FLAT_TINTS.find(([pattern]) => pattern.test(name))?.[1]
     : name === 'simple_generic_a' ? '#c8baa3' : undefined;

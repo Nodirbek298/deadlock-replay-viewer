@@ -7,6 +7,8 @@ import { MeshoptDecoder } from 'three/addons/libs/meshopt_decoder.module.js';
 import { sampleUnit } from '../src/replay/sample.ts';
 import type { UnitState } from '../src/replay/sample.ts';
 import type { Replay } from '../src/replay/types.ts';
+import { trooperDrop } from '../src/viewer/troopers.ts';
+import { createWalls } from '../src/viewer/walls.ts';
 import { createTrooperModel } from '../src/viewer/heroModel.ts';
 
 export async function checkTroopers() {
@@ -20,6 +22,15 @@ export async function checkTroopers() {
   assert.deepEqual(sampleUnit(replay, killed, 40, state), { x: 12, y: 6, z: 3, yaw: 90, speed: 0, death: 0.5 });
   assert.equal(sampleUnit(replay, killed, 64, state), null);
   assert.equal(sampleUnit(replay, killed, 10, state)?.death, 0);
+
+  const ground = new THREE.Mesh(new THREE.PlaneGeometry(128, 128)).rotateX(-Math.PI / 2);
+  const drop = trooperDrop(new THREE.Group().rotateX(-Math.PI / 2), createWalls(ground));
+  const airborne = new THREE.Vector3(0, 0, 72);
+  assert.equal(drop(0, airborne, 0), 0);
+  assert.equal(drop(0, airborne, 0.5), 72, 'stop at the first solid surface');
+  assert.equal(drop(0, airborne, 0.25), 25, 'rewind restores the earlier height');
+  assert.equal(drop(1, new THREE.Vector3(0, 0, -1), 0.5), 0, 'stay on the ground');
+  assert.equal(drop(2, new THREE.Vector3(100, 0, 64), 0.5), 0, 'missing floor leaves the recorded height');
 
   const loader = new GLTFLoader().setMeshoptDecoder(MeshoptDecoder);
   loader.register((parser) => ({

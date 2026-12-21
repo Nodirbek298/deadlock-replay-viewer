@@ -6,10 +6,29 @@ import { trooperFire } from '../replay/timeline.ts';
 import type { Replay } from '../replay/types.ts';
 import { trooperFactory } from './heroModel.ts';
 import type { TrooperModel } from './heroModel.ts';
+import type { createWalls } from './walls.ts';
 
 interface Trooper {
   group: THREE.Group;
   model: TrooperModel;
+}
+
+export function trooperDrop(parent: THREE.Object3D, trace: ReturnType<typeof createWalls>) {
+  const distances = new Map<number, number>();
+  const origin = new THREE.Vector3();
+  const down = new THREE.Vector3();
+  return (index: number, position: THREE.Vector3, seconds: number) => {
+    let distance = distances.get(index);
+    if (distance === undefined) {
+      // Begin just above the feet so rounded replay coordinates cannot miss the floor.
+      parent.localToWorld(origin.copy(position).setZ(position.z + 8));
+      down.set(0, 0, -1).transformDirection(parent.matrixWorld);
+      const floor = trace(origin, down, 512);
+      distance = floor < 512 ? Math.max(0, floor - 8) : 0;
+      distances.set(index, distance);
+    }
+    return Math.min(distance, 400 * seconds * seconds);
+  };
 }
 
 /** Lane troopers, each drawn while it lives and reused for later ones once it dies. */
@@ -31,6 +50,7 @@ export function createTroopers(replay: Replay, parent: THREE.Object3D) {
     return times;
   });
   const state = {} as UnitState;
+  let drop: ReturnType<typeof trooperDrop> | undefined;
 
   const take = (team: number): Trooper | null => {
     const reused = free[team].pop();
@@ -44,7 +64,10 @@ export function createTroopers(replay: Replay, parent: THREE.Object3D) {
   };
 
   return {
-    /** Places and animates the troopers alive at `tick`; those `inView` rejects are placed but not animated. */
+    setWalls(trace: ReturnType<typeof createWalls> | null) {
+      drop = trace ? trooperDrop(parent, trace) : undefined;
+    },
+    /** Places and animates the troopers visible at `tick`; those `inView` rejects are placed but not animated. */
     update(tick: number, inView: (position: THREE.Vector3) => boolean) {
       replay.units.forEach((unit, index) => {
         const team = unit.team === 1 ? 1 : 0;
@@ -63,6 +86,9 @@ export function createTroopers(replay: Replay, parent: THREE.Object3D) {
           active.set(index, trooper);
         }
         trooper.group.position.set(state.x, state.y, state.z);
+        if (drop && state.death && unit.deathTick !== undefined) {
+          trooper.group.position.z -= drop(index, trooper.group.position, (tick - unit.deathTick) / replay.tickRate);
+        }
         trooper.group.rotation.z = THREE.MathUtils.degToRad(state.yaw);
         // Off-screen troopers are neither drawn nor posed: walking their bones every frame is most of their cost.
         const seen = inView(trooper.group.position);

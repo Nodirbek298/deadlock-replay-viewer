@@ -569,6 +569,7 @@ export function createView(container: HTMLElement, replay: Replay, fights: Fight
       if (!map) {
         wallDistance = null;
         shots.setWalls(null);
+        troopers.setWalls(null);
         return;
       }
       world.add(map);
@@ -582,6 +583,7 @@ export function createView(container: HTMLElement, replay: Replay, fights: Fight
       });
       wallDistance = createWalls(map);
       shots.setWalls(wallDistance);
+      troopers.setWalls(wallDistance);
     },
 
     dispose() {

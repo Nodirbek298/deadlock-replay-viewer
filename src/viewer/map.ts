@@ -191,6 +191,12 @@ export function prepareMapMesh(mesh: THREE.Mesh) {
   const material = mesh.material as THREE.MeshStandardMaterial;
   const { map, name } = material;
   if (!map && (/^sigil_markings_/.test(name) || name === 'campus_smoke_animated_01')) return false;
+  if (!map && name === 'temple_portal') {
+    material.transparent = true;
+    material.depthWrite = false;
+    material.opacity = 0.08;
+    material.color.set('#96d7e5');
+  }
   if (!map && name === 'shrine_sapphire_light_beams') {
     material.transparent = true;
     material.depthWrite = false;

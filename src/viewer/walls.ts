@@ -3,7 +3,10 @@ import * as THREE from 'three';
 // About the camera's distance from the hero, in Source units.
 const CELL = 192;
 
+export const isFoliage = (name: string) => /^(park_tree_leaves|shrub_medium|ivy_wall_leaves|hideout_winter_fir_leaves|winter_christmas_tree_leaves|ivy_leaf|leaves_garden)(_|$)/.test(name);
+
 interface Wall {
+  foliage: boolean;
   mesh: THREE.Mesh;
   /** The mesh's bounds in the scene. */
   bounds: THREE.Sphere;
@@ -55,6 +58,7 @@ export function createWalls(map: THREE.Object3D) {
     if (material.alphaTest || !material.depthWrite) return;
     if (!object.geometry.boundingSphere) object.geometry.computeBoundingSphere();
     walls.push({
+      foliage: isFoliage(material.name),
       mesh: object,
       bounds: object.geometry.boundingSphere!.clone().applyMatrix4(object.matrixWorld),
       toLocal: object.matrixWorld.clone().invert(),
@@ -69,10 +73,11 @@ export function createWalls(map: THREE.Object3D) {
   const hit = new THREE.Vector3();
 
   /** Distance along `direction` (normalized, in the scene) from `from` to the first wall, at most `far`. */
-  return (from: THREE.Vector3, direction: THREE.Vector3, far: number) => {
+  return (from: THREE.Vector3, direction: THREE.Vector3, far: number, camera = false) => {
     sceneRay.set(from, direction);
     let nearest = far;
     for (const wall of walls) {
+      if (camera && wall.foliage) continue;
       if (wall.bounds.distanceToPoint(from) > nearest || !sceneRay.intersectsSphere(wall.bounds)) continue;
       // Map meshes are not scaled, so distances are the same in their own space.
       ray.origin.copy(from).applyMatrix4(wall.toLocal);
@@ -111,7 +116,7 @@ export function shoulderDistance(trace: ReturnType<typeof createWalls> | null, e
   direction: THREE.Vector3, distance: number, camera: THREE.PerspectiveCamera) {
   if (!trace) return distance;
   // Trace past the desired position so entering the margin doesn't jump a full 16 units.
-  let limit = trace(eye, direction, distance + WALL_MARGIN);
+  let limit = trace(eye, direction, distance + WALL_MARGIN, true);
   if (limit <= WALL_MARGIN) return 0;
   camera.getViewSize(camera.near, halfView).multiplyScalar(0.5);
   right.crossVectors(direction, camera.up).normalize();
@@ -122,7 +127,7 @@ export function shoulderDistance(trace: ReturnType<typeof createWalls> | null, e
       const length = corner.length();
       const cosine = distance / length;
       const reach = limit / cosine;
-      const hit = trace(eye, corner.divideScalar(length), reach);
+      const hit = trace(eye, corner.divideScalar(length), reach, true);
       if (hit < reach) limit = hit * cosine;
     }
   }

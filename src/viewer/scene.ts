@@ -23,7 +23,7 @@ import { createShots } from './shots.ts';
 import { createTroopers } from './troopers.ts';
 import { createVitals } from './vitals.ts';
 import { orbitCutaway } from './map.ts';
-import { createWalls, shoulderDistance } from './walls.ts';
+import { createWalls, isFoliage, shoulderDistance } from './walls.ts';
 import type { Objective, Replay, Team } from '../replay/types.ts';
 
 const TEAM_COLORS = ['#e9a23b', '#4d8df0'];
@@ -424,6 +424,8 @@ export function createView(container: HTMLElement, replay: Replay, fights: Fight
   }
   const orbitFocus = new THREE.Vector2();
   const cutaway = orbitCutaway(orbitFocus);
+  const leafFocus = new THREE.Vector2();
+  const leafCutaway = orbitCutaway(leafFocus);
   let currentMap: THREE.Object3D | null = null;
 
   const damageAt = damageTimeline(replay);
@@ -498,6 +500,8 @@ export function createView(container: HTMLElement, replay: Replay, fights: Fight
       const tracking = !close && followed >= 0 && heroes[followed].group.visible;
       const radius = tracking ? 120 * scale * (1 - THREE.MathUtils.smoothstep(distance, FOLLOW_DISTANCE, 2 * FOLLOW_DISTANCE)) : 0;
       orbitFocus.set(distance, radius);
+      if (close) leafFocus.set(camera.position.distanceTo(eye) + 16, SHOULDER_BACK);
+      else leafFocus.copy(orbitFocus);
       heroes.forEach(({ group, label, model, timeline }, index) => {
         group.scale.setScalar(scale);
         label.position.copy(group.position).setZ(group.position.z + LABEL_HEIGHT * scale);
@@ -595,7 +599,9 @@ export function createView(container: HTMLElement, replay: Replay, fights: Fight
       map.traverse((object) => {
         if (!(object instanceof THREE.Mesh)) return;
         object.castShadow = object.receiveShadow = object.material.depthWrite;
-        if (object.material instanceof THREE.MeshStandardMaterial) object.material.onBeforeCompile = cutaway;
+        if (object.material instanceof THREE.MeshStandardMaterial) {
+          object.material.onBeforeCompile = isFoliage(object.material.name) ? leafCutaway : cutaway;
+        }
       });
       wallDistance = createWalls(map);
       shots.setWalls(wallDistance);

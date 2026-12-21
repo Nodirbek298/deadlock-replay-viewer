@@ -22,6 +22,7 @@ import { createEquipment, meshGroupBit } from '../src/viewer/equipment.ts';
 import { footContacts, grounded } from '../src/viewer/heroModel.ts';
 import { createHits } from '../src/viewer/hits.ts';
 import { createShots } from '../src/viewer/shots.ts';
+import { checkCamera } from './cameraCheck.ts';
 import { checkModels, checkSeeks } from './poses.ts';
 
 function surface(name: string) {
@@ -155,6 +156,7 @@ for (const mask of [undefined, 43n, 51n, 75n, 43n, 51n, undefined]) {
   equip({ ...equipment.pose, meshMask: mask, sinceDeath: Infinity });
   assert.deepEqual(items.map((item) => item.visible), [mask === 51n, mask === 75n, mask === 75n, true, false, false, false]);
 }
+checkCamera();
 const timeline = heroTimeline({ ...synthetic, casts: events }, 0);
 assert.equal(timeline.update(4), events[1], 'the label shows the latest use');
 assert.equal(timeline.pose.ability, 'dash', 'an item does not interrupt the cast');

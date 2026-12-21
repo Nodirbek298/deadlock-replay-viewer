@@ -113,13 +113,17 @@ export function heroTimeline(replay: Replay, index: number) {
     const from = replay.heroes[attacker].pos;
     return { tick, yaw: Math.atan2(from[i + 1] - hero.pos[i + 1], from[i] - hero.pos[i]) };
   });
+  const deaths: { tick: number }[] = [];
   const attacks: Melee[] = [];
   const reloads: { tick: number; end: number; steps: number[] }[] = [];
   let nextMelee = 0;
   const dt = ticksPerSample / tickRate;
   const { moves, health } = hero;
   for (let i = 0; i < moves.length; i++) {
-    if (!health[i]) continue;
+    if (!health[i]) {
+      if (health[i - 1]) deaths.push({ tick: i * ticksPerSample });
+      continue;
+    }
     if ((moves[i] & RELOAD) && !(health[i - 1] && (moves[i - 1] & RELOAD))) {
       let end = i + 1;
       const steps = [i * ticksPerSample];
@@ -148,17 +152,18 @@ export function heroTimeline(replay: Replay, index: number) {
     sampleHero(replay, hero, tick, state);
     pose.sample = tick / ticksPerSample;
     pose.sinceDeath = Infinity;
-    if (!state.health) {
-      let last = Math.floor(pose.sample) - 1;
-      while (last >= 0 && tick - (last + 1) * ticksPerSample < DEATH_SECONDS * tickRate) {
-        if (hero.health[last]) {
-          pose.sample = last;
-          pose.sinceDeath = (tick - (last + 1) * ticksPerSample) / tickRate;
-          sampleHero(replay, hero, last * ticksPerSample, state);
-          state.health = 0;
-          break;
-        }
-        last--;
+    const death = !state.health && lastAtOrBefore(deaths, tick);
+    if (death) {
+      // The invisible pawn turns and moves to spawn before the hero revives.
+      const { maxHealth, souls } = state;
+      sampleHero(replay, hero, death.tick - ticksPerSample, state);
+      state.health = 0;
+      state.maxHealth = maxHealth;
+      state.souls = souls;
+      const age = (tick - death.tick) / tickRate;
+      if (age < DEATH_SECONDS) {
+        pose.sample = death.tick / ticksPerSample - 1;
+        pose.sinceDeath = age;
       }
     }
     const impact = lastAtOrBefore(impacts, tick);

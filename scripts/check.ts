@@ -8,6 +8,7 @@ import { deademParser, recordCooldown } from '../src/replay/deadem.ts';
 import { findFights } from '../src/replay/fights.ts';
 import { Playback } from '../src/replay/playback.ts';
 import { firstAtOrAfter, heroTimeline, lastAtOrBefore, trooperFire } from '../src/replay/timeline.ts';
+import { zoomAt } from '../src/replay/zoom.ts';
 import { formatClock, sampleHero } from '../src/replay/sample.ts';
 import type { HeroState } from '../src/replay/sample.ts';
 import { CHANNEL, DASH, LIGHT_MELEE, MANTLE, MELEE, MELEE_LUNGE, MELEE_WINDUP, ON_GROUND, PARRY, RELOAD, RELOAD_STEP, SLIDE, SPRINT, WINDUP, ZIPLINE } from '../src/replay/types.ts';
@@ -164,6 +165,19 @@ for (const mask of [undefined, 43n, 51n, 75n, 43n, 51n, undefined]) {
   assert.deepEqual(items.map((item) => item.visible), [mask === 51n, mask === 75n, mask === 75n, true, false, false, false]);
 }
 checkLocomotion();
+const viewHero = { ...hero, view: Float32Array.of(350, 356, 90, 20, 4, 62, 50, 45, 90, 0, 0, 0) };
+const cameraSample = sampleHero(synthetic, viewHero, 2, state);
+assert.deepEqual([cameraSample.cameraPitch, cameraSample.cameraYaw, cameraSample.viewHeight], [5, 360, 76]);
+assert.equal(cameraSample.pitch, 0, 'camera tracking does not overwrite aim');
+assert.equal(sampleHero(synthetic, viewHero, 6, state).viewHeight, 62, 'no blending through teleports');
+assert.equal(sampleHero(synthetic, hero, 2, state).viewHeight, 64, 'older replays keep the fallback');
+const scope = [{ tick: 64, context: 1, from: 0, to: -40, duration: 0, spring: 40, bias: 0.5 },
+  { tick: 96, context: 2, from: -40, to: 0, duration: 0.125, spring: 0, bias: 0.75 }];
+assert.equal(zoomAt(scope, 63, 64), 0);
+assert.ok(zoomAt(scope, 90, 64) < -39);
+assert.equal(zoomAt(scope, 104, 64), 0);
+assert.ok(zoomAt(scope, 100, 64) < 0);
+assert.equal(zoomAt(scope, 64, 64), 0);
 checkShoulder();
 checkMinimap();
 checkCamera();
@@ -704,6 +718,9 @@ if (demoPath) {
   for (const h of replay.heroes) {
     assert.equal(h.pos.length, replay.sampleCount * 3);
     assert.equal(h.ang.length, replay.sampleCount * 2);
+    assert.equal(h.view?.length, replay.sampleCount * 3);
+    assert.ok(h.view?.every(Number.isFinite));
+    assert.ok(h.zoom?.every((op, i, all) => Number.isFinite(op.from) && op.to <= 0 && (!i || all[i - 1].tick < op.tick)));
     assert.equal(h.motion.length, replay.sampleCount * 4);
     assert.ok(h.motion.every(Number.isFinite));
     assert.equal(h.health.length, replay.sampleCount);

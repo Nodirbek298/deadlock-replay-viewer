@@ -7,6 +7,9 @@ export interface HeroState {
   pitch: number;
   yaw: number;
   bodyYaw: number;
+  cameraPitch: number;
+  cameraYaw: number;
+  viewHeight: number;
   health: number;
   maxHealth: number;
   souls: number;
@@ -14,6 +17,10 @@ export interface HeroState {
 
 // A much larger step than normal movement or projectile flight indicates a teleport.
 const TELEPORT_SPEED = 8000;
+
+function angle(a: number, b: number, t: number) {
+  return a + (((b - a + 540) % 360) - 180) * t;
+}
 
 /** Hero state at a fractional tick, interpolated between the two surrounding samples. */
 export function sampleHero(replay: Replay, hero: HeroTrack, tick: number, out: HeroState): HeroState {
@@ -33,12 +40,15 @@ export function sampleHero(replay: Replay, hero: HeroTrack, tick: number, out: H
   out.x = pos[a * 3] + dx * t;
   out.y = pos[a * 3 + 1] + dy * t;
   out.z = pos[a * 3 + 2] + dz * t;
-  const pitch = ang[a * 2] + (((ang[b * 2] - ang[a * 2] + 540) % 360) - 180) * t;
+  const pitch = angle(ang[a * 2], ang[b * 2], t);
   out.pitch = ((pitch + 540) % 360) - 180;
-  const body = hero.motion[a * 4];
-  out.bodyYaw = body + (((hero.motion[b * 4] - body + 540) % 360) - 180) * t;
-  const yawDelta = ((ang[b * 2 + 1] - ang[a * 2 + 1] + 540) % 360) - 180;
-  out.yaw = ang[a * 2 + 1] + yawDelta * t;
+  out.bodyYaw = angle(hero.motion[a * 4], hero.motion[b * 4], t);
+  out.yaw = angle(ang[a * 2 + 1], ang[b * 2 + 1], t);
+  const view = hero.view;
+  const vertical = view ? angle(view[a * 3], view[b * 3], t) : pitch;
+  out.cameraPitch = ((vertical + 540) % 360) - 180;
+  out.cameraYaw = view ? angle(view[a * 3 + 1], view[b * 3 + 1], t) : out.yaw;
+  out.viewHeight = view ? view[a * 3 + 2] + (view[b * 3 + 2] - view[a * 3 + 2]) * t : 64;
   out.health = health[a];
   out.maxHealth = hero.maxHealth[a];
   out.souls = hero.souls[a];

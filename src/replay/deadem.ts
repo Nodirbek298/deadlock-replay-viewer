@@ -3,9 +3,10 @@ import type { Entity } from '@deademx/deadlock';
 
 import { abilityId, abilityIndex } from './ability.ts';
 import { HERO_NAMES } from './heroNames.ts';
+import { zoomAt } from './zoom.ts';
 import { recordedStride } from './stride.ts';
 import { CHANNEL, DASH, DUCKED, LIGHT_MELEE, MANTLE, MELEE, MELEE_LUNGE, MELEE_WINDUP, ON_GROUND, PARRY, RELOAD, RELOAD_STEP, SLIDE, SPRINT, WINDUP, ZIPLINE } from './types.ts';
-import type { Cast, Cooldown, Hit, Kill, Objective, Projectile, Replay, ReplayParser, Shot, Team, Unit, Zipline } from './types.ts';
+import type { Cast, Cooldown, Hit, Kill, Objective, Projectile, Replay, ReplayParser, Shot, Team, Unit, Zipline, Zoom } from './types.ts';
 
 // 32 samples per second at the 64-tick server rate; the viewer interpolates between them.
 const TICKS_PER_SAMPLE = 2;
@@ -116,6 +117,8 @@ interface TrackBuilder {
   team: Team;
   pos: number[];
   ang: number[];
+  view: number[];
+  zoom: Zoom[];
   motion: number[];
   stridePhase: number[];
   health: number[];
@@ -148,6 +151,7 @@ export const deademParser: ReplayParser = {
         MessagePacketType.CITADEL_USER_MESSAGE_BOSS_KILLED,
         MessagePacketType.CITADEL_USER_MESSAGE_DAMAGE,
         MessagePacketType.CITADEL_USER_MESSAGE_IMPORTANT_ABILITY_USED,
+        MessagePacketType.CITADEL_USER_MESSAGE_CAMERA_CONTROLLER,
         MessagePacketType.GE_FIRE_BULLETS,
       ],
       entityClasses: [
@@ -338,6 +342,8 @@ export const deademParser: ReplayParser = {
             team,
             pos: new Array(n * 3).fill(0),
             ang: new Array(n * 2).fill(0),
+            view: new Array(n * 3).fill(0),
+            zoom: [],
             motion: new Array(n * 4).fill(0),
             stridePhase: new Array(n).fill(0),
             health: new Array(n).fill(0),
@@ -362,6 +368,10 @@ export const deademParser: ReplayParser = {
         const alive = controller.getField('m_PlayerDataGlobal.m_bAlive');
         track.pos.push(coord(pawn, 0), coord(pawn, 1), coord(pawn, 2));
         track.ang.push(eye?.[0] ?? 0, eye?.[1] ?? 0);
+        const camera = pawn.getField<ArrayLike<number>>('m_angClientCamera');
+        const height = pawn.getField<number>('m_vecViewOffset.m_vecZ') ?? 0;
+        track.view.push(camera?.[0] ?? eye?.[0] ?? 0, camera?.[1] ?? eye?.[1] ?? 0,
+          height > 0 && height < 256 ? height : track.view.at(-1) || 64);
         const yaw = pawn.getField<number[]>(ROTATION)?.[1] ?? eye?.[1] ?? 0;
         const radians = yaw * Math.PI / 180;
         const dt = TICKS_PER_SAMPLE * (demo.server?.tickInterval ?? 1 / 64);
@@ -428,6 +438,7 @@ export const deademParser: ReplayParser = {
         if (track.health.length > n) continue;
         track.pos.push(...(n ? track.pos.slice(-3) : [0, 0, 0]));
         track.ang.push(...(n ? track.ang.slice(-2) : [0, 0]));
+        track.view.push(...(n ? track.view.slice(-3) : [0, 0, 64]));
         track.motion.push(0, 0, 0, 0);
         track.stridePhase.push(0);
         track.health.push(0);
@@ -464,7 +475,25 @@ export const deademParser: ReplayParser = {
     };
 
     parser.registerPostInterceptor(InterceptorStage.MESSAGE_PACKET, (_demoPacket, messagePacket) => {
-      if (messagePacket.is(MessagePacketType.CITADEL_USER_MESSAGE_HERO_KILLED)) {
+      if (messagePacket.is(MessagePacketType.CITADEL_USER_MESSAGE_CAMERA_CONTROLLER)) {
+        const op = messagePacket.data;
+        const clear = op.action === 2;
+        // Priority 2 relative FOV commands control weapon zoom independently of movement effects.
+        if (!clear && (op.action !== 0 || op.param !== 3 || op.priority !== 2 || !op.relativeValues)) return;
+        const pawn = demo.getEntityByHandle(op.targetPawn);
+        const zoom = tracks[heroOfPawn(pawn?.index)]?.zoom;
+        if (!zoom || !demo.server) return;
+        const previous = zoom.at(-1);
+        if (clear && (previous?.context !== op.contextSymbolId || !previous.to)) return;
+        const to = clear ? 0 : op.spring?.targetFloat ?? op.lerp?.endFloat ?? op.approach?.approachFloat;
+        if (to === undefined || !Number.isFinite(to) || to > 0 || to < -75) return;
+        const from = zoomAt(zoom, tick, demo.server.tickRate);
+        const speed = op.approach?.speed ?? 0;
+        const duration = speed > 0 ? Math.abs(to - from) / speed : op.lerp?.duration ?? 0.12;
+        if (previous?.tick === tick) zoom.pop();
+        zoom.push({ tick, context: op.contextSymbolId, from, to, duration,
+          spring: op.spring?.springStrength ?? 0, bias: op.lerp?.bias ?? 0.5 });
+      } else if (messagePacket.is(MessagePacketType.CITADEL_USER_MESSAGE_HERO_KILLED)) {
         const { entindexVictim, entindexScorer, entindexAttacker } = messagePacket.data;
         const victim = heroOfPawn(entindexVictim);
         if (victim >= 0) kills.push({ tick, victim, killer: heroOfPawn(entindexScorer ?? entindexAttacker) });
@@ -556,6 +585,8 @@ export const deademParser: ReplayParser = {
           ...track,
           pos: new Float32Array(track.pos),
           ang: new Float32Array(track.ang),
+          view: new Float32Array(track.view),
+          zoom: track.zoom,
           motion: new Float32Array(track.motion),
           stridePhase: new Uint16Array(track.stridePhase),
           health: new Uint16Array(track.health),

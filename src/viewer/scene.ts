@@ -12,6 +12,7 @@ import { LineSegmentsGeometry } from 'three/addons/lines/LineSegmentsGeometry.js
 import { CSS2DObject, CSS2DRenderer } from 'three/addons/renderers/CSS2DRenderer.js';
 
 import type { Fight } from '../replay/fights.ts';
+import { zoomAt } from '../replay/zoom.ts';
 import { isStanding } from '../replay/sample.ts';
 import { heroTimeline } from '../replay/timeline.ts';
 import { createHeroModel, createObjectiveModel, grounded, HERO_ORDER, XRAY_ORDER } from './heroModel.ts';
@@ -36,8 +37,9 @@ const FOLLOW_DISTANCE = 1800;
 const SHOULDER_BACK = 150;
 const SHOULDER_RIGHT = 40;
 const SHOULDER_UP = 14;
-const EYE_HEIGHT = 64;
 const SHOULDER_FOV = 65;
+// The replay records relative angles. Convert from a 4:3 horizontal reference to Three's vertical FOV.
+const BASE_HORIZONTAL = THREE.MathUtils.radToDeg(2 * Math.atan(Math.tan(THREE.MathUtils.degToRad(SHOULDER_FOV / 2)) * 4 / 3));
 // Behind a hero the camera sees down streets but not across the whole map; haze hides where drawing stops.
 const SHOULDER_HAZE: [number, number] = [6000, 15000];
 const OVERVIEW_HAZE: [number, number] = [30000, 120000];
@@ -373,26 +375,31 @@ export function createView(container: HTMLElement, replay: Replay, fights: Fight
   const look = new THREE.Vector3();
 
   /** Puts the camera behind the followed hero's eyes, short of any wall in between. */
-  function placeShoulderCamera() {
+  function placeShoulderCamera(tick: number) {
     const hero = heroes[followed];
     const { state } = hero.timeline;
-    const pitch = THREE.MathUtils.degToRad(state.health ? state.pitch : 22);
-    const yaw = THREE.MathUtils.degToRad(state.yaw);
+    const zoom = state.health ? zoomAt(hero.hero.zoom, tick, replay.tickRate) : 0;
+    const fov = zoom ? THREE.MathUtils.radToDeg(2 * Math.atan(Math.tan(THREE.MathUtils.degToRad((BASE_HORIZONTAL + zoom) / 2)) * 3 / 4)) : SHOULDER_FOV;
+    if (camera.fov !== fov) {
+      camera.fov = fov;
+      camera.updateProjectionMatrix();
+    }
+    const pitch = THREE.MathUtils.degToRad(state.health ? state.cameraPitch : 22);
+    const yaw = THREE.MathUtils.degToRad(state.cameraYaw);
     forward.set(Math.cos(pitch) * Math.cos(yaw), Math.cos(pitch) * Math.sin(yaw), -Math.sin(pitch));
     right.set(Math.sin(yaw), -Math.cos(yaw), 0);
     up.crossVectors(right, forward);
-    eye.copy(hero.group.position).setZ(hero.group.position.z + EYE_HEIGHT);
-    look.copy(eye).addScaledVector(forward, 2000);
+    eye.copy(hero.group.position).setZ(hero.group.position.z + state.viewHeight);
     offset.copy(forward).multiplyScalar(-SHOULDER_BACK).addScaledVector(right, SHOULDER_RIGHT).addScaledVector(up, SHOULDER_UP);
     world.localToWorld(eye);
-    world.localToWorld(look);
+    look.copy(forward).transformDirection(world.matrixWorld);
     offset.transformDirection(world.matrixWorld).multiplyScalar(Math.hypot(SHOULDER_BACK, SHOULDER_RIGHT, SHOULDER_UP));
     const clearance = Math.max(1, ((hero.model?.rearExtent ?? 0) + SHOULDER_RIGHT) / SHOULDER_BACK);
     let distance = offset.length() * (state.health ? clearance : Math.max(1.55, clearance));
     offset.normalize();
     distance = shoulderDistance(wallDistance, eye, offset, distance, camera);
     camera.position.copy(eye).addScaledVector(offset, distance);
-    camera.lookAt(look);
+    camera.lookAt(look.add(camera.position));
   }
 
   function setViewScale() {
@@ -467,7 +474,7 @@ export function createView(container: HTMLElement, replay: Replay, fights: Fight
       }
 
       if (close) {
-        placeShoulderCamera();
+        placeShoulderCamera(tick);
       } else {
         if (followed >= 0) {
           // Shift camera and orbit target together so the user's orbit around the hero is kept.

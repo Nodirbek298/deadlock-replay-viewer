@@ -7,6 +7,16 @@ export interface Cooldown {
   duration: number;
 }
 
+export interface Zoom {
+  tick: number;
+  context: number;
+  from: number;
+  to: number;
+  duration: number;
+  spring: number;
+  bias: number;
+}
+
 export interface HeroTrack {
   player: string;
   /** m_nHeroID; names the model file in public/game/heroes/. */
@@ -17,6 +27,9 @@ export interface HeroTrack {
   pos: Float32Array;
   /** Eye pitch, yaw per sample, in degrees. */
   ang: Float32Array;
+  /** Client camera pitch, yaw and view height per sample, independent of weapon aim. */
+  view?: Float32Array;
+  zoom?: Zoom[];
   /** Body yaw, forward speed, leftward speed and accumulated stride time per sample. */
   motion: Float32Array;
   /** Agreement between two native animation tracks, in 1/65536 cycles. Zero means unavailable. */

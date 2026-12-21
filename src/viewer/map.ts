@@ -266,11 +266,13 @@ export function prepareMapMesh(mesh: THREE.Mesh) {
   return true;
 }
 
-export function orbitCutaway(focus: THREE.Vector2) {
+export function orbitCutaway(focus: THREE.Vector2, shoulder = new THREE.Vector2()) {
   return (shader: Pick<THREE.WebGLProgramParametersWithUniforms, 'uniforms' | 'fragmentShader'>) => {
     shader.uniforms.orbitFocus = { value: focus };
-    shader.fragmentShader = 'uniform vec2 orbitFocus;\n' + shader.fragmentShader.replace('#include <clipping_planes_fragment>', `
+    shader.uniforms.shoulderCut = { value: shoulder };
+    shader.fragmentShader = 'uniform vec2 orbitFocus, shoulderCut;\n' + shader.fragmentShader.replace('#include <clipping_planes_fragment>', `
       #include <clipping_planes_fragment>
+      if (vViewPosition.z < shoulderCut.x && dot(viewMatrix[1].xyz, vViewPosition) < shoulderCut.y) discard;
       if (orbitFocus.y > 0.0 && vViewPosition.z < orbitFocus.x - 16.0) {
         vec3 relative = vec3(0.0, 0.0, orbitFocus.x) - vViewPosition;
         float height = dot(viewMatrix[1].xyz, relative);

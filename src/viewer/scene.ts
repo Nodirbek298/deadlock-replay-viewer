@@ -23,7 +23,7 @@ import { createShots } from './shots.ts';
 import { createTroopers } from './troopers.ts';
 import { createVitals } from './vitals.ts';
 import { orbitCutaway } from './map.ts';
-import { createWalls, isFoliage, shoulderDistance } from './walls.ts';
+import { createWalls, fadesNearCamera, shoulderDistance } from './walls.ts';
 import type { Objective, Replay, Team } from '../replay/types.ts';
 
 const TEAM_COLORS = ['#e9a23b', '#4d8df0'];
@@ -400,10 +400,12 @@ export function createView(container: HTMLElement, replay: Replay, fights: Fight
     look.copy(forward).transformDirection(world.matrixWorld);
     offset.transformDirection(world.matrixWorld).multiplyScalar(Math.hypot(SHOULDER_BACK, SHOULDER_RIGHT, SHOULDER_UP));
     const clearance = Math.max(1, ((hero.model?.rearExtent ?? 0) + SHOULDER_RIGHT) / SHOULDER_BACK);
-    let distance = offset.length() * (state.health ? clearance : Math.max(1.55, clearance));
+    const distance = offset.length() * (state.health ? clearance : Math.max(1.55, clearance));
     offset.normalize();
-    distance = shoulderDistance(wallDistance, eye, offset, distance, camera);
-    camera.position.copy(eye).addScaledVector(offset, distance);
+    const back = shoulderDistance(wallDistance, eye, offset, distance, camera);
+    camera.position.copy(eye).addScaledVector(offset, back);
+    const depth = -back * look.dot(offset);
+    shoulderCut.set(depth + 42, camera.position.y - eye.y + state.viewHeight - 2);
     camera.lookAt(look.add(camera.position));
   }
 
@@ -423,9 +425,9 @@ export function createView(container: HTMLElement, replay: Replay, fights: Fight
     controls.enabled = !close;
   }
   const orbitFocus = new THREE.Vector2();
+  const shoulderCut = new THREE.Vector2();
   const cutaway = orbitCutaway(orbitFocus);
-  const leafFocus = new THREE.Vector2();
-  const leafCutaway = orbitCutaway(leafFocus);
+  const propCutaway = orbitCutaway(orbitFocus, shoulderCut);
   let currentMap: THREE.Object3D | null = null;
 
   const damageAt = damageTimeline(replay);
@@ -500,8 +502,7 @@ export function createView(container: HTMLElement, replay: Replay, fights: Fight
       const tracking = !close && followed >= 0 && heroes[followed].group.visible;
       const radius = tracking ? 120 * scale * (1 - THREE.MathUtils.smoothstep(distance, FOLLOW_DISTANCE, 2 * FOLLOW_DISTANCE)) : 0;
       orbitFocus.set(distance, radius);
-      if (close) leafFocus.set(camera.position.distanceTo(eye) + 16, SHOULDER_BACK);
-      else leafFocus.copy(orbitFocus);
+      if (!close) shoulderCut.set(0, 0);
       heroes.forEach(({ group, label, model, timeline }, index) => {
         group.scale.setScalar(scale);
         label.position.copy(group.position).setZ(group.position.z + LABEL_HEIGHT * scale);
@@ -600,7 +601,7 @@ export function createView(container: HTMLElement, replay: Replay, fights: Fight
         if (!(object instanceof THREE.Mesh)) return;
         object.castShadow = object.receiveShadow = object.material.depthWrite;
         if (object.material instanceof THREE.MeshStandardMaterial) {
-          object.material.onBeforeCompile = isFoliage(object.material.name) ? leafCutaway : cutaway;
+          object.material.onBeforeCompile = fadesNearCamera(object.material.name) ? propCutaway : cutaway;
         }
       });
       wallDistance = createWalls(map);

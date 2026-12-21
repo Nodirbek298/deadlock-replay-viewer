@@ -27,6 +27,15 @@ export function checkShoulder() {
   wall.material.name = 'park_tree_leaves_solid_01';
   assert.equal(distance(0, 6), 150, 'foliage does not push the camera inside the hero');
   assert.equal(createWalls(wall)(eye, back, 150), 6, 'retain the physical trace');
+  for (const name of ['simple_metal_a', 'simple_prop_painted_01a']) {
+    wall.material.name = name;
+    assert.equal(distance(0, 5), 135);
+    assert.equal(createWalls(wall)(eye, back, 150), 5);
+    const solid = new THREE.Mesh(wall.geometry, new THREE.MeshBasicMaterial());
+    solid.position.z = 74;
+    const trace = createWalls(new THREE.Group().add(wall, solid));
+    assert.equal(shoulderDistance(trace, eye, back, 150, camera), 58, 'a wall still stops the camera behind a prop');
+  }
   wall.material.name = 'tree_trunk';
   assert.equal(distance(0, 6), 0);
   camera.aspect = 0.5;

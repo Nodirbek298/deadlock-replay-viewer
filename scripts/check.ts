@@ -42,10 +42,13 @@ function surface(name: string) {
 }
 const focus = new THREE.Vector2();
 const shader = { uniforms: {} as Record<string, THREE.IUniform>, fragmentShader: THREE.ShaderLib.standard.fragmentShader };
-const cutaway = orbitCutaway(focus);
+const shoulder = new THREE.Vector2();
+const cutaway = orbitCutaway(focus, shoulder);
 cutaway(shader);
 assert.ok(shader.fragmentShader.includes('#include <clipping_planes_fragment>'));
 assert.ok(shader.fragmentShader.includes('vViewPosition.z < orbitFocus.x'));
+assert.equal(shader.uniforms.shoulderCut.value, shoulder);
+assert.ok(shader.fragmentShader.includes('vViewPosition.z < shoulderCut.x'));
 focus.set(320, 75);
 assert.equal(shader.uniforms.orbitFocus.value, focus, 'camera changes update the map without recompiling');
 const beamMesh = surface('shrine_sapphire_light_beams');

@@ -3,9 +3,13 @@ import * as THREE from 'three';
 // About the camera's distance from the hero, in Source units.
 const CELL = 192;
 
-export const isFoliage = (name: string) => /^(park_tree_leaves|shrub_medium|ivy_wall_leaves|hideout_winter_fir_leaves|winter_christmas_tree_leaves|ivy_leaf|leaves_garden)(_|$)/.test(name);
+const isFoliage = (name: string) => /^(park_tree_leaves|shrub_medium|ivy_wall_leaves|hideout_winter_fir_leaves|winter_christmas_tree_leaves|ivy_leaf|leaves_garden)(_|$)/.test(name);
+
+const isProp = (name: string) => name === 'simple_prop_painted_01a' || name === 'simple_metal_a';
+export const fadesNearCamera = (name: string) => isFoliage(name) || isProp(name);
 
 interface Wall {
+  prop: boolean;
   foliage: boolean;
   mesh: THREE.Mesh;
   /** The mesh's bounds in the scene. */
@@ -58,6 +62,7 @@ export function createWalls(map: THREE.Object3D) {
     if (material.alphaTest || !material.depthWrite) return;
     if (!object.geometry.boundingSphere) object.geometry.computeBoundingSphere();
     walls.push({
+      prop: isProp(material.name),
       foliage: isFoliage(material.name),
       mesh: object,
       bounds: object.geometry.boundingSphere!.clone().applyMatrix4(object.matrixWorld),
@@ -73,11 +78,11 @@ export function createWalls(map: THREE.Object3D) {
   const hit = new THREE.Vector3();
 
   /** Distance along `direction` (normalized, in the scene) from `from` to the first wall, at most `far`. */
-  return (from: THREE.Vector3, direction: THREE.Vector3, far: number, camera = false) => {
+  return (from: THREE.Vector3, direction: THREE.Vector3, far: number, propClearance = 0) => {
     sceneRay.set(from, direction);
     let nearest = far;
     for (const wall of walls) {
-      if (camera && wall.foliage) continue;
+      if (propClearance && wall.foliage) continue;
       if (wall.bounds.distanceToPoint(from) > nearest || !sceneRay.intersectsSphere(wall.bounds)) continue;
       // Map meshes are not scaled, so distances are the same in their own space.
       ray.origin.copy(from).applyMatrix4(wall.toLocal);
@@ -96,7 +101,8 @@ export function createWalls(map: THREE.Object3D) {
               b.fromArray(position, index[i + 1] * 3);
               c.fromArray(position, index[i + 2] * 3);
               if (!ray.intersectTriangle(a, b, c, false, hit)) continue;
-              nearest = Math.min(nearest, hit.distanceTo(ray.origin));
+              const distance = hit.distanceTo(ray.origin);
+              nearest = Math.min(nearest, wall.prop ? Math.max(distance, propClearance) : distance);
             }
           }
         }
@@ -116,7 +122,9 @@ export function shoulderDistance(trace: ReturnType<typeof createWalls> | null, e
   direction: THREE.Vector3, distance: number, camera: THREE.PerspectiveCamera) {
   if (!trace) return distance;
   // Trace past the desired position so entering the margin doesn't jump a full 16 units.
-  let limit = trace(eye, direction, distance + WALL_MARGIN, true);
+  // The recorded path can pass through decorative props. Keep the lens outside the hero.
+  const clearance = distance * 0.9 + WALL_MARGIN;
+  let limit = trace(eye, direction, distance + WALL_MARGIN, clearance);
   if (limit <= WALL_MARGIN) return 0;
   camera.getViewSize(camera.near, halfView).multiplyScalar(0.5);
   right.crossVectors(direction, camera.up).normalize();
@@ -127,7 +135,7 @@ export function shoulderDistance(trace: ReturnType<typeof createWalls> | null, e
       const length = corner.length();
       const cosine = distance / length;
       const reach = limit / cosine;
-      const hit = trace(eye, corner.divideScalar(length), reach, true);
+      const hit = trace(eye, corner.divideScalar(length), reach, clearance / cosine);
       if (hit < reach) limit = hit * cosine;
     }
   }

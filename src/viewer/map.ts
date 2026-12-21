@@ -2,6 +2,8 @@ import * as THREE from 'three';
 import { DRACOLoader } from 'three/addons/loaders/DRACOLoader.js';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 
+import { applySnow, snowExposure } from './snow.ts';
+
 // Written by scripts/export-assets.mjs.
 const MAP_URL = 'game/map.glb';
 // Side of the square tiles the map is cut into, in Source units; meshes smaller than TILED_ABOVE
@@ -266,8 +268,9 @@ export function prepareMapMesh(mesh: THREE.Mesh) {
   return true;
 }
 
-export function orbitCutaway(focus: THREE.Vector2, shoulder = new THREE.Vector2()) {
-  return (shader: Pick<THREE.WebGLProgramParametersWithUniforms, 'uniforms' | 'fragmentShader'>) => {
+export function orbitCutaway(focus: THREE.Vector2, shoulder = new THREE.Vector2(), snow?: THREE.DataTexture) {
+  return (shader: Pick<THREE.WebGLProgramParametersWithUniforms, 'uniforms' | 'fragmentShader' | 'vertexShader'>) => {
+    if (snow) applySnow(shader, snow);
     shader.uniforms.orbitFocus = { value: focus };
     shader.uniforms.shoulderCut = { value: shoulder };
     shader.fragmentShader = 'uniform vec2 orbitFocus, shoulderCut;\n' + shader.fragmentShader.replace('#include <clipping_planes_fragment>', `
@@ -295,6 +298,9 @@ export async function loadMap(): Promise<THREE.Object3D | null> {
     scene.traverse((object) => {
       if (object instanceof THREE.Mesh) meshes.push(object);
     });
+    if (meshes.some((mesh) => /winter_christmas_tree/.test((mesh.material as THREE.Material).name))) {
+      scene.userData.snow = snowExposure(meshes);
+    }
     for (const mesh of meshes) {
       if (!prepareMapMesh(mesh)) {
         mesh.removeFromParent();

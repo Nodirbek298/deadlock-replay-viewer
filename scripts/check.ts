@@ -29,6 +29,7 @@ import { checkHits } from './hitCheck.ts';
 import { checkTroopers } from './trooperCheck.ts';
 import { checkLocomotion } from './locomotionCheck.ts';
 import { checkMuzzles } from './muzzleCheck.ts';
+import { checkSnow } from './snowCheck.ts';
 import { checkShoulder } from './shoulderCheck.ts';
 import { checkMinimap } from './minimapCheck.ts';
 import { checkCamera } from './cameraCheck.ts';
@@ -41,7 +42,7 @@ function surface(name: string) {
   return new THREE.Mesh(geometry, material);
 }
 const focus = new THREE.Vector2();
-const shader = { uniforms: {} as Record<string, THREE.IUniform>, fragmentShader: THREE.ShaderLib.standard.fragmentShader };
+const shader = { uniforms: {} as Record<string, THREE.IUniform>, vertexShader: THREE.ShaderLib.standard.vertexShader, fragmentShader: THREE.ShaderLib.standard.fragmentShader };
 const shoulder = new THREE.Vector2();
 const cutaway = orbitCutaway(focus, shoulder);
 cutaway(shader);
@@ -261,6 +262,7 @@ assert.ok(zoomAt(scope, 90, 64) < -39);
 assert.equal(zoomAt(scope, 104, 64), 0);
 assert.ok(zoomAt(scope, 100, 64) < 0);
 assert.equal(zoomAt(scope, 64, 64), 0);
+checkSnow();
 checkShoulder();
 checkMinimap();
 checkCamera();
@@ -808,6 +810,15 @@ if (demoPath) {
     assert.ok(h.motion.every(Number.isFinite));
     assert.equal(h.health.length, replay.sampleCount);
     assert.equal(h.souls.length, replay.sampleCount);
+    if (h.balance) {
+      assert.equal(h.balance.length, replay.sampleCount);
+      assert.ok(h.balance.every((amount, i) => amount <= h.souls[i]), 'spendable balance excludes purchases');
+    }
+    if (h.unlocked) {
+      assert.equal(h.unlocked.length, replay.sampleCount);
+      assert.ok(h.unlocked.every((bits, i, masks) => bits <= 15 && (!i || (bits & masks[i - 1]) === masks[i - 1])));
+    }
+    assert.equal(replay.heroes.filter((other) => other.team === h.team && other.slot === h.slot).length, 1);
     assert.equal(h.ammo?.length, replay.sampleCount);
     assert.ok(h.ammo?.every((clip, i) => h.health[i] ? clip >= -1 : clip === -1));
     assert.ok(h.souls[replay.sampleCount - 1] > 0, `${h.hero} earns souls`);

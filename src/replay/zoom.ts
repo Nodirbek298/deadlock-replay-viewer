@@ -3,9 +3,9 @@ import type { CCitadelUserMsg_CameraController } from '@deademx/deadlock/proto';
 import { lastAtOrBefore } from './timeline.ts';
 import type { CameraTrack, HeroTrack, Zoom } from './types.ts';
 
-export const SHOULDER_FOV = 65;
-// The replay uses horizontal angles at 4:3. Three uses a vertical field of view.
-const defaults = { back: 150, right: 40, up: 14, fov: 360 / Math.PI * Math.atan(Math.tan(SHOULDER_FOV * Math.PI / 360) * 4 / 3) };
+// Fitted to static landmarks in the 149213230 spectator view. FOV is horizontal at 4:3.
+const defaults = { back: 140, right: 38, up: 8, fov: 100 };
+export const verticalFov = (horizontal = defaults.fov) => 360 / Math.PI * Math.atan(Math.tan(horizontal * Math.PI / 360) * 3 / 4);
 
 function valueAt(op: Zoom, tick: number, rate: number) {
   const elapsed = (tick - op.tick) / rate;

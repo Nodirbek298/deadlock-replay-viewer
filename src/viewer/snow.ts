@@ -1,0 +1,101 @@
+import * as THREE from 'three';
+
+import { fadesNearCamera } from './walls.ts';
+
+const SIZE = 1024;
+const SCALE = SIZE / 22000;
+const CENTER = SIZE / 2 - 0.5;
+const SKIP = /nosnowocclusion|portal|foliage|shrub|(?:^|_)tree(?:_|$)|grass|leaves|ivy_|plant|fern|flower|bush|candle|signage|ornament|lamp|light|smoke|decal|trash|newspaper|wreath|decoration|_prop(?:_|$)/;
+
+/** Highest solid surface at each texel center, before the Z-up map joins the viewer scene. */
+export function snowExposure(meshes: THREE.Mesh[]) {
+  const heights = new Float32Array(SIZE * SIZE).fill(-65536);
+  const identity = new THREE.Matrix4();
+  for (const mesh of meshes) {
+    const material = mesh.material;
+    if (Array.isArray(material) || !material.depthWrite || material.transparent || material.alphaTest ||
+        fadesNearCamera(material.name) || SKIP.test(material.name)) continue;
+    mesh.updateWorldMatrix(true, false);
+    const { position } = mesh.geometry.attributes;
+    const vertices = mesh.matrixWorld.equals(identity) ? position : position.clone().applyMatrix4(mesh.matrixWorld);
+    const index = mesh.geometry.index?.array;
+    const count = index?.length ?? vertices.count;
+    for (let i = 0; i < count; i += 3) {
+      const a = index ? index[i] : i;
+      const b = index ? index[i + 1] : i + 1;
+      const c = index ? index[i + 2] : i + 2;
+      const ax = vertices.getX(a) * SCALE + CENTER;
+      const ay = vertices.getY(a) * SCALE + CENTER;
+      const bx = vertices.getX(b) * SCALE + CENTER;
+      const by = vertices.getY(b) * SCALE + CENTER;
+      const cx = vertices.getX(c) * SCALE + CENTER;
+      const cy = vertices.getY(c) * SCALE + CENTER;
+      const det = (bx - ax) * (cy - ay) - (by - ay) * (cx - ax);
+      if (Math.abs(det) < 0.02) continue;
+      const x0 = Math.max(0, Math.ceil(Math.min(ax, bx, cx)));
+      const x1 = Math.min(SIZE - 1, Math.floor(Math.max(ax, bx, cx)));
+      const y0 = Math.max(0, Math.ceil(Math.min(ay, by, cy)));
+      const y1 = Math.min(SIZE - 1, Math.floor(Math.max(ay, by, cy)));
+      const az = vertices.getZ(a);
+      const dzB = vertices.getZ(b) - az;
+      const dzC = vertices.getZ(c) - az;
+      for (let y = y0; y <= y1; y++) {
+        for (let x = x0; x <= x1; x++) {
+          const u = ((x - ax) * (cy - ay) - (y - ay) * (cx - ax)) / det;
+          const v = ((y - ay) * (bx - ax) - (x - ax) * (by - ay)) / det;
+          if (u < 0 || v < 0 || u + v > 1) continue;
+          const k = y * SIZE + x;
+          heights[k] = Math.max(heights[k], az + u * dzB + v * dzC);
+        }
+      }
+    }
+  }
+  const texture = new THREE.DataTexture(heights, SIZE, SIZE, THREE.RedFormat, THREE.FloatType);
+  texture.needsUpdate = true;
+  return texture;
+}
+
+export function applySnow(
+  shader: Pick<THREE.WebGLProgramParametersWithUniforms, 'uniforms' | 'vertexShader' | 'fragmentShader'>,
+  height: THREE.DataTexture,
+) {
+  shader.uniforms.snowHeight = { value: height };
+  shader.vertexShader = 'varying vec3 mapPoint;\n' + shader.vertexShader.replace('#include <project_vertex>', `
+    #include <project_vertex>
+    vec3 surface = (modelMatrix * vec4(transformed, 1.0)).xyz;
+    mapPoint = vec3(surface.x, -surface.z, surface.y);
+  `);
+  shader.fragmentShader = `
+    varying vec3 mapPoint;
+    uniform sampler2D snowHeight;
+    float snowNoise(vec2 p) {
+      vec2 f = fract(p);
+      f = f * f * (3.0 - 2.0 * f);
+      vec2 cell = floor(p);
+      vec4 seed = dot(cell, vec2(13.0, 79.0)) + vec4(0.0, 13.0, 79.0, 92.0);
+      vec4 sample4 = fract(sin(seed) * 43758.5453);
+      return mix(mix(sample4.x, sample4.y, f.x), mix(sample4.z, sample4.w, f.x), f.y);
+    }
+  ` + shader.fragmentShader.replace('#include <normal_fragment_maps>', `
+    #include <normal_fragment_maps>
+    float slope = dot(normal, viewMatrix[1].xyz);
+    if (slope > 0.64) {
+      vec2 uvSnow = mapPoint.xy / 22000.0 + 0.5;
+      float grain = snowNoise(mapPoint.xy / 7.0);
+      float drift = snowNoise(mapPoint.xy / 120.0);
+      vec2 cell = uvSnow * ${SIZE}.0 - 0.5 + (grain - 0.5) * 0.6;
+      ivec2 ij = clamp(ivec2(floor(cell)), ivec2(0), ivec2(${SIZE - 2}));
+      vec4 roof = vec4(texelFetch(snowHeight, ij, 0).r,
+        texelFetch(snowHeight, ij + ivec2(1, 0), 0).r,
+        texelFetch(snowHeight, ij + ivec2(0, 1), 0).r,
+        texelFetch(snowHeight, ij + ivec2(1, 1), 0).r);
+      vec4 exposed = step(roof, vec4(mapPoint.z + 18.0));
+      vec2 f = fract(cell);
+      float sky = mix(mix(exposed.x, exposed.y, f.x), mix(exposed.z, exposed.w, f.x), f.y);
+      float coverage = smoothstep(0.28, 0.67, sky + 0.18 * (drift - 0.5)) * smoothstep(0.64, 0.94, slope);
+      vec3 ice = vec3(0.30, 0.50, 0.94) * (0.7 + 0.26 * drift + 0.12 * grain);
+      diffuseColor.rgb = mix(diffuseColor.rgb, ice, 0.92 * coverage);
+      totalEmissiveRadiance += coverage * vec3(0.012, 0.023, 0.068);
+    }
+  `);
+}

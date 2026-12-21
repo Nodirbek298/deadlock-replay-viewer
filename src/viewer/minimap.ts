@@ -106,7 +106,7 @@ export function createMinimap(canvas: HTMLCanvasElement, replay: Replay, fights:
       if (!state.health) return;
       const x = px(state.x);
       const y = py(state.y);
-      const yaw = (state.yaw * Math.PI) / 180;
+      const yaw = (state.cameraYaw * Math.PI) / 180;
       const r = ICON_RADIUS;
       ctx.fillStyle = teamColor(hero.team);
       // A pointer toward where the hero looks, under its icon.

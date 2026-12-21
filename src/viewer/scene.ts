@@ -12,7 +12,7 @@ import { LineSegmentsGeometry } from 'three/addons/lines/LineSegmentsGeometry.js
 import { CSS2DObject, CSS2DRenderer } from 'three/addons/renderers/CSS2DRenderer.js';
 
 import type { Fight } from '../replay/fights.ts';
-import { cameraAt, SHOULDER_FOV } from '../replay/zoom.ts';
+import { cameraAt, verticalFov } from '../replay/zoom.ts';
 import { isStanding } from '../replay/sample.ts';
 import { heroTimeline } from '../replay/timeline.ts';
 import { createHeroModel, createObjectiveModel, grounded, HERO_ORDER, XRAY_ORDER } from './heroModel.ts';
@@ -34,7 +34,7 @@ export const MAP_EXTENT = 11000;
 
 const FOLLOW_DISTANCE = 1800;
 // Behind a hero the camera sees down streets but not across the whole map; haze hides where drawing stops.
-const SHOULDER_HAZE: [number, number] = [6000, 15000];
+const SHOULDER_HAZE: [number, number] = [900, 9300];
 const OVERVIEW_HAZE: [number, number] = [30000, 120000];
 const OVERVIEW_FAR = 200000;
 // Behind a hero's shoulder, other heroes' labels show within this range, about as far as they can be made out.
@@ -58,9 +58,9 @@ const FAST_RUN = 180;
 // Longer gaps are a hidden tab or a pause, not a slow frame.
 const STALLED = 250;
 const ORBIT_FOV = 50;
-// Golden hour, top to bottom of the screen; the fog fades into the horizon.
-const SKY: [number, string][] = [[0, '#7d9bb4'], [0.45, '#b9c3c4'], [0.75, '#e3c39a']];
-const HORIZON = '#e3c39a';
+// The fog fades into the horizon.
+const SKY: [number, string][] = [[0, '#263559'], [0.45, '#726987'], [0.75, '#b77c65']];
+const HORIZON = '#776c83';
 // Ambient occlusion reach and depth tolerance, in Source units (inches).
 const AO_RADIUS = 90;
 const AO_THICKNESS = 60;
@@ -130,9 +130,9 @@ export function createView(container: HTMLElement, replay: Replay, fights: Fight
   const environment = new THREE.PMREMGenerator(renderer).fromScene(new RoomEnvironment(), 0.04);
   scene.environment = environment.texture;
   // It lights the map's materials too, evenly from all sides: much more and the sun's shading is lost.
-  scene.environmentIntensity = 0.19;
-  scene.add(new THREE.HemisphereLight('#c3dafa', '#735446', 1.35));
-  const sun = new THREE.DirectionalLight('#ffdda9', 3.6);
+  scene.environmentIntensity = 0.12;
+  scene.add(new THREE.HemisphereLight('#91afff', '#91634e', 0.93));
+  const sun = new THREE.DirectionalLight('#ffcf99', 1.45);
   const sunDirection = new THREE.Vector3(0.7, 0.55, 0.35).normalize();
   sun.castShadow = true;
   sun.shadow.mapSize.set(SHADOW_MAP, SHADOW_MAP);
@@ -372,7 +372,7 @@ export function createView(container: HTMLElement, replay: Replay, fights: Fight
     const hero = heroes[followed];
     const { state } = hero.timeline;
     const view = cameraAt(hero.hero, state.health ? tick : -1, replay.tickRate);
-    const fov = THREE.MathUtils.radToDeg(2 * Math.atan(Math.tan(THREE.MathUtils.degToRad(view.fov / 2)) * 3 / 4));
+    const fov = verticalFov(view.fov);
     // Preserve the shoulder and reticle together on tall screens without shifting the sightline.
     const framing = THREE.MathUtils.clamp(camera.aspect / 0.9, 0.45, 1);
     if (camera.fov !== fov || camera.zoom !== framing) {
@@ -405,10 +405,11 @@ export function createView(container: HTMLElement, replay: Replay, fights: Fight
       hero.xrayMaterial.visible = overlays && (!close || index !== followed);
     });
     hiddenCables.visible = overlays && !close;
+    cableMaterial.color.setScalar(close ? 3.5 : 1);
     hits.material.linewidth = close ? 1.25 : 2.5;
     bloom.enabled = close;
     camera.zoom = 1;
-    camera.fov = close ? SHOULDER_FOV : ORBIT_FOV;
+    camera.fov = close ? verticalFov() : ORBIT_FOV;
     [fog.near, fog.far] = close ? SHOULDER_HAZE : OVERVIEW_HAZE;
     camera.far = fog.far;
     camera.updateProjectionMatrix();
@@ -416,8 +417,6 @@ export function createView(container: HTMLElement, replay: Replay, fights: Fight
   }
   const orbitFocus = new THREE.Vector2();
   const shoulderCut = new THREE.Vector2();
-  const cutaway = orbitCutaway(orbitFocus);
-  const propCutaway = orbitCutaway(orbitFocus, shoulderCut);
   let currentMap: THREE.Object3D | null = null;
 
   const damageAt = damageTimeline(replay);
@@ -590,6 +589,8 @@ export function createView(container: HTMLElement, replay: Replay, fights: Fight
       // The map never moves, so its matrices are worked out once rather than every frame.
       map.updateWorldMatrix(true, true);
       map.matrixWorldAutoUpdate = false;
+      const cutaway = orbitCutaway(orbitFocus, undefined, map.userData.snow);
+      const propCutaway = orbitCutaway(orbitFocus, shoulderCut);
       map.traverse((object) => {
         if (!(object instanceof THREE.Mesh)) return;
         object.castShadow = object.receiveShadow = object.material.depthWrite;

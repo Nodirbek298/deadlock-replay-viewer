@@ -62,24 +62,34 @@ export function createHud(root: HTMLElement, replay: Replay, onSelect: (hero: nu
     const hp = el('i', 'hp');
     const fill = hp.appendChild(el('i'));
     const timer = el('span', 'respawn');
-    button.append(image(`game/icons/heroes/${hero.heroId}_top.webp`, hero.hero), timer, hp);
+    const worth = el('span', 'net-worth');
+    const face = el('span', 'portrait-face');
+    face.append(image(`game/icons/heroes/${hero.heroId}_top.webp`, hero.hero), timer, hp);
+    button.append(face, worth);
     button.addEventListener('click', () => onSelect(index));
-    return { button, fill, timer };
+    return { button, fill, timer, worth, hero };
   });
   const teamSouls = [0, 1].map(() => el('output', 'team-souls'));
   const clock = el('output', 'match-clock');
+  const score = el('div', 'score');
+  score.append(clock);
   const sides = [0, 1].map((team) => {
     const side = el('div', `side team-${team}`);
     side.style.setProperty('--team', teamColor(team));
     const title = el('div', 'team');
-    title.append(el('span', '', TEAM_NAMES[team]), teamSouls[team]);
+    title.style.setProperty('--team', teamColor(team));
+    title.title = TEAM_NAMES[team];
+    title.append(teamSouls[team], el('span', '', TEAM_NAMES[team]));
+    score.append(title);
     const row = el('div', 'portraits');
-    row.append(...portraits.filter((_, index) => heroes[index].team === team).map(({ button }) => button));
-    side.append(title, row);
+    row.append(...portraits.filter(({ hero }) => hero.team === team)
+      .sort((a, b) => (a.hero.slot ?? 0) - (b.hero.slot ?? 0))
+      .map(({ button }) => button));
+    side.append(row);
     return side;
   });
   const top = el('header', 'topbar');
-  top.append(sides[0], clock, sides[1]);
+  top.append(sides[0], score, sides[1]);
 
   const feed = el('ol', 'feed');
   let feedKey = '';
@@ -92,6 +102,8 @@ export function createHud(root: HTMLElement, replay: Replay, onSelect: (hero: nu
   const bar = el('div', 'bar');
   const barFill = bar.appendChild(el('i'));
   const barText = bar.appendChild(el('span'));
+  const health = barText.appendChild(el('b'));
+  const maximum = barText.appendChild(el('small'));
   const souls = el('output', 'souls');
   const ammo = el('output', 'ammo');
   const resources = el('div', 'resources');
@@ -99,7 +111,7 @@ export function createHud(root: HTMLElement, replay: Replay, onSelect: (hero: nu
   const slots = [0, 1, 2, 3].map(() => {
     const slot = el('div', 'ability');
     const cooldown = el('span', 'cooldown');
-    return { slot, cooldown, timers: [] as Cooldown[] };
+    return { slot, cooldown, label: '', timers: [] as Cooldown[] };
   });
   const abilities = el('div', 'abilities');
   abilities.append(...slots.map(({ slot }) => slot));
@@ -119,6 +131,7 @@ export function createHud(root: HTMLElement, replay: Replay, onSelect: (hero: nu
     if (index < 0) return;
     const hero = heroes[index];
     panel.style.setProperty('--team', teamColor(hero.team));
+    souls.title = hero.balance ? 'Spendable souls' : 'Net worth';
     card.replaceChildren(image(`game/icons/heroes/${hero.heroId}_top.webp`, hero.hero));
     name.textContent = hero.hero;
     player.textContent = hero.player;
@@ -127,7 +140,7 @@ export function createHud(root: HTMLElement, replay: Replay, onSelect: (hero: nu
       const ability = slotted[i];
       slot.slot.hidden = !ability;
       if (!ability) return;
-      slot.slot.title = names[ability] ?? ability;
+      slot.label = names[ability] ?? ability;
       slot.slot.replaceChildren(image(`game/icons/abilities/${ability}.webp`, names[ability] ?? ability), slot.cooldown);
       const duration = (cooldowns[i] ?? 0) * tickRate;
       slot.timers = hero.cooldowns?.[abilityId(ability)] ?? replay.casts
@@ -149,7 +162,9 @@ export function createHud(root: HTMLElement, replay: Replay, onSelect: (hero: nu
       heroes.forEach((hero, index) => {
         sampleHero(replay, hero, tick, state);
         if (hero.team === 0 || hero.team === 1) totals[hero.team] += state.souls;
-        const { button, fill, timer } = portraits[index];
+        const { button, fill, timer, worth } = portraits[index];
+        const net = formatSouls(state.souls);
+        if (worth.textContent !== net) worth.textContent = net;
         const dead = !state.health;
         button.classList.toggle('dead', dead);
         button.classList.toggle('selected', index === selected);
@@ -182,15 +197,20 @@ export function createHud(root: HTMLElement, replay: Replay, onSelect: (hero: nu
       if (selected < 0) return;
       const hero = heroes[selected];
       sampleHero(replay, hero, tick, state);
-      barFill.style.width = `${(100 * state.health) / Math.max(state.maxHealth, state.health, 1)}%`;
-      barText.textContent = `${state.health} / ${state.maxHealth}`;
-      souls.textContent = formatSouls(state.souls);
+      barFill.style.setProperty('--hp', `${(100 * state.health) / Math.max(state.maxHealth, state.health, 1)}%`);
+      health.textContent = String(state.health);
+      maximum.textContent = ` / ${state.maxHealth}`;
+      souls.textContent = formatSouls(hero.balance?.[sample] ?? state.souls);
       const clip = hero.ammo?.[sample] ?? -1;
       const transformed = hero.heroId === 80 && lastAtOrBefore(hero.alternateForm ?? [], tick)?.active;
       ammo.hidden = !state.health || clip < 0 || !!transformed;
       ammo.textContent = ammo.hidden ? '' : hero.moves[sample] & RELOAD ? `Reloading · ${clip}` : `${clip} ammo`;
-      for (const slot of slots) {
-        const last = lastAtOrBefore(slot.timers, tick);
+      for (const [i, slot] of slots.entries()) {
+        const locked = hero.unlocked !== undefined && !(hero.unlocked[sample] & (1 << i));
+        slot.slot.classList.toggle('locked', locked);
+        const title = locked ? `${slot.label} (Locked)` : slot.label;
+        if (slot.slot.title !== title) slot.slot.title = title;
+        const last = locked ? undefined : lastAtOrBefore(slot.timers, tick);
         const left = last ? last.ready - tick : 0;
         slot.slot.classList.toggle('cooling', left > 0);
         slot.slot.style.setProperty('--left', last && left > 0 ? String(Math.min(1, left / last.duration)) : '0');

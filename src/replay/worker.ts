@@ -17,6 +17,8 @@ self.onmessage = async ({ data: file }: MessageEvent<Blob>) => {
       replay.clock,
       ...replay.heroes.flatMap((h) => [h.pos, h.ang, h.motion, h.moves, h.health, h.maxHealth, h.souls]),
       ...replay.heroes.flatMap((h) => h.view ? [h.view] : []),
+      ...replay.heroes.flatMap((h) => h.balance ? [h.balance] : []),
+      ...replay.heroes.flatMap((h) => h.unlocked ? [h.unlocked] : []),
       ...replay.heroes.flatMap((h) => h.ammo ? [h.ammo] : []),
       ...replay.heroes.flatMap((h) => h.stridePhase ? [h.stridePhase] : []),
       ...replay.units.map((unit) => unit.pos),

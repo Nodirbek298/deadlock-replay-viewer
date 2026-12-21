@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 
 import { heroTimeline } from '../src/replay/timeline.ts';
-import { cameraAt, recordCamera } from '../src/replay/zoom.ts';
+import { cameraAt, recordCamera, verticalFov } from '../src/replay/zoom.ts';
 import type { CameraTrack, HeroTrack, Replay } from '../src/replay/types.ts';
 
 export function checkCamera() {
@@ -37,23 +37,25 @@ export function checkCamera() {
     action: 0, priority: 1, contextSymbolId: 1, param: 2, ...op,
   } as Parameters<typeof recordCamera>[1], tick, 64);
   const base = at(-1);
-  assert.deepEqual([base.back, base.right, base.up], [150, 40, 14]);
+  assert.deepEqual(base, { back: 140, right: 38, up: 8, fov: 100 });
+  const focalPixels = 540 / Math.tan(verticalFov() * Math.PI / 360);
+  assert.ok(Math.abs(focalPixels - 604) < 1, '1080p spectator projection');
   send(0, { relativeValues: true, lerp: { endFloat: 100, duration: 0.5 } });
   send(0, { maintain: { duration: 1 } });
   send(0, { spring: { springStrength: 10 } });
   send(0, { param: 5, relativeValues: true, spring: { targetFloat: 100, springStrength: 20 } });
   send(0, { param: 6, approach: { approachFloat: -50, speed: 300 } });
-  assert.equal(at(16).back, 200);
-  assert.equal(at(40).back, 250);
-  assert.ok(at(40).up > 113);
+  assert.equal(at(16).back, base.back + 50);
+  assert.equal(at(40).back, base.back + 100);
+  assert.ok(at(40).up > base.up + 99);
   assert.equal(at(40).right, -50);
-  assert.ok(at(120).back < 153);
-  assert.equal(at(32).back, 250, 'rewind a queued camera move');
+  assert.ok(at(120).back < base.back + 3);
+  assert.equal(at(32).back, base.back + 100, 'rewind a queued camera move');
   send(128, { action: 2 });
   assert.deepEqual(at(144), base);
   send(144, { delay: 0.5, lerp: { endFloat: 500, duration: 0.125 } });
   send(152, { action: 2 });
-  assert.equal(at(200).back, 150, 'a canceled windup cannot move the camera');
+  assert.equal(at(200).back, base.back, 'a canceled windup cannot move the camera');
   send(208, { param: 3, relativeValues: true, approach: { approachFloat: 5, speed: 50 } });
   send(216, { param: 3, priority: 2, contextSymbolId: 3, relativeValues: true, spring: { targetFloat: -40, springStrength: 40 } });
   assert.equal(at(216).fov, base.fov + 5);

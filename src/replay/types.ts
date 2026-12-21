@@ -27,6 +27,8 @@ export interface HeroTrack {
   heroId: number;
   hero: string;
   team: Team;
+  /** Zero-based portrait order within this team, independent of the replay hero index. */
+  slot?: number;
   /** x, y, z per sample, in Source units with Z up. */
   pos: Float32Array;
   /** Eye pitch, yaw per sample, in degrees. */
@@ -44,6 +46,10 @@ export interface HeroTrack {
   maxHealth: Uint16Array;
   /** Souls earned so far (net worth), per sample. */
   souls: Uint32Array;
+  /** Spendable souls per sample, excluding purchases. */
+  balance?: Uint32Array;
+  /** Learned signature abilities per sample, one bit per HUD slot. */
+  unlocked?: Uint8Array;
   /** Rounds in the current magazine, or -1 when unavailable. */
   ammo?: Int16Array;
   /** Cable contact relative to the pawn, in forward, left and up Source units. */

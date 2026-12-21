@@ -115,6 +115,8 @@ interface TrackBuilder {
   heroId: number;
   hero: string;
   team: Team;
+  lane: number;
+  slot?: number;
   pos: number[];
   ang: number[];
   view: number[];
@@ -124,6 +126,9 @@ interface TrackBuilder {
   health: number[];
   maxHealth: number[];
   souls: number[];
+  balance?: number[];
+  unlocked: number[];
+  knownSlots: number;
   ammo: number[];
   moves: number[];
   ziplineOffset?: [number, number, number];
@@ -159,8 +164,6 @@ export const deademParser: ReplayParser = {
         'CCitadelPlayerController',
         'CCitadelPlayerPawn',
         'CCitadelZipLineNode',
-        'CCitadel_Werewolf_Transformation',
-        'CAbility_Werewolf_Frenzy',
         ...Object.keys(MOVEMENT),
         'CNPC_Trooper',
         ...Object.keys(OBJECTIVE_KINDS),
@@ -169,7 +172,8 @@ export const deademParser: ReplayParser = {
     // Each hero has different weapon, ability and projectile classes.
     const filter = configuration as unknown as { _entityClassFilter: (name: string) => boolean };
     const listed = filter._entityClassFilter;
-    filter._entityClassFilter = (name) => listed(name) || name.includes('Projectile') || name.startsWith('CCitadel_Ability_');
+    filter._entityClassFilter = (name) => listed(name) || name.includes('Projectile') ||
+      name.startsWith('CCitadel_Ability_') || name.startsWith('CAbility_') || name.startsWith('CCitadel_Werewolf_');
     const parser = new Parser(configuration, Logger.CONSOLE_WARN);
     const demo = parser.getDemo();
 
@@ -340,6 +344,7 @@ export const deademParser: ReplayParser = {
             heroId,
             hero: HERO_NAMES[heroId] ?? `Hero ${heroId}`,
             team,
+            lane: controller.getField<number>('m_nOriginalLaneAssignment') ?? 0,
             pos: new Array(n * 3).fill(0),
             ang: new Array(n * 2).fill(0),
             view: new Array(n * 3).fill(0),
@@ -349,6 +354,8 @@ export const deademParser: ReplayParser = {
             health: new Array(n).fill(0),
             maxHealth: new Array(n).fill(0),
             souls: new Array(n).fill(0),
+            unlocked: new Array(n).fill(0),
+            knownSlots: 0,
             ammo: new Array(n).fill(-1),
             moves: new Array(n).fill(0),
             meshGroups: [],
@@ -384,6 +391,9 @@ export const deademParser: ReplayParser = {
         track.health.push(alive ? (controller.getField<number>('m_PlayerDataGlobal.m_iHealth') ?? 0) : 0);
         track.maxHealth.push(controller.getField<number>('m_PlayerDataGlobal.m_iHealthMax') ?? 0);
         track.souls.push(controller.getField<number>('m_PlayerDataGlobal.m_iGoldNetWorth') ?? 0);
+        const gold = controller.getField<number>('m_PlayerDataGlobal.m_iGold');
+        if (gold !== undefined && !track.balance) track.balance = new Array(n).fill(0);
+        track.balance?.push(Math.max(0, gold ?? track.balance.at(-1) ?? 0));
         const flags = pawn.getField<number>('m_fFlags') ?? 0;
         let moves = movements.get(pawn.handle) ?? 0;
         if ((moves & ZIPLINE) && !track.ziplineOffset) {
@@ -399,12 +409,20 @@ export const deademParser: ReplayParser = {
         let weapon = demo.getEntityByHandle(pawn.getField<number>('m_CCitadelAbilityComponent.m_hSelectedAbility')!);
         // A selected spell can mask the primary weapon while its reload continues.
         const findWeapon = weapon?.getField('m_iClip') === undefined && !weapon?.getField('m_bInReload');
+        // A trigger or transformation can temporarily replace a learned ability.
+        let unlocked = track.unlocked.at(-1) ?? 0;
         for (const handle of pawn.getField<number[]>('m_CCitadelAbilityComponent.m_vecAbilities') ?? []) {
           const ability = demo.getEntityByHandle(handle);
           if (!ability) continue;
           const slot = ability.getField<number>('m_eAbilitySlot');
           if (slot === 42 && findWeapon) weapon = ability;
           if (slot !== undefined && slot >= 0 && slot <= 7) {
+            const rank = ability.getField<number>('m_nUpgradeInfo');
+            if (rank !== undefined && slot % 2 === 0) {
+              const bit = 1 << (slot / 2);
+              track.knownSlots |= bit;
+              if (rank & 0x10000) unlocked |= bit;
+            }
             recordCooldown(track.cooldowns, ability, n * TICKS_PER_SAMPLE, now, dt / TICKS_PER_SAMPLE);
             const field = ability.class.name === 'CCitadel_Werewolf_Transformation' ? 'm_bIsTransformed'
               : ability.class.name === 'CCitadel_Ability_Priest_WeaponSwap' ? 'm_bToggleState' : undefined;
@@ -416,6 +434,7 @@ export const deademParser: ReplayParser = {
             }
           }
         }
+        track.unlocked.push(unlocked);
         if (windup?.getField('m_bInCastDelay')) moves |= WINDUP;
         if (channel?.getField('m_bChanneling')) moves |= CHANNEL;
         const clip = weapon?.getField<number>('m_iClip') ?? NaN;
@@ -445,6 +464,8 @@ export const deademParser: ReplayParser = {
         track.health.push(0);
         track.maxHealth.push(0);
         track.souls.push(n ? track.souls[n - 1] : 0);
+        track.balance?.push(track.balance.at(-1) ?? 0);
+        track.unlocked.push(track.unlocked.at(-1) ?? 0);
         track.ammo.push(-1);
         track.moves.push(ON_GROUND);
         loading.delete(track);
@@ -564,12 +585,16 @@ export const deademParser: ReplayParser = {
       }
       for (const [projectile, id] of projectileIds) projectile.ability = abilityNames.get(id) || undefined;
 
+      const portraits = [...trackByController].sort(([i, a], [j, b]) => a.lane - b.lane || i - j);
+      const nextSlot = [0, 0];
+      for (const [, hero] of portraits) hero.slot = nextSlot[hero.team]++;
+
       return {
         tickRate: demo.server.tickRate,
         ticksPerSample: TICKS_PER_SAMPLE,
         sampleCount: clock.length,
         clock: new Float32Array(clock),
-        heroes: tracks.map((track) => ({
+        heroes: tracks.map(({ lane, knownSlots, ...track }) => ({
           ...track,
           pos: new Float32Array(track.pos),
           ang: new Float32Array(track.ang),
@@ -580,6 +605,8 @@ export const deademParser: ReplayParser = {
           health: new Uint16Array(track.health),
           maxHealth: new Uint16Array(track.maxHealth),
           souls: new Uint32Array(track.souls),
+          balance: track.balance && new Uint32Array(track.balance),
+          unlocked: knownSlots === 15 ? new Uint8Array(track.unlocked) : undefined,
           ammo: new Int16Array(track.ammo),
           moves: new Uint16Array(track.moves),
         })),

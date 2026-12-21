@@ -26,6 +26,7 @@ import { createShots, matchImpacts } from '../src/viewer/shots.ts';
 import { checkFlights } from './flightCheck.ts';
 import { checkHits } from './hitCheck.ts';
 import { checkTroopers } from './trooperCheck.ts';
+import { checkLocomotion } from './locomotionCheck.ts';
 import { checkCamera } from './cameraCheck.ts';
 import { checkModels, checkSeeks } from './poses.ts';
 
@@ -160,6 +161,7 @@ for (const mask of [undefined, 43n, 51n, 75n, 43n, 51n, undefined]) {
   equip({ ...equipment.pose, meshMask: mask, sinceDeath: Infinity });
   assert.deepEqual(items.map((item) => item.visible), [mask === 51n, mask === 75n, mask === 75n, true, false, false, false]);
 }
+checkLocomotion();
 checkCamera();
 await checkTroopers();
 const timeline = heroTimeline({ ...synthetic, casts: events }, 0);

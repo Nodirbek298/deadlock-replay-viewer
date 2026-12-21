@@ -32,7 +32,8 @@ export function strideOffsets(hero: HeroTrack, duration: number, sampleSeconds: 
 }
 
 export function createLocomotion(hero: HeroTrack, sampleSeconds: number, actions: Map<string, THREE.AnimationAction>) {
-  const runs = DIRECTIONS.map((dir) => actions.get(`run_${dir}`) ?? actions.get('idle'));
+  const idle = actions.get('idle');
+  const runs = DIRECTIONS.map((dir) => actions.get(`run_${dir}`) ?? idle);
   const strideLength = actions.get('run_n')?.getClip().duration || 0.6;
   const { motion, moves, health } = hero;
   const offsets = strideOffsets(hero, strideLength, sampleSeconds);
@@ -43,12 +44,23 @@ export function createLocomotion(hero: HeroTrack, sampleSeconds: number, actions
   const zipline = actions.get('zipline');
   const mode = (flags: number) => {
     if (zipline && (flags & ZIPLINE)) return ZIPLINE;
-    if (flags & MANTLE) return MANTLE;
+    if (flags & MANTLE) return 0;
     if (slide && (flags & SLIDE)) return SLIDE;
     return flags & ON_GROUND;
   };
-  for (let i = 1; i < moves.length; i++) {
-    started[i] = !health[i - 1] || mode(moves[i]) !== mode(moves[i - 1]) ? i : started[i - 1];
+  const span = FADE / sampleSeconds;
+  const previous = new Map<number, number>();
+  for (let i = 0; i < moves.length; i++) {
+    if (!health[i]) {
+      previous.clear();
+      continue;
+    }
+    // A clip has one clock, even when a second use overlaps its fade-out.
+    const current = mode(moves[i]);
+    if (current === ON_GROUND) continue;
+    const last = previous.get(current);
+    started[i] = last !== undefined && i - last - 1 < span ? started[last] : i;
+    previous.set(current, i);
   }
 
   return ({ sample, seconds, melee, sinceDeath }: HeroPose, fall: number) => {
@@ -57,17 +69,17 @@ export function createLocomotion(hero: HeroTrack, sampleSeconds: number, actions
     const stride = THREE.MathUtils.lerp(motion[a * 4 + 3], motion[b * 4 + 3], sample - a);
     const offset = offsets ? THREE.MathUtils.lerp(offsets[a], offsets[b], sample - a) : 0;
     const phase = (stride / strideLength + offset) % 1;
-    const span = FADE / sampleSeconds;
     let lean = 0;
     let twist = 0;
     let guard = 0;
     let windup = 0;
     let channel = 0;
     let reload = 0;
+    let j = a;
     for (let i = a; i > sample - span - 1; i--) {
+      if (i === j - 1 && health[i]) j = i;
       const share = (Math.min(sample, i + 1) - Math.max(sample - span, i)) / span;
       if (share <= 0) continue;
-      const j = i < 0 || !health[i] ? a : i;
       const forward = motion[j * 4 + 1];
       const left = motion[j * 4 + 2];
       const speed = Math.hypot(forward, left);
@@ -90,16 +102,14 @@ export function createLocomotion(hero: HeroTrack, sampleSeconds: number, actions
         lean += weight * 25 * forward / Math.max(1, speed);
         twist += weight * 18 * left / Math.max(1, speed);
       }
-      if (current === MANTLE) {
-        add(air ?? actions.get('idle'), weight, elapsed);
-        lean += 24 * weight;
-      } else if (current === SLIDE) {
+      if (current === SLIDE) {
         add(slide, weight, elapsed);
       } else if (current !== ON_GROUND) {
-        add(air ?? actions.get('idle'), weight, elapsed);
-        if (!air) lean += 9 * weight;
+        add(air ?? idle, weight, air ? elapsed : seconds);
+        if (flags & MANTLE) lean += 24 * weight;
+        else if (!air) lean += 9 * weight;
       } else if (speed < IDLE_BELOW) {
-        add(actions.get('idle'), weight, seconds);
+        add(idle, weight, seconds);
         if (flags & DUCKED) lean += 18 * weight;
       } else {
         const fast = (flags & SPRINT) && !(flags & DASH) ? THREE.MathUtils.smoothstep(forward / speed, 0.65, 0.9) : 0;
@@ -109,7 +119,7 @@ export function createLocomotion(hero: HeroTrack, sampleSeconds: number, actions
         const lo = Math.floor(sector);
         for (const k of [lo, lo + 1]) {
           const run = runs[k % 8];
-          add(run, weight * (sprint ? 1 - fast : 1) * (1 - Math.abs(sector - k)), phase * (run?.getClip().duration ?? 0));
+          add(run, weight * (sprint ? 1 - fast : 1) * (1 - Math.abs(sector - k)), run === idle ? seconds : phase * (run?.getClip().duration ?? 0));
         }
       }
     }

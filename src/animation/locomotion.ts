@@ -9,6 +9,8 @@ import { add } from './clips.ts';
 const IDLE_BELOW = 60;
 const FADE = 0.15;
 const DIRECTIONS = ['n', 'nw', 'w', 'sw', 's', 'se', 'e', 'ne'];
+// Planted feet in these bundled rigs move opposite the named rear diagonals.
+const REVERSED_DIAGONALS = new Set([12, 18, 20, 25, 35, 58, 65]);
 
 // Match repeated native phases gradually. A missing frame or a loop boundary must never reverse a stride.
 export function strideOffsets(hero: HeroTrack, duration: number, sampleSeconds: number) {
@@ -39,6 +41,9 @@ export function strideOffsets(hero: HeroTrack, duration: number, sampleSeconds: 
 export function createLocomotion(hero: HeroTrack, sampleSeconds: number, actions: Map<string, THREE.AnimationAction>) {
   const idle = actions.get('idle');
   const runs = DIRECTIONS.map((dir) => actions.get(`run_${dir}`) ?? idle);
+  if (REVERSED_DIAGONALS.has(hero.heroId) && actions.has('run_sw') && actions.has('run_se')) {
+    [runs[3], runs[5]] = [runs[5], runs[3]];
+  }
   const strideLength = actions.get('run_n')?.getClip().duration || 0.6;
   const { motion, moves, health } = hero;
   const offsets = strideOffsets(hero, strideLength, sampleSeconds);

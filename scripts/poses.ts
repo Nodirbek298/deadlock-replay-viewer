@@ -108,7 +108,8 @@ export async function checkModels(runner: HeroTrack) {
   const position = new THREE.Vector3();
   const top = new THREE.Vector3();
   for (const file of files) {
-    const gltf = await model(parseInt(file, 10));
+    hero.heroId = parseInt(file, 10);
+    const gltf = await model(hero.heroId);
     const { scene, animations } = gltf;
     scene.updateMatrixWorld(true);
     const dress = scene.getObjectByName('geistghost_4');
@@ -251,7 +252,11 @@ export async function checkModels(runner: HeroTrack) {
       assert.ok(rest.angleTo(arm.quaternion) > 0.01, file);
       recoils++;
     }
+    const ankles = ['ankle_L', 'ankle_R'].map((name) => scene.getObjectByName(name)!);
+    const feet = ankles.map(() => new THREE.Vector3());
+    const lastFeet = ankles.map(() => new THREE.Vector3());
     for (let d = 0; d < 8; d++) {
+      const travel = new THREE.Vector3();
       const angle = d * Math.PI / 4;
       motion[1] = 300 * Math.cos(angle);
       motion[2] = 300 * Math.sin(angle);
@@ -264,6 +269,16 @@ export async function checkModels(runner: HeroTrack) {
         if (frame) assert.ok(previous.distanceTo(position) < 0.4, `${file} broken stride, direction ${d}`);
         if (head) assert.ok(head.getWorldPosition(top).y > position.y, `${file} inverted pose, direction ${d}`);
         previous.copy(position);
+        if (d === 3 || d === 5) {
+          ankles.forEach((bone, i) => bone.getWorldPosition(feet[i]));
+          const planted = feet[0].y < feet[1].y ? 0 : 1;
+          if (frame) travel.add(lastFeet[planted]).sub(feet[planted]);
+          feet.forEach((foot, i) => lastFeet[i].copy(foot));
+        }
+      }
+      // Hovering rigs have no measurable planted-foot travel.
+      if (Math.hypot(travel.x, travel.z) > 0.5) {
+        assert.ok(travel.z < 0 && travel.x * motion[2] > 0, `${file} wrong rear diagonal ${d}`);
       }
     }
     const weapon = createWeaponMotion(scene);

@@ -604,6 +604,7 @@ export function createView(container: HTMLElement, replay: Replay, fights: Fight
 
     dispose() {
       disposed = true;
+      this.setMap(null);
       resize.disconnect();
       controls.dispose();
       composer.dispose();

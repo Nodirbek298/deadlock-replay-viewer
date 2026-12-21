@@ -48,13 +48,22 @@ let shoulder = true;
 
 const el = (tag: string, text = '') => Object.assign(document.createElement(tag), { textContent: text });
 
-function load(file: File) {
+function stopWorker() {
   worker?.terminate();
+  worker = undefined;
+}
+
+function load(file: File) {
+  stopWorker();
   setClean(false);
   view?.dispose();
-  view = playback = undefined;
+  view = playback = drawHud = drawMinimap = undefined;
+  hud.replaceChildren();
+  markers.replaceChildren();
+  tap = undefined;
   worker = new Worker(new URL('./replay/worker.ts', import.meta.url), { type: 'module' });
   const fail = (message: string) => {
+    stopWorker();
     document.body.dataset.state = 'empty';
     status.textContent = `Could not read ${file.name}: ${message}`;
   };
@@ -71,7 +80,7 @@ function load(file: File) {
 }
 
 function start(replay: Replay) {
-  worker?.terminate();
+  stopWorker();
   playback = new Playback(replay);
   selected = -1;
   document.body.dataset.camera = 'orbit';
@@ -86,6 +95,7 @@ function start(replay: Replay) {
   drawMinimap = createMinimap(minimap, replay, fights);
   drawHud = createHud(hud, replay, select);
   buildMarkers(playback, fights);
+  updateReview(playback);
   playback.toggle();
 }
 
@@ -158,7 +168,7 @@ function setClean(clean: boolean) {
 }
 
 function updateReview(player: Playback) {
-  const { tick, loopStart, loopEnd, lastTick } = player;
+  const { reviewTick, loopStart, loopEnd, lastTick } = player;
   const label = loopStart === undefined ? 'Review' : loopEnd === undefined ? 'Loop…' : 'Loop';
   if (review.textContent !== label) review.textContent = label;
   loop.hidden = loopStart === undefined;
@@ -167,9 +177,9 @@ function updateReview(player: Playback) {
     loop.style.width = (100 * ((loopEnd ?? loopStart) - loopStart)) / lastTick + '%';
   }
   if (!tools.matches(':popover-open')) return;
-  tickReadout.textContent = `Tick ${Math.floor(tick)} / ${lastTick}`;
-  markIn.disabled = tick === lastTick;
-  markOut.disabled = loopStart === undefined || tick <= loopStart;
+  tickReadout.textContent = `Tick ${reviewTick} / ${lastTick}`;
+  markIn.disabled = reviewTick === lastTick;
+  markOut.disabled = loopStart === undefined || reviewTick <= loopStart;
   clearLoop.disabled = loopStart === undefined;
   const description = loopStart === undefined ? 'Set a start and end to repeat a section.'
     : loopEnd === undefined ? `Start at tick ${loopStart}. Seek ahead to set an end.`
@@ -182,7 +192,7 @@ function frame(now: number) {
   if (!playback || !view || !drawMinimap) return;
 
   const tick = playback.advance(now, Number(speed.value));
-  scrub.value = String(tick);
+  scrub.value = String(playback.reviewTick);
   const symbol = playback.playing ? '❚❚' : '▶';
   if (playButton.textContent !== symbol) playButton.textContent = symbol;
   view.update(tick);

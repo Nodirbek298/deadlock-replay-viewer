@@ -33,17 +33,21 @@ export class Playback {
     this.seek(direction < 0 ? Math.ceil(this.tick) - 1 : Math.floor(this.tick) + 1);
   }
 
+  get reviewTick() {
+    return Math.floor(this.tick);
+  }
+
   markIn() {
     if (this.tick === this.lastTick) return;
-    this.loopStart = Math.floor(this.tick);
+    this.loopStart = this.reviewTick;
     this.loopEnd = undefined;
   }
 
   markOut() {
-    const end = Math.ceil(this.tick);
+    const end = this.reviewTick;
     if (this.loopStart === undefined || end <= this.loopStart) return;
     this.loopEnd = end;
-    if (this.playing) this.seek(this.loopStart);
+    this.seek(this.playing ? this.loopStart : end);
   }
 
   clearLoop() {

@@ -137,13 +137,16 @@ for (const speed of [0.25, 0.5, 1, 2, 4, 8]) {
   player.step(-1);
   assert.equal(player.playing, false);
   assert.equal(player.tick, 2);
+  player.seek(2.5);
   player.markIn();
   player.markOut();
-  assert.equal(player.loopEnd, undefined, 'ignore empty loops');
+  assert.equal(player.loopEnd, undefined, 'the same displayed tick cannot start and end a loop');
   player.seek(5.25);
   player.step(1);
   assert.equal(player.tick, 6);
+  player.seek(6.8);
   player.markOut();
+  assert.equal(player.tick, 6, 'paused end snaps to the selected tick');
   player.toggle();
   assert.equal(player.tick, 2, 'play from loop end restarts at the first tick');
   assert.equal(player.advance(0, 1), 2);

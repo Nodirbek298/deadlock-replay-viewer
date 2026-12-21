@@ -20,8 +20,10 @@ import { orbitCutaway, prepareMapMesh } from '../src/viewer/map.ts';
 import { createWalls } from '../src/viewer/walls.ts';
 import { createEquipment, meshGroupBit } from '../src/viewer/equipment.ts';
 import { footContacts, grounded } from '../src/viewer/heroModel.ts';
+import { damageTimeline } from '../src/viewer/damage.ts';
 import { createHits } from '../src/viewer/hits.ts';
 import { createShots } from '../src/viewer/shots.ts';
+import { checkHits } from './hitCheck.ts';
 import { checkCamera } from './cameraCheck.ts';
 import { checkModels, checkSeeks } from './poses.ts';
 
@@ -482,6 +484,19 @@ assert.equal(names.get(0), undefined);
 const world = new THREE.Group();
 const actors = [0, 1].map(() => ({ group: new THREE.Group(), model: null }));
 actors[1].group.position.set(100, 0, 0);
+checkHits();
+const hit = { tick: 2, attacker: 1, victim: 0, damage: 18 };
+const damageAt = damageTimeline({ ...synthetic, heroes: [hero, hero], hits: [
+  hit, { ...hit, tick: 4, damage: 7 }, { ...hit, tick: 8, damage: 40 },
+] });
+assert.equal(damageAt(1).length, 0);
+assert.equal(damageAt(2)[0].age, 0, 'a new number starts at the actual hit time');
+assert.equal(damageAt(3)[0].amount, 18, 'no future damage leaks into the sum');
+assert.deepEqual(damageAt(4).map((n) => [n.amount, n.anchor.x]), [[25, 50]]);
+assert.deepEqual(damageAt(8).map((n) => [n.amount, n.anchor.x]), [[40, 5000], [25, 50]], 'teleport separates impacts');
+assert.equal(damageAt(66).length, 1, 'expired totals cannot shrink into a later partial sum');
+assert.equal(damageAt(72).length, 0);
+assert.equal(damageAt(3)[0].amount, 18, 'rewind rebuilds the exact partial sum');
 const beam = { tick: 0, attacker: 0, victim: 1, damage: 5, beam: 'drain' as const };
 const links = createHits({ ...synthetic, heroes: [hero, hero], hits: [beam, { ...beam, tick: 4 }] }, world, actors, () => '#fff');
 const lines = (world.children[0] as THREE.Mesh).geometry as THREE.InstancedBufferGeometry;

@@ -13,10 +13,11 @@ import { CSS2DObject, CSS2DRenderer } from 'three/addons/renderers/CSS2DRenderer
 
 import type { Fight } from '../replay/fights.ts';
 import { isStanding } from '../replay/sample.ts';
-import { firstAtOrAfter, heroTimeline } from '../replay/timeline.ts';
+import { heroTimeline } from '../replay/timeline.ts';
 import { createHeroModel, createObjectiveModel, grounded, HERO_ORDER, XRAY_ORDER } from './heroModel.ts';
 import type { HeroModel, ObjectiveModel } from './heroModel.ts';
-import { createHits } from './hits.ts';
+import { damageTimeline } from './damage.ts';
+import { createHits, hitPosition } from './hits.ts';
 import { createShots } from './shots.ts';
 import { createTroopers } from './troopers.ts';
 import { createVitals } from './vitals.ts';
@@ -78,9 +79,6 @@ const CHEST_HEIGHT = 110;
 const TROOPER_REACH = 150;
 // Straight pieces per zipline span.
 const CABLE_STEPS = 16;
-// Damage to a hero within one window shows as one number, which rises and fades over DAMAGE_SECONDS.
-const DAMAGE_WINDOW_SECONDS = 0.25;
-const DAMAGE_SECONDS = 1;
 const DAMAGE_RISE = 64;
 // Beside the hero's chest, clear of the label above its head.
 const DAMAGE_OFFSET = 34;
@@ -406,7 +404,6 @@ export function createView(container: HTMLElement, replay: Replay, fights: Fight
       hero.xrayMaterial.visible = !close || index !== followed;
     });
     hiddenCables.visible = !close;
-    hits.material.depthTest = close;
     hits.material.linewidth = close ? 1.25 : 2.5;
     bloom.enabled = close;
     camera.fov = close ? SHOULDER_FOV : ORBIT_FOV;
@@ -419,39 +416,25 @@ export function createView(container: HTMLElement, replay: Replay, fights: Fight
   const cutaway = orbitCutaway(orbitFocus);
   let currentMap: THREE.Object3D | null = null;
 
-  const totals = new Map<number, { victim: number; amount: number; age: number }>();
+  const damageAt = damageTimeline(replay);
   const screen = new THREE.Vector3();
 
   function drawDamage(tick: number) {
     const { clientWidth: width, clientHeight: height } = container;
     damage.clearRect(0, 0, width, height);
-    const span = DAMAGE_WINDOW_SECONDS * replay.tickRate;
-    const life = DAMAGE_SECONDS * replay.tickRate;
-    totals.clear();
-    for (let h = firstAtOrAfter(replay.hits, tick - life); h < replay.hits.length && replay.hits[h].tick <= tick; h++) {
-      const { victim, damage: amount, tick: at } = replay.hits[h];
-      const start = Math.floor(at / span) * span;
-      const key = victim * 1e7 + start;
-      const total = totals.get(key);
-      if (total) total.amount += amount;
-      else totals.set(key, { victim, amount, age: (tick - start) / life });
-    }
-
-    damage.font = '600 13px system-ui, sans-serif';
+    damage.font = '700 14px system-ui, sans-serif';
     damage.textAlign = 'center';
     damage.lineWidth = 3;
     damage.strokeStyle = 'rgb(0 0 0 / 0.7)';
-    for (const { victim, amount, age } of totals.values()) {
-      if (age < 0 || age > 1) continue;
-      heroes[victim].group.getWorldPosition(screen);
-      screen.y += CHEST_HEIGHT * heroes[victim].group.scale.z;
-      screen.project(camera);
-      if (screen.z > 1) continue;
+    for (const { hits: [hit], amount, age } of damageAt(tick)) {
+      hitPosition(replay, hit, CHEST_HEIGHT * heroes[hit.victim].group.scale.z, screen);
+      world.localToWorld(screen).project(camera);
+      if (Math.abs(screen.z) > 1) continue;
       const x = ((screen.x + 1) / 2) * width + DAMAGE_OFFSET;
       const y = ((1 - screen.y) / 2) * height - age * DAMAGE_RISE;
       const text = String(Math.round(amount));
-      damage.globalAlpha = 1 - age;
-      damage.fillStyle = teamColor(1 - replay.heroes[victim].team);
+      damage.globalAlpha = 1 - THREE.MathUtils.smoothstep(age, 0.35, 1);
+      damage.fillStyle = teamColor(replay.heroes[hit.attacker].team);
       damage.strokeText(text, x, y);
       damage.fillText(text, x, y);
     }

@@ -7,7 +7,7 @@ import { clone } from 'three/addons/utils/SkeletonUtils.js';
 import { bindCloth, createClothCollision } from '../animation/cloth.ts';
 import { createEquipment } from './equipment.ts';
 import { heroAnimator, OVERLAY_WEIGHT } from '../animation/animator.ts';
-import { prepareClip, REFERENCE_RIG, sharedClips } from '../animation/clips.ts';
+import { needsFall, prepareClip, REFERENCE_RIG, sharedClips } from '../animation/clips.ts';
 import type { HeroPose } from '../replay/timeline.ts';
 import { MANTLE, ON_GROUND, ZIPLINE } from '../replay/types.ts';
 import type { HeroTrack, Team } from '../replay/types.ts';
@@ -222,7 +222,7 @@ export async function createHeroModel(hero: HeroTrack, sampleSeconds: number, sc
     object.add(ghost);
   }
 
-  const complete = ['death', 'shoot'].every((name) => gltf.animations.some((clip) => clip.name === name));
+  const complete = !needsFall(gltf.animations) && gltf.animations.some((clip) => clip.name === 'shoot');
   const reference = complete ? null : await load(`game/heroes/${REFERENCE_RIG}.glb`);
   const clips = reference ? sharedClips(model, gltf.animations, reference) : gltf.animations;
   const animate = heroAnimator(model, clips, hero, sampleSeconds);

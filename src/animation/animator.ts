@@ -24,17 +24,27 @@ export function heroAnimator(model: THREE.Object3D, clips: THREE.AnimationClip[]
   const slide = actions.get('slide');
   const zipline = actions.get('zipline');
   const ride = zipline && createZiplineGrip(model, hero, zipline);
-  for (const action of actions.values()) action.play();
   const gestures = createGestures(model);
   const move = createLocomotion(hero, sampleSeconds, actions);
   const spine = model.getObjectByName('spine_1') ?? model.getObjectByName('spine_0');
   const pivot = model.getObjectByName('root_motion')?.children.find((bone) => bone.name === 'weaponPivot');
   const pivotBase = pivot?.quaternion.clone();
   const pivotPosition = pivot?.position.clone();
-  const hand = model.getObjectByName('hand_R');
-  const grip = pivot?.getObjectByName('weaponHand_R');
+  const grip = pivot?.getObjectByName('weaponHand_R') ?? pivot?.getObjectByName('weaponHand_L');
+  const hand = model.getObjectByName(grip?.name === 'weaponHand_L' ? 'hand_L' : 'hand_R');
   const held = grip?.parent?.name === 'weapon' && clips.some((clip) =>
     clip.name === 'idle' && clip.tracks.some((track) => track.name === 'weapon.position'));
+  const weapon = pivot?.getObjectByName('weapon');
+  const idle = actions.get('idle');
+  let restGrip: THREE.Vector3 | undefined;
+  if (hand && weapon && !held && idle && actions.has('death')) {
+    // Rigs without a grip marker still have a known contact point in their idle pose.
+    idle.play();
+    mixer.update(0);
+    restGrip = weapon.worldToLocal(hand.getWorldPosition(new THREE.Vector3()));
+    idle.stop();
+  }
+  for (const action of actions.values()) action.play();
   const wrist = new THREE.Vector3();
   const handle = new THREE.Vector3();
   const center = new THREE.Vector3();
@@ -43,7 +53,7 @@ export function heroAnimator(model: THREE.Object3D, clips: THREE.AnimationClip[]
   const parent = new THREE.Quaternion();
   const angles = new THREE.Euler();
   if (spine) base.copy(spine.quaternion);
-  const death = actions.get('death');
+  const death = actions.get('settle') ?? actions.get('death');
   const shoot = actions.get('shoot');
   return (pose: HeroPose, size = 1) => {
     const { sample, seconds, pitch, turn, sinceShot, sinceCast, ability, sinceDeath } = pose;
@@ -116,11 +126,12 @@ export function heroAnimator(model: THREE.Object3D, clips: THREE.AnimationClip[]
       aim.multiply(parent).premultiply(parent.invert());
       spine.quaternion.premultiply(aim);
       // The grip lives outside the arm hierarchy, so independent clip blends can separate them.
-      if (held && pivot && hand && grip) {
+      if (pivot && hand && (held || (fall && restGrip))) {
         const root = pivot.parent!;
         root.worldToLocal(hand.getWorldPosition(wrist));
-        root.worldToLocal(grip.getWorldPosition(handle));
-        pivot.position.add(wrist.sub(handle));
+        if (held) grip!.getWorldPosition(handle);
+        else weapon!.localToWorld(handle.copy(restGrip!));
+        pivot.position.addScaledVector(wrist.sub(root.worldToLocal(handle)), held ? 1 : fall);
       }
     }
     gestures.attach(pose);

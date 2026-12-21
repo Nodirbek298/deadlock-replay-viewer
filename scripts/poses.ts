@@ -95,6 +95,7 @@ export async function checkModels(runner: HeroTrack) {
   let cycles = 0;
   let opaque = 0;
   let falls = 0;
+  let attached = 0;
   let recoils = 0;
   let mechanisms = 0;
   let grips = 0;
@@ -207,11 +208,40 @@ export async function checkModels(runner: HeroTrack) {
       animate(pose);
       collide?.(0);
     }
-    if (shared.some((clip) => clip.name === 'death')) {
+    if (shared.some((clip) => clip.name === 'death' || clip.name === 'settle')) {
       animate({ ...pose, sinceDeath: 1 });
       assert.ok(pelvis.getWorldPosition(position).y < 0.55, file);
       assert.ok(head && head.getWorldPosition(top).y > 0 && top.y < 0.9, file);
       falls++;
+    }
+    const weapons: [THREE.SkinnedMesh, number[]][] = [];
+    scene.traverse((mesh) => {
+      if (!(mesh instanceof THREE.SkinnedMesh)) return;
+      const { skinIndex } = mesh.geometry.attributes;
+      const gun = mesh.skeleton.bones.map((bone) => /^(weapon(_hand_[RL]|_bone(_[RL])?|_scale|_rear_handle_base|_trigger)?|pump|barrelCore_0|gun|rifle)$/.test(bone.name));
+      const vertices = [];
+      for (let i = 0; i < skinIndex.count; i++) if (gun[skinIndex.getX(i)]) vertices.push(i);
+      if (vertices.length > 30) weapons.push([mesh, vertices]);
+    });
+    const right = scene.getObjectByName('hand_R');
+    const left = scene.getObjectByName('hand_L') ?? right;
+    if (right && left && weapons.length) {
+      motion.fill(0);
+      for (const sinceDeath of [0.06, 0.2, 2.99, 0.2]) {
+        animate({ ...pose, seconds: 0, sinceDeath, sinceShot: Infinity });
+        scene.updateMatrixWorld(true);
+        const a = right.getWorldPosition(new THREE.Vector3());
+        const b = left.getWorldPosition(new THREE.Vector3());
+        let gap = Infinity;
+        for (const [mesh, vertices] of weapons) {
+          for (const i of vertices) {
+            mesh.localToWorld(mesh.getVertexPosition(i, position));
+            gap = Math.min(gap, position.distanceTo(a), position.distanceTo(b));
+          }
+        }
+        assert.ok(gap < 0.3, `${file} weapon ${gap}m from both hands at ${sinceDeath}s`);
+      }
+      attached++;
     }
     if (shared.some((clip) => clip.name === 'shoot')) {
       const arm = scene.getObjectByName('arm_upper_R')!;
@@ -301,6 +331,8 @@ export async function checkModels(runner: HeroTrack) {
       loops++;
     }
   }
+  assert.ok(attached > 0);
+  console.log(`${attached} weapon meshes checked through falls and rewind`);
   assert.ok(grips > 0);
   console.log(`${mechanisms} weapon mechanisms, ${grips} reload grips checked standing and running`);
   console.log(`${opaque} zero-alpha opaque materials restored`);

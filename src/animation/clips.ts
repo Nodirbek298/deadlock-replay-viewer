@@ -178,6 +178,14 @@ export function prepareSlide(model: THREE.Object3D, slide: THREE.AnimationClip) 
 // The bundled reference rig has an in-place fall and additive recoil.
 export const REFERENCE_RIG = 12;
 
+export function needsFall(clips: THREE.AnimationClip[]) {
+  const death = clips.find((clip) => clip.name === 'death');
+  if (!death) return true;
+  // Some launch clips end mid-tumble, before the ragdoll would take over.
+  const hips = death.tracks.find((t) => t.name === 'pelvis.position')?.values;
+  return !!hips && hips[hips.length - 2] > 0.6 && Math.abs(hips[hips.length - 1]) > 1;
+}
+
 export function sharedClips(model: THREE.Object3D, clips: THREE.AnimationClip[], reference: Pick<GLTF, 'scene' | 'animations'>) {
   const pelvis = model.getObjectByName('pelvis');
   const head = model.getObjectByName('head');
@@ -191,7 +199,8 @@ export function sharedClips(model: THREE.Object3D, clips: THREE.AnimationClip[],
 
   const result = clips.slice();
   for (const name of ['death', 'shoot']) {
-    if (clips.some((clip) => clip.name === name)) continue;
+    const native = clips.some((clip) => clip.name === name);
+    if (native && (name !== 'death' || !needsFall(clips))) continue;
     const source = reference.animations.find((clip) => clip.name === name);
     if (!source) continue;
     const clip = prepareClip(source);
@@ -208,7 +217,26 @@ export function sharedClips(model: THREE.Object3D, clips: THREE.AnimationClip[],
         tracks.push(track);
       }
     }
-    if (tracks.length) result.push(new THREE.AnimationClip(name, clip.duration, tracks, clip.blendMode));
+    if (!tracks.length) continue;
+    if (name === 'death') {
+      // Missing attachment tracks return to export-space offsets when locomotion fades out.
+      const idle = clips.find((clip) => clip.name === 'idle');
+      for (const track of idle?.tracks ?? []) {
+        const [joint, property] = track.name.split('.');
+        if (!joint.startsWith('weapon')) continue;
+        const mount = model.getObjectByName(joint);
+        if (!mount) continue;
+        const onHand = /^hand_[LR]$/.test(mount.parent?.name ?? '');
+        const grip = joint === 'weaponHand_R' && mount.parent?.name === 'weapon' && property === 'position'
+          && mount.position.length() > new THREE.Vector3().fromArray(track.values).length();
+        if (!onHand && !grip) continue;
+        const fixed = track.clone();
+        fixed.times = Float32Array.of(0);
+        fixed.values = track.values.slice(0, track.getValueSize());
+        tracks.push(fixed);
+      }
+    }
+    result.push(new THREE.AnimationClip(native ? 'settle' : name, clip.duration, tracks, clip.blendMode));
   }
   return result;
 }

@@ -246,7 +246,7 @@ export async function createHeroModel(hero: HeroTrack, sampleSeconds: number, sc
 
 export interface TrooperModel {
   object: THREE.Object3D;
-  animate(speed: number, sinceShot: number, seconds: number, stride: number): void;
+  animate(speed: number, sinceShot: number, seconds: number, stride: number, death: number): void;
 }
 
 /** Makes lane troopers of this team, written by scripts/export-assets.mjs to game/troopers/. */
@@ -255,14 +255,22 @@ export async function trooperFactory(team: Team): Promise<(() => TrooperModel) |
   return gltf && (() => createTrooperModel(gltf));
 }
 
-function createTrooperModel(gltf: GLTF): TrooperModel {
+export function createTrooperModel(gltf: GLTF): TrooperModel {
   const model = clone(gltf.scene);
   shareSkeletons(model);
   fitBounds(model, TROOPER_SLACK);
   // Dozens of troopers would each be drawn again into the shadow map, for shadows too small to matter.
-  model.traverse((object) => {
-    object.receiveShadow = object instanceof THREE.SkinnedMesh;
+  const materials = skinnedMeshes(model).map((mesh) => {
+    mesh.receiveShadow = true;
+    const material = (mesh.material as THREE.Material).clone();
+    material.opacity = 1;
+    material.alphaHash = true;
+    mesh.material = material;
+    return material;
   });
+  const spine = model.getObjectByName('spine_0');
+  const upright = new THREE.Quaternion();
+  let bent = false;
   const mixer = new THREE.AnimationMixer(model);
   const action = (name: string) => {
     const clip = gltf.animations.find((c) => c.name === name);
@@ -271,11 +279,13 @@ function createTrooperModel(gltf: GLTF): TrooperModel {
   const idle = action('idle')?.play();
   const run = action('run')?.play();
   const shoot = action('shoot')?.play();
-  if (shoot && shoot.blendMode !== THREE.AdditiveAnimationBlendMode) shoot.setEffectiveWeight(OVERLAY_WEIGHT);
+  const recoil = shoot?.blendMode === THREE.AdditiveAnimationBlendMode ? 1 : OVERLAY_WEIGHT;
   return {
     object: toSource(model, 1.1),
-    animate(speed, sinceShot, seconds, stride) {
-      const running = THREE.MathUtils.smoothstep(speed, 30, 100);
+    animate(speed, sinceShot, seconds, stride, death) {
+      if (spine && bent) spine.quaternion.copy(upright);
+      const alive = 1 - THREE.MathUtils.smoothstep(death, 0, 0.2);
+      const running = THREE.MathUtils.smoothstep(speed, 30, 100) * alive;
       if (idle) {
         idle.weight = 1 - running;
         idle.time = seconds % (idle.getClip().duration || 1);
@@ -285,10 +295,23 @@ function createTrooperModel(gltf: GLTF): TrooperModel {
         run.time = stride % (run.getClip().duration || 1);
       }
       if (shoot) {
-        shoot.enabled = sinceShot < shoot.getClip().duration;
+        shoot.enabled = alive > 0 && sinceShot < shoot.getClip().duration;
+        shoot.weight = alive * recoil;
         shoot.time = Math.min(sinceShot, shoot.getClip().duration);
       }
       mixer.update(0);
+      if (!death && !bent) return;
+      bent = death > 0;
+      const fall = THREE.MathUtils.smoothstep(death, 0, 0.66);
+      model.rotation.x = -1.6 * fall;
+      // Both bundled rigs pivot around the rear heel, 30 cm behind the root.
+      model.position.y = -0.3 * Math.sin(model.rotation.x);
+      if (spine && bent) {
+        upright.copy(spine.quaternion);
+        spine.rotateZ(0.24 * Math.sin(fall * Math.PI));
+      }
+      const opacity = 1 - THREE.MathUtils.smoothstep(death, 0.65, 1);
+      for (const material of materials) material.opacity = opacity;
     },
   };
 }

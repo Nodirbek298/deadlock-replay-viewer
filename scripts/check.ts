@@ -24,6 +24,7 @@ import { damageTimeline } from '../src/viewer/damage.ts';
 import { createHits } from '../src/viewer/hits.ts';
 import { createShots } from '../src/viewer/shots.ts';
 import { checkHits } from './hitCheck.ts';
+import { checkTroopers } from './trooperCheck.ts';
 import { checkCamera } from './cameraCheck.ts';
 import { checkModels, checkSeeks } from './poses.ts';
 
@@ -159,6 +160,7 @@ for (const mask of [undefined, 43n, 51n, 75n, 43n, 51n, undefined]) {
   assert.deepEqual(items.map((item) => item.visible), [mask === 51n, mask === 75n, mask === 75n, true, false, false, false]);
 }
 checkCamera();
+await checkTroopers();
 const timeline = heroTimeline({ ...synthetic, casts: events }, 0);
 assert.equal(timeline.update(4), events[1], 'the label shows the latest use');
 assert.equal(timeline.pose.ability, 'dash', 'an item does not interrupt the cast');

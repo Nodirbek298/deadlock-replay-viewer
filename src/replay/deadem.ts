@@ -193,9 +193,15 @@ export const deademParser: ReplayParser = {
     const sampleUnits = (n: number) => {
       const seen = new Set<number>();
       for (const entity of demo.getEntitiesByClassName('CNPC_Trooper')) {
-        if (entity.getField('m_lifeState') !== 0 || !(entity.getField<number>('m_iHealth')! > 0)) continue;
-        const [x, y, z] = position(entity);
+        const life = entity.getField<number>('m_lifeState');
+        const health = entity.getField<number>('m_iHealth');
         let live = liveUnits.get(entity.index);
+        if (life === undefined || health === undefined) continue;
+        if (life !== 0 || health <= 0) {
+          if (live?.unit.handle === entity.handle) live.unit.deathTick = n * UNIT_STRIDE * TICKS_PER_SAMPLE;
+          continue;
+        }
+        const [x, y, z] = position(entity);
         if (live && (entity.handle !== live.unit.handle || Math.hypot(x - live.pos.at(-4)!, y - live.pos.at(-3)!) > UNIT_JUMP)) {
           endUnit(entity.index, live);
           live = undefined;

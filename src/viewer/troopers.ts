@@ -68,11 +68,12 @@ export function createTroopers(replay: Replay, parent: THREE.Object3D) {
         const seen = inView(trooper.group.position);
         trooper.group.visible = trooper.group.matrixWorldAutoUpdate = seen;
         if (!seen) return;
-        const sample = tick / step - unit.start;
+        const at = Math.min(tick, unit.deathTick ?? tick);
+        const sample = Math.min(at / step - unit.start, unit.pos.length / 4 - 1);
         const i = Math.floor(sample);
         const times = strides[index];
         const stride = THREE.MathUtils.lerp(times[i], times[i + 1] ?? times[i], sample - i);
-        trooper.model.animate(state.speed, sinceShot(unit, tick), tick / replay.tickRate + index % 7 / 7, stride);
+        trooper.model.animate(state.speed, sinceShot(unit, at), at / replay.tickRate + index % 7 / 7, stride, state.death);
       });
     },
   };

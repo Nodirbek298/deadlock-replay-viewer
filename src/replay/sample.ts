@@ -52,14 +52,20 @@ export interface UnitState {
   yaw: number;
   /** Units per second. */
   speed: number;
+  /** Progress through the fall and fade, zero while alive. */
+  death: number;
 }
 
-/** A trooper's state at a fractional tick, or null before it spawns and after it dies. */
+/** A confirmed death holds the last living position through the fall. */
 export function sampleUnit(replay: Replay, unit: Unit, tick: number, out: UnitState): UnitState | null {
   const step = replay.ticksPerSample * replay.unitStride;
-  const s = tick / step - unit.start;
   const last = unit.pos.length / 4 - 1;
-  if (s < 0 || s > last) return null;
+  const sample = tick / step - unit.start;
+  if (sample < 0 || (sample > last && unit.deathTick === undefined)) return null;
+  const death = unit.deathTick === undefined ? 0 : Math.max(0, (tick - unit.deathTick) / (0.75 * replay.tickRate));
+  if (death >= 1) return null;
+  out.death = death;
+  const s = Math.min(sample, last);
   const a = Math.floor(s);
   const b = Math.min(a + 1, last);
   const t = s - a;

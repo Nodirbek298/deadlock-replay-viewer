@@ -136,6 +136,6 @@ export function heroAnimator(model: THREE.Object3D, clips: THREE.AnimationClip[]
     }
     gestures.attach(pose);
     if (riding) ride?.apply(riding, size);
-    return slide?.weight ?? 0;
+    return { slide: slide?.weight ?? 0, riding };
   };
 }

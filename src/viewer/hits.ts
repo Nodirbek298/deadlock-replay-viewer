@@ -94,8 +94,11 @@ export function createHits(replay: Replay, world: THREE.Object3D, heroes: { grou
       if (seen.has(pair)) continue;
       seen.add(pair);
       const hand = source.model?.object.visible && source.model.hand;
-      if (hand) world.worldToLocal(hand.getWorldPosition(from));
-      else from.copy(source.group.position).setZ(source.group.position.z + height);
+      if (hand) {
+        hand.getWorldPosition(from);
+        source.model?.lens?.project(from);
+        world.worldToLocal(from);
+      } else from.copy(source.group.position).setZ(source.group.position.z + height);
       to.copy(target.group.position).setZ(target.group.position.z + height);
       const { r, g, b } = BEAMS[beam];
       const segments = 12;

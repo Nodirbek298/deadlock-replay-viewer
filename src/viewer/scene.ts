@@ -500,7 +500,7 @@ export function createView(container: HTMLElement, replay: Replay, fights: Fight
         const position = world.localToWorld(spot.copy(group.position));
         const visible = group.visible && (index === followed || frustum.intersectsSphere(seen.set(position, 350)));
         model.object.visible = model.object.matrixWorldAutoUpdate = visible;
-        if (visible) model.animate(timeline.pose);
+        if (visible) model.animate(timeline.pose, close && index === followed && timeline.state.health ? camera : undefined);
       });
       troopers.update(tick, (position) => frustum.intersectsSphere(seen.set(world.localToWorld(spot.copy(position)), TROOPER_REACH)));
 

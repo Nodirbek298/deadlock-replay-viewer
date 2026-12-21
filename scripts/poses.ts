@@ -198,7 +198,7 @@ export async function checkModels(runner: HeroTrack) {
       });
       assert.ok(parts.length);
       hero.moves[0] = ON_GROUND | SLIDE;
-      const slide = animate({ ...pose, sinceShot: Infinity });
+      const { slide } = animate({ ...pose, sinceShot: Infinity });
       collide?.(slide);
       scene.updateMatrixWorld(true);
       for (const [part, i] of parts) {
@@ -415,7 +415,7 @@ export async function checkSeeks(replay: Replay) {
     const seek = (tick: number) => {
       timeline.update(tick);
       equip(timeline.pose);
-      const slide = animate(timeline.pose);
+      const { slide } = animate(timeline.pose);
       collide?.(slide);
       scene.updateMatrixWorld(true);
     };

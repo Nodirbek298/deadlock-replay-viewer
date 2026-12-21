@@ -228,12 +228,53 @@ export function weaponMuzzle(model: THREE.Object3D, id: number) {
   return point;
 }
 
+// The spectator renders the followed hero with a narrower lens than the street.
+export function heroLens() {
+  const lens = new THREE.Vector3(1, 0, 0);
+  let camera: THREE.PerspectiveCamera | undefined;
+  return {
+    update(view?: THREE.PerspectiveCamera, grip?: THREE.Vector3, riding = 0) {
+      camera = view;
+      const scale = view ? 1 + 0.44 * THREE.MathUtils.smoothstep(view.fov, 55, 84) : 1;
+      lens.set(scale, 0, 0);
+      if (view && grip && riding) {
+        grip.project(view);
+        const shift = (1 - scale) * riding;
+        lens.set(scale, grip.x * shift, grip.y * shift);
+      }
+    },
+    project(point: THREE.Vector3) {
+      if (!camera) return point;
+      point.applyMatrix4(camera.matrixWorldInverse);
+      point.z /= lens.x;
+      point.applyMatrix4(camera.projectionMatrix);
+      point.x += lens.y;
+      point.y += lens.z;
+      return point.unproject(camera);
+    },
+    compile(shader: THREE.WebGLProgramParametersWithUniforms) {
+      shader.uniforms.heroLens = { value: lens };
+      shader.vertexShader = 'uniform vec3 heroLens;\n' + shader.vertexShader.replace('#include <project_vertex>', `
+        #include <project_vertex>
+        gl_Position = projectionMatrix * vec4(mvPosition.xy, mvPosition.z / heroLens.x, 1.0);
+        gl_Position.xy += gl_Position.w * heroLens.yz;
+      `);
+      shader.fragmentShader = shader.fragmentShader.replace('#include <opaque_fragment>', `
+        float rim = pow(1.0 - clamp(dot(normal, normalize(vViewPosition)), 0.0, 1.0), 3.0);
+        outgoingLight += diffuseColor.rgb * 0.25 + rim * vec3(0.22, 0.17, 0.12);
+        #include <opaque_fragment>
+      `);
+    },
+  };
+}
+
 export interface HeroModel {
+  lens?: ReturnType<typeof heroLens>;
   hand?: THREE.Object3D;
   muzzle?: THREE.Object3D;
   rearExtent: number;
   object: THREE.Object3D;
-  animate(pose: HeroPose): void;
+  animate(pose: HeroPose, view?: THREE.PerspectiveCamera): void;
 }
 
 /**
@@ -251,10 +292,16 @@ export async function createHeroModel(hero: HeroTrack, sampleSeconds: number, sc
   const bounds = fitBounds(model, HERO_SLACK);
   const equipment = createEquipment(model);
   const collide = createClothCollision(model);
+  const lens = heroLens();
+  const grip = hero.ziplineOffset && new THREE.Vector3(...hero.ziplineOffset);
+  const support = new THREE.Vector3();
   for (const object of meshes) {
     if (!object.visible) continue;
     object.castShadow = object.receiveShadow = true;
-    prepareHeroMaterial(object.material as THREE.MeshStandardMaterial, object.name);
+    const material = (object.material as THREE.MeshStandardMaterial).clone();
+    prepareHeroMaterial(material, object.name);
+    material.onBeforeCompile = lens.compile;
+    object.material = material;
     object.renderOrder = HERO_ORDER;
     const ghost = new THREE.SkinnedMesh(object.geometry, xray);
     ghost.bind(object.skeleton, object.bindMatrix);
@@ -273,12 +320,15 @@ export async function createHeroModel(hero: HeroTrack, sampleSeconds: number, sc
   const muzzle = weaponMuzzle(model, hero.heroId);
   const bow = model.getObjectByName('crossbow_muzzle_fx');
   const heroModel: HeroModel = {
-    object, hand: model.getObjectByName('hand_R'), rearExtent: -bounds.min.z / 0.0254,
+    object, lens, hand: model.getObjectByName('hand_R'), rearExtent: -bounds.min.z / 0.0254,
     muzzle,
-    animate(pose) {
+    animate(pose, view) {
       heroModel.muzzle = pose.alternateForm ? bow : muzzle;
       equipment(pose);
-      const slide = animate(pose, scale * (object.parent?.scale.x ?? 1));
+      const group = object.parent;
+      const { slide, riding } = animate(pose, scale * (group?.scale.x ?? 1));
+      if (view && grip && group && riding) group.localToWorld(support.copy(grip).divideScalar(group.scale.x));
+      lens.update(view, grip && group ? support : undefined, riding);
       collide?.(slide);
       contacts(pose);
     },

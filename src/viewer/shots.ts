@@ -260,7 +260,9 @@ export function createShots(replay: Replay, parent: THREE.Object3D, teamColor: (
         const model = heroes[shot.hero]?.model;
         offset.set(0, 0, 0);
         if (start < reach && model?.object.visible && model.muzzle) {
-          parent.worldToLocal(model.muzzle.getWorldPosition(offset)).sub(from);
+          model.muzzle.getWorldPosition(offset);
+          model.lens?.project(offset);
+          parent.worldToLocal(offset).sub(from);
           if (offset.lengthSq() > 200 ** 2 || offset.dot(direction) >= range) offset.set(0, 0, 0);
         }
         if (age < 0.055 && orbCount < MAX_PROJECTILES / 2) {

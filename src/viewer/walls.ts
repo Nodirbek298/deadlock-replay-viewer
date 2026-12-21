@@ -100,3 +100,31 @@ export function createWalls(map: THREE.Object3D) {
     return nearest;
   };
 }
+
+const WALL_MARGIN = 16;
+const halfView = new THREE.Vector2();
+const right = new THREE.Vector3();
+const up = new THREE.Vector3();
+const corner = new THREE.Vector3();
+
+export function shoulderDistance(trace: ReturnType<typeof createWalls> | null, eye: THREE.Vector3,
+  direction: THREE.Vector3, distance: number, camera: THREE.PerspectiveCamera) {
+  if (!trace) return distance;
+  // Trace past the desired position so entering the margin doesn't jump a full 16 units.
+  let limit = trace(eye, direction, distance + WALL_MARGIN);
+  if (limit <= WALL_MARGIN) return 0;
+  camera.getViewSize(camera.near, halfView).multiplyScalar(0.5);
+  right.crossVectors(direction, camera.up).normalize();
+  up.crossVectors(right, direction);
+  for (const x of [-halfView.x, halfView.x]) {
+    for (const y of [-halfView.y, halfView.y]) {
+      corner.copy(direction).multiplyScalar(distance).addScaledVector(right, x).addScaledVector(up, y);
+      const length = corner.length();
+      const cosine = distance / length;
+      const reach = limit / cosine;
+      const hit = trace(eye, corner.divideScalar(length), reach);
+      if (hit < reach) limit = hit * cosine;
+    }
+  }
+  return Math.max(0, limit - WALL_MARGIN);
+}

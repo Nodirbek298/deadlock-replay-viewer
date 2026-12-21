@@ -22,7 +22,7 @@ import { createShots } from './shots.ts';
 import { createTroopers } from './troopers.ts';
 import { createVitals } from './vitals.ts';
 import { orbitCutaway } from './map.ts';
-import { createWalls } from './walls.ts';
+import { createWalls, shoulderDistance } from './walls.ts';
 import type { Objective, Replay, Team } from '../replay/types.ts';
 
 const TEAM_COLORS = ['#e9a23b', '#4d8df0'];
@@ -37,8 +37,6 @@ const SHOULDER_BACK = 150;
 const SHOULDER_RIGHT = 40;
 const SHOULDER_UP = 14;
 const EYE_HEIGHT = 64;
-// Kept between the camera and a wall behind the hero.
-const WALL_MARGIN = 16;
 const SHOULDER_FOV = 65;
 // Behind a hero the camera sees down streets but not across the whole map; haze hides where drawing stops.
 const SHOULDER_HAZE: [number, number] = [6000, 15000];
@@ -392,8 +390,7 @@ export function createView(container: HTMLElement, replay: Replay, fights: Fight
     const clearance = Math.max(1, ((hero.model?.rearExtent ?? 0) + SHOULDER_RIGHT) / SHOULDER_BACK);
     let distance = offset.length() * (state.health ? clearance : Math.max(1.55, clearance));
     offset.normalize();
-    const wall = wallDistance?.(eye, offset, distance) ?? distance;
-    if (wall < distance) distance = Math.max(wall - WALL_MARGIN, 0);
+    distance = shoulderDistance(wallDistance, eye, offset, distance, camera);
     camera.position.copy(eye).addScaledVector(offset, distance);
     camera.lookAt(look);
   }

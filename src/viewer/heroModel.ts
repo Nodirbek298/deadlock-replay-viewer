@@ -99,7 +99,28 @@ export async function createObjectiveModel(name: string): Promise<ObjectiveModel
   shareSkeletons(model);
   fitBounds(model, OBJECTIVE_SLACK);
   model.traverse((object) => {
-    object.castShadow = object.receiveShadow = object instanceof THREE.Mesh;
+    if (!(object instanceof THREE.Mesh)) return;
+    const material = object.material as THREE.MeshStandardMaterial;
+    const cloak = material.name === 'patron_amber_coat';
+    if (cloak) {
+      material.alphaTest = 0;
+      material.transparent = true;
+      material.depthWrite = false;
+      // The coat uses grain as an opacity mask. Average it before it shimmers into isolated pixels.
+      material.onBeforeCompile = (shader) => {
+        shader.vertexShader = 'varying float cloakFade;\n' + shader.vertexShader.replace('#include <begin_vertex>', `
+          #include <begin_vertex>
+          cloakFade = smoothstep(-1.0, 0.6, position.y);
+        `);
+        shader.fragmentShader = 'varying float cloakFade;\n' + shader.fragmentShader.replace('#include <map_fragment>', `
+          #ifdef USE_MAP
+            diffuseColor *= texture2D(map, vMapUv, 2.25);
+          #endif
+          diffuseColor.a *= cloakFade;
+        `);
+      };
+    }
+    object.castShadow = object.receiveShadow = !cloak;
   });
   const mixer = new THREE.AnimationMixer(model);
   const idle = gltf.animations.find((clip) => clip.name === 'idle');

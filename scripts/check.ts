@@ -22,7 +22,7 @@ import { createEquipment, meshGroupBit } from '../src/viewer/equipment.ts';
 import { footContacts, grounded } from '../src/viewer/heroModel.ts';
 import { damageTimeline } from '../src/viewer/damage.ts';
 import { createHits } from '../src/viewer/hits.ts';
-import { createShots } from '../src/viewer/shots.ts';
+import { createShots, matchImpacts } from '../src/viewer/shots.ts';
 import { checkFlights } from './flightCheck.ts';
 import { checkHits } from './hitCheck.ts';
 import { checkTroopers } from './trooperCheck.ts';
@@ -590,6 +590,24 @@ assert.ok(tracers.getAttribute('instanceEnd').getY(0) > 200, 'unloading the map 
 const confirmed = createShots({ ...bullet, hits: [{ ...beam, impact: { weapon: 1, x: 0, y: 350, z: 0 } }] }, rangeWorld, () => '#fff');
 confirmed.setWalls(() => assert.fail('a confirmed hit determines its own range'));
 confirmed.update(3);
+const delayedHit = { tick: 20, attacker: 0, victim: 1, damage: 30, impact: { weapon: 1, x: 0, y: 1200, z: 0 } };
+const delayedReplay = { ...bullet, hits: [delayedHit] };
+const transit = new THREE.Group();
+const delayed = createShots(delayedReplay, transit, () => '#fff');
+delayed.setWalls(() => assert.fail('a unique delayed hit determines the endpoint'));
+const tracer = (transit.children[0] as THREE.Mesh).geometry as THREE.InstancedBufferGeometry;
+for (const [at, y] of [[10, 600], [20, 1200], [21, 1200], [10, 600]]) {
+  delayed.update(at);
+  assert.equal(tracer.instanceCount, 1);
+  assert.equal(tracer.getAttribute('instanceEnd').getY(0), y, 'the tracer arrives on the damage tick');
+}
+const closeHit = { ...delayedHit, impact: { ...delayedHit.impact, y: 12 } };
+assert.ok(!matchImpacts({ ...delayedReplay, hits: [closeHit] }).some(Boolean), 'nearby damage cannot claim a much earlier shot');
+const again = { ...bullet.shots[0], tick: 6 };
+assert.ok(!matchImpacts({ ...delayedReplay, shots: [...bullet.shots, again] }).some(Boolean), 'two possible shots');
+assert.ok(!matchImpacts({ ...delayedReplay, hits: [delayedHit, { ...delayedHit, tick: 23 }] }).some(Boolean), 'two possible hits');
+assert.ok(!matchImpacts({ ...delayedReplay, hits: [{ ...delayedHit, tick: 50 }] }).some(Boolean), 'stale shot');
+assert.ok(!matchImpacts({ ...delayedReplay, shots: [{ ...again, yaw: 60 }] }).some(Boolean), 'wrong direction');
 const winds = new THREE.Group();
 const traveler = { ...pose, ability: 'mirage_teleport', sinceCast: 1, channelSeconds: 2 };
 const wind = createShots(synthetic, winds, () => '#fff', [{ model: null, group: new THREE.Group(), timeline: { pose: traveler } }]);
@@ -706,6 +724,10 @@ if (demoPath) {
     assert.equal(unit.dormantTick, (unit.start + unit.pos.length / 4) * replay.unitStride * replay.ticksPerSample);
   }
   console.log(`  ${dormant.length} dormant tracks, ${replay.units.filter((unit) => unit.deathTick !== undefined).length} confirmed deaths`);
+  const endpoints = matchImpacts(replay);
+  const delayedCount = endpoints.filter((h, i) => h && h.tick - replay.shots[i].tick >= replay.ticksPerSample).length;
+  assert.ok(endpoints.every((h, i) => !h || (h.attacker === replay.shots[i].hero && h.tick >= replay.shots[i].tick)));
+  console.log(`  ${endpoints.filter(Boolean).length} bullet impacts matched, ${delayedCount} delayed by at least one sample`);
   const fired = trooperFire(replay);
   const handles = new Set(replay.units.map((unit) => unit.handle));
   const soldiers = replay.shots.filter((shot) => shot.hero < 0);

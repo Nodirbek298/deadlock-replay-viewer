@@ -6,7 +6,7 @@ import { LineSegmentsGeometry } from 'three/addons/lines/LineSegmentsGeometry.js
 import { projectileTrailStart, sampleProjectile } from '../replay/sample.ts';
 import { firstAtOrAfter } from '../replay/timeline.ts';
 import type { HeroPose } from '../replay/timeline.ts';
-import type { Replay } from '../replay/types.ts';
+import type { Hit, Replay, Shot } from '../replay/types.ts';
 import type { HeroModel } from './heroModel.ts';
 import type { createWalls } from './walls.ts';
 
@@ -43,22 +43,47 @@ function effectColor(ability: string, fallback: THREE.Color) {
   return fallback;
 }
 
+function shotDirection(shot: Shot, out: THREE.Vector3) {
+  const pitch = THREE.MathUtils.degToRad(shot.pitch);
+  const yaw = THREE.MathUtils.degToRad(shot.yaw);
+  return out.set(Math.cos(pitch) * Math.cos(yaw), Math.cos(pitch) * Math.sin(yaw), -Math.sin(pitch));
+}
+
+export function matchImpacts(replay: Replay) {
+  const matches: (Hit | null | undefined)[] = new Array(replay.shots.length);
+  const aim = new THREE.Vector3();
+  const path = new THREE.Vector3();
+  for (const hit of replay.hits) {
+    const p = hit.impact;
+    if (!p || hit.attacker < 0) continue;
+    let candidate = -1;
+    for (let i = firstAtOrAfter(replay.shots, hit.tick, false) - 1; i >= 0; i--) {
+      const shot = replay.shots[i];
+      const delay = hit.tick - shot.tick;
+      if (delay > replay.tickRate * 0.5) break;
+      if (shot.hero !== hit.attacker || !shot.weapon || shot.weapon !== p.weapon) continue;
+      path.set(p.x - shot.x, p.y - shot.y, p.z - shot.z);
+      const distance = path.length();
+      if (!distance || distance > MAX_RANGE) continue;
+      // Damage packets lack a shot ID. Reject implausibly slow matches to earlier shots.
+      if (delay >= replay.ticksPerSample && distance < 1000 * delay / replay.tickRate) continue;
+      const alignment = shotDirection(shot, aim).dot(path) / distance;
+      if (alignment < (delay < replay.ticksPerSample ? 0.96 : 0.999)) continue;
+      if (candidate >= 0) {
+        candidate = -1;
+        break;
+      }
+      candidate = i;
+    }
+    if (candidate >= 0) matches[candidate] = matches[candidate] === undefined ? hit : null;
+  }
+  return matches;
+}
+
 /** Bullet tracers for every shot, and ability projectiles with their trails. */
 export function createShots(replay: Replay, parent: THREE.Object3D, teamColor: (team: number) => string,
   heroes: { model: HeroModel | null; group: THREE.Group; timeline: { pose: HeroPose } }[] = []) {
-  const impactsByShot = replay.shots.map(({ tick, hero, weapon }) => {
-    if (hero < 0 || !weapon) return;
-    const start = tick - tick % replay.ticksPerSample;
-    let impact;
-    for (let i = firstAtOrAfter(replay.hits, start); i < replay.hits.length; i++) {
-      const hit = replay.hits[i];
-      if (hit.tick >= start + replay.ticksPerSample) break;
-      if (hit.attacker !== hero || hit.impact?.weapon !== weapon) continue;
-      if (impact) return;
-      impact = hit.impact;
-    }
-    return impact;
-  });
+  const impactsByShot = matchImpacts(replay);
   const colors = [0, 1, -1].map((team) => new THREE.Color(teamColor(team)).lerp(new THREE.Color('#fff4d0'), 0.5));
   const colorOf = (team: number) => colors[team === 0 ? 0 : team === 1 ? 1 : 2];
 
@@ -202,20 +227,21 @@ export function createShots(replay: Replay, parent: THREE.Object3D, teamColor: (
         if (shot.tick > tick) break;
         from.set(shot.x, shot.y, shot.z);
         const age = (tick - shot.tick) / replay.tickRate;
-        const pitch = THREE.MathUtils.degToRad(shot.pitch);
-        const yaw = THREE.MathUtils.degToRad(shot.yaw);
-        direction.set(Math.cos(pitch) * Math.cos(yaw), Math.cos(pitch) * Math.sin(yaw), -Math.sin(pitch));
+        const hit = impactsByShot[s];
         let range: number | undefined;
-        const impact = impactsByShot[s];
-        if (impact) {
-          lastPoint.set(impact.x, impact.y, impact.z).sub(from);
-          const distance = lastPoint.length();
-          if (distance > 0 && distance <= MAX_RANGE && direction.dot(lastPoint) > distance * 0.96) {
-            direction.copy(lastPoint).normalize();
-            range = distance;
+        let travelled = age * BULLET_SPEED;
+        if (hit?.impact) {
+          const { x, y, z } = hit.impact;
+          direction.set(x, y, z).sub(from);
+          range = direction.length();
+          direction.normalize();
+          const duration = (hit.tick - shot.tick) / replay.tickRate;
+          if (duration > 0) {
+            travelled = tick < hit.tick ? range * age / duration : range + (tick - hit.tick) * BULLET_SPEED / replay.tickRate;
           }
+        } else {
+          shotDirection(shot, direction);
         }
-        const travelled = age * BULLET_SPEED;
         const start = Math.max(0, travelled - TRACER_LENGTH);
         if (range === undefined) {
           if (start >= MISS_RANGE) continue;

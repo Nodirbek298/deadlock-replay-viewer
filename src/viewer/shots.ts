@@ -7,6 +7,7 @@ import { projectileTrailStart, sampleProjectile } from '../replay/sample.ts';
 import { firstAtOrAfter } from '../replay/timeline.ts';
 import type { HeroPose } from '../replay/timeline.ts';
 import type { Hit, Replay, Shot } from '../replay/types.ts';
+import { HERO_ORDER } from './heroModel.ts';
 import type { HeroModel } from './heroModel.ts';
 import type { createWalls } from './walls.ts';
 
@@ -141,6 +142,8 @@ export function createShots(replay: Replay, parent: THREE.Object3D, teamColor: (
       }`,
   }), MAX_PROJECTILES * 2);
   glows.frustumCulled = false;
+  // Heroes write depth during the transparent pass. Draw effects against that depth.
+  lines.renderOrder = orbs.renderOrder = impacts.renderOrder = glows.renderOrder = HERO_ORDER + 1;
   parent.add(glows);
   const tint = new THREE.Color();
   const matrix = new THREE.Matrix4();

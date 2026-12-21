@@ -186,6 +186,27 @@ export function prepareHeroMaterial(material: THREE.MeshStandardMaterial, part: 
   if (material.normalMap) material.normalMap.anisotropy = 4;
 }
 
+// These rigs have a zero-length weaponTip at the grip. Offsets are in local meters.
+const emitters: Record<number, [string, number, number, number]> = {
+  67: ['weapon', 0, 0.25, 0.18],
+  79: ['weapon', 0, 0.217, 0.2],
+  81: ['attachHand_L', 0, 0, 0],
+  85: ['weapon', 0, 0.24, 0.12],
+  86: ['brush_chain_4', 0.1, 0, 0],
+};
+
+export function weaponMuzzle(model: THREE.Object3D, id: number) {
+  const socket = model.getObjectByName('muzzle_flash') ?? model.getObjectByName('muzzle_fx') ?? model.getObjectByName('muzzle_fx_attach');
+  if (socket || !emitters[id]) return socket;
+  const [name, x, y, z] = emitters[id];
+  const bone = model.getObjectByName(name);
+  if (!bone || !(x || y || z)) return bone;
+  const point = new THREE.Object3D();
+  point.position.set(x, y, z);
+  bone.add(point);
+  return point;
+}
+
 export interface HeroModel {
   hand?: THREE.Object3D;
   muzzle?: THREE.Object3D;
@@ -228,7 +249,7 @@ export async function createHeroModel(hero: HeroTrack, sampleSeconds: number, sc
   const animate = heroAnimator(model, clips, hero, sampleSeconds);
   const object = toSource(model, scale);
   const contacts = footContacts(model, hero);
-  const muzzle = model.getObjectByName('muzzle_flash') ?? model.getObjectByName('muzzle_fx') ?? model.getObjectByName('muzzle_fx_attach');
+  const muzzle = weaponMuzzle(model, hero.heroId);
   const bow = model.getObjectByName('crossbow_muzzle_fx');
   const heroModel: HeroModel = {
     object, hand: model.getObjectByName('hand_R'), rearExtent: -bounds.min.z / 0.0254,

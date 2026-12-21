@@ -28,6 +28,7 @@ import { checkFlights } from './flightCheck.ts';
 import { checkHits } from './hitCheck.ts';
 import { checkTroopers } from './trooperCheck.ts';
 import { checkLocomotion } from './locomotionCheck.ts';
+import { checkMuzzles } from './muzzleCheck.ts';
 import { checkShoulder } from './shoulderCheck.ts';
 import { checkMinimap } from './minimapCheck.ts';
 import { checkCamera } from './cameraCheck.ts';
@@ -847,5 +848,6 @@ if (demoPath) {
   console.log('replay ok');
   await checkSeeks(replay);
 } else {
+  checkMuzzles();
   await checkModels(runner);
 }

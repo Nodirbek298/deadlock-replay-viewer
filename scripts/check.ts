@@ -21,7 +21,7 @@ import { orbitCutaway, prepareMapMesh } from '../src/viewer/map.ts';
 import { createWalls } from '../src/viewer/walls.ts';
 import { createEquipment, meshGroupBit } from '../src/viewer/equipment.ts';
 import { footContacts, grounded } from '../src/viewer/heroModel.ts';
-import { damageTimeline } from '../src/viewer/damage.ts';
+import { damageTaken, damageTimeline } from '../src/viewer/damage.ts';
 import { createHits } from '../src/viewer/hits.ts';
 import { createShots, matchImpacts } from '../src/viewer/shots.ts';
 import { checkFlights } from './flightCheck.ts';
@@ -594,6 +594,22 @@ const actors = [0, 1].map(() => ({ group: new THREE.Group(), model: null }));
 actors[1].group.position.set(100, 0, 0);
 checkHits();
 const hit = { tick: 2, attacker: 1, victim: 0, damage: 18 };
+const taken = damageTaken({ ...synthetic, heroes: [{ ...hero, health: Uint16Array.of(100, 50, 0, 100) }, hero], incoming: [
+  { tick: 2, attacker: -1, victim: 0, damage: 3, kind: 'Trooper' },
+  { tick: 3, attacker: -1, victim: 0, damage: 6, kind: 'Medic trooper' },
+  { tick: 4, attacker: 1, victim: 0, damage: 7, kind: 'Gun damage' },
+  { tick: 5, attacker: 0, victim: 1, damage: 80, kind: 'Gun damage' },
+  { tick: 7, attacker: 1, victim: 0, damage: 5, kind: 'Gun damage' },
+  { tick: 7, attacker: 1, victim: 0, damage: 4, kind: 'Ability', ability: 'blast' },
+] }, 0);
+assert.deepEqual(taken(1), []);
+assert.equal(taken(4).length, 3);
+assert.deepEqual(taken(8).map((r) => [r.kind, r.count, r.damage]), [
+  ['Gun damage', 2, 12], ['Medic trooper', 1, 6], ['Ability', 1, 4], ['Trooper', 1, 3],
+]);
+assert.equal(taken(9), taken(11), 'preserve last life until respawn');
+assert.deepEqual(taken(12), [], 'new life');
+assert.equal(taken(7)[0].damage, 12, 'rewind and aggregate same-tick hits');
 const damageAt = damageTimeline({ ...synthetic, heroes: [hero, hero], hits: [
   hit, { ...hit, tick: 4, damage: 7 }, { ...hit, tick: 8, damage: 40 },
 ] });

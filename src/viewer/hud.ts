@@ -4,6 +4,8 @@ import type { HeroState } from '../replay/sample.ts';
 import { firstAtOrAfter, lastAtOrBefore } from '../replay/timeline.ts';
 import { RELOAD } from '../replay/types.ts';
 import type { Cooldown, Replay } from '../replay/types.ts';
+import { damageTaken } from './damage.ts';
+import type { DamageSource } from './damage.ts';
 import { teamColor } from './scene.ts';
 import { formatSouls } from './vitals.ts';
 
@@ -91,6 +93,17 @@ export function createHud(root: HTMLElement, replay: Replay, onSelect: (hero: nu
   const top = el('header', 'topbar');
   top.append(sides[0], score, sides[1]);
 
+  const incoming = el('details', 'incoming');
+  const total = el('b');
+  const summary = el('summary', '', 'Incoming damage');
+  summary.append(total);
+  const sources = el('ol');
+  incoming.append(summary, el('small', '', 'Current life'), sources);
+  incoming.open = window.innerWidth >= 1000 && window.innerHeight >= 660;
+  incoming.hidden = true;
+  let damageAt: ReturnType<typeof damageTaken> | undefined;
+  let previousRows: DamageSource[] | undefined;
+
   const feed = el('ol', 'feed');
   let feedKey = '';
 
@@ -120,7 +133,7 @@ export function createHud(root: HTMLElement, replay: Replay, onSelect: (hero: nu
   const stats = el('div', 'stats');
   stats.append(who, bar, resources);
   panel.append(card, stats, abilities);
-  root.replaceChildren(top, feed, panel);
+  root.replaceChildren(top, feed, panel, incoming);
 
   let info: Record<string, HeroInfo> = {};
   let names: Record<string, string> = {};
@@ -128,6 +141,9 @@ export function createHud(root: HTMLElement, replay: Replay, onSelect: (hero: nu
   const showHero = (index: number) => {
     shown = index;
     panel.hidden = index < 0;
+    incoming.hidden = index < 0 || !replay.incoming;
+    damageAt = incoming.hidden ? undefined : damageTaken(replay, index);
+    previousRows = undefined;
     if (index < 0) return;
     const hero = heroes[index];
     panel.style.setProperty('--team', teamColor(hero.team));
@@ -195,6 +211,24 @@ export function createHud(root: HTMLElement, replay: Replay, onSelect: (hero: nu
 
       if (selected !== shown) showHero(selected);
       if (selected < 0) return;
+      const rows = damageAt?.(tick);
+      if (rows && rows !== previousRows) {
+        previousRows = rows;
+        total.textContent = String(rows.reduce((sum, row) => sum + row.damage, 0));
+        sources.replaceChildren(...rows.map(({ attacker, damage, count, kind, ability }) => {
+          const row = el('li');
+          const source = heroes[attacker];
+          const label = (ability && names[ability]) || kind;
+          if (source) row.append(image(heroIcon(source.heroId), source.hero));
+          else row.append(el('i'));
+          const meter = el('span', '', label);
+          meter.style.setProperty('--amount', `${100 * damage / rows[0].damage}%`);
+          meter.style.setProperty('--source', kind === 'Ability' ? '#9354a3' : '#af7422');
+          row.title = `${source ? source.hero + ' · ' : ''}${label} ×${count}`;
+          row.append(meter, el('small', '', `×${count}`), el('b', '', String(damage)));
+          return row;
+        }));
+      }
       const hero = heroes[selected];
       sampleHero(replay, hero, tick, state);
       barFill.style.setProperty('--hp', `${(100 * state.health) / Math.max(state.maxHealth, state.health, 1)}%`);

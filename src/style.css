@@ -383,10 +383,67 @@ body:not([data-state='ready'][data-camera='shoulder']) #crosshair {
   letter-spacing: 0.04em;
 }
 
+.incoming {
+  position: absolute;
+  top: max(100px, 13vh);
+  right: 12px;
+  width: clamp(195px, 18.75vw, 330px);
+  padding: 7px 9px;
+  background: #0e0e0de6;
+  border-radius: 5px;
+  font-size: clamp(11px, 0.83vw, 15px);
+  font-variant-numeric: tabular-nums;
+  pointer-events: auto;
+}
+
+.incoming summary {
+  font-weight: 800;
+  cursor: pointer;
+}
+
+.incoming summary b {
+  float: right;
+  color: #ffd088;
+}
+
+.incoming small {
+  color: #c4bdb1;
+}
+
+.incoming ol {
+  padding: 0;
+  margin: 3px 0 0;
+  max-height: min(27vh, 214px);
+  overflow-y: auto;
+}
+
+.incoming li {
+  display: grid;
+  grid-template-columns: 22px minmax(0, 1fr) auto 3em;
+  gap: 4px;
+  align-items: center;
+  margin-top: 3px;
+  text-align: right;
+}
+
+.incoming img {
+  width: 22px;
+}
+
+.incoming li span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  background: linear-gradient(to right, var(--source) var(--amount), #201e1d var(--amount));
+  padding: 3px 5px;
+  font-weight: 650;
+  text-align: left;
+}
+
 .feed {
   position: absolute;
-  top: 108px;
-  right: 12px;
+  top: max(108px, 13vh);
+  left: 12px;
   display: grid;
   justify-items: end;
   gap: 4px;
@@ -966,8 +1023,25 @@ body:not([data-state='ready'][data-camera='shoulder']) #crosshair {
     scale: 0.52;
   }
 
+  .incoming {
+    top: 216px;
+    right: 6px;
+    width: 168px;
+    padding: 6px;
+  }
+
+  .incoming[open] {
+    width: 200px;
+  }
+
+  .incoming li span {
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+
   .feed {
-    top: 210px;
+    top: 92px;
+    left: 4px;
   }
 }
 

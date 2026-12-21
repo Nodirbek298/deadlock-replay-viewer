@@ -1,8 +1,43 @@
 import * as THREE from 'three';
 
-import { firstAtOrAfter } from '../replay/timeline.ts';
-import type { Hit, Replay } from '../replay/types.ts';
+import { firstAtOrAfter, lastAtOrBefore } from '../replay/timeline.ts';
+import type { Hit, IncomingDamage, Replay } from '../replay/types.ts';
 import { hitPosition } from './hits.ts';
+
+export interface DamageSource extends IncomingDamage {
+  count: number;
+}
+
+export function damageTaken(replay: Replay, victim: number) {
+  const hits = replay.incoming?.filter((hit) => hit.victim === victim) ?? [];
+  const { health } = replay.heroes[victim];
+  const lives: { tick: number }[] = [];
+  for (let i = 1; i < health.length; i++) {
+    if (!health[i - 1] && health[i]) lives.push({ tick: i * replay.ticksPerSample });
+  }
+  let previousStart = -1;
+  let previousEnd = -1;
+  let rows: DamageSource[] = [];
+  return (tick: number) => {
+    const start = firstAtOrAfter(hits, lastAtOrBefore(lives, tick)?.tick ?? 0);
+    const end = firstAtOrAfter(hits, tick, false);
+    if (start === previousStart && end === previousEnd) return rows;
+    previousStart = start;
+    previousEnd = end;
+    const bySource = new Map<string, DamageSource>();
+    for (let i = start; i < end; i++) {
+      const hit = hits[i];
+      const key = `${hit.attacker}:${hit.kind}:${hit.ability ?? ''}`;
+      const row = bySource.get(key);
+      if (row) {
+        row.damage += hit.damage;
+        row.count++;
+      } else bySource.set(key, { ...hit, count: 1 });
+    }
+    rows = [...bySource.values()].sort((a, b) => b.damage - a.damage);
+    return rows;
+  };
+}
 
 interface Burst {
   tick: number;

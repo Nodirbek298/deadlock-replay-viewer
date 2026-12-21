@@ -6,7 +6,7 @@ import { HERO_NAMES } from './heroNames.ts';
 import { clearCamera, recordCamera } from './zoom.ts';
 import { recordedStride } from './stride.ts';
 import { CHANNEL, DASH, DUCKED, LIGHT_MELEE, MANTLE, MELEE, MELEE_LUNGE, MELEE_WINDUP, ON_GROUND, PARRY, RELOAD, RELOAD_STEP, SLIDE, SPRINT, WINDUP, ZIPLINE } from './types.ts';
-import type { CameraTrack, Cast, Cooldown, Hit, Kill, Objective, Projectile, Replay, ReplayParser, Shot, Team, Unit, Zipline } from './types.ts';
+import type { CameraTrack, Cast, Cooldown, Hit, IncomingDamage, Kill, Objective, Projectile, Replay, ReplayParser, Shot, Team, Unit, Zipline } from './types.ts';
 
 // 32 samples per second at the 64-tick server rate; the viewer interpolates between them.
 const TICKS_PER_SAMPLE = 2;
@@ -84,6 +84,9 @@ const ZIPLINE_NEXT = 3;
 // m_fFlags
 const FL_ONGROUND = 1;
 const FL_DUCKING = 2;
+
+const TROOPER_CLASS = 4;
+const MEDIC_SUBCLASS = 1003135509;
 
 const toTeam = (teamNum: number | undefined): Team => (teamNum === 2 ? 0 : teamNum === 3 ? 1 : -1);
 
@@ -183,6 +186,8 @@ export const deademParser: ReplayParser = {
     const clock: number[] = [];
     const kills: Kill[] = [];
     const hits: Hit[] = [];
+    const incoming: IncomingDamage[] = [];
+    const incomingIds: number[] = [];
     const meleeDamage = new Map<Hit, number>();
     const lastHit = new Map<string, Hit>();
     const casts: Cast[] = [];
@@ -510,6 +515,12 @@ export const deademParser: ReplayParser = {
         const { entindexAttacker, entindexVictim, damage, abilityId, citadelType, origin } = messagePacket.data;
         const attacker = heroOfPawn(entindexAttacker);
         const victim = heroOfPawn(entindexVictim);
+        if (victim >= 0 && damage > 0) {
+          const { attackerClass, attackerSubclass } = messagePacket.data;
+          const kind = attackerClass === TROOPER_CLASS ? (attackerSubclass === MEDIC_SUBCLASS ? 'Medic trooper' : 'Trooper') : 'Other';
+          incoming.push({ tick, victim, attacker, damage, kind });
+          incomingIds.push(abilityId ?? 0);
+        }
         if (attacker < 0 || victim < 0 || attacker === victim || !damage) return;
         // An ability can deal damage on the same sample as a bullet.
         const key = `${attacker}:${victim}:${citadelType}:${abilityId}`;
@@ -579,6 +590,16 @@ export const deademParser: ReplayParser = {
       const names = ['EntityNames', 'CombatLogNames'].flatMap((table) =>
         demo.stringTableContainer.getByName(table)?.getEntries().map((entry) => entry.key) ?? []);
       const abilityNames = abilityIndex([...names, ...casts.map((cast) => cast.ability)]);
+      for (const [i, event] of incoming.entries()) {
+        const name = abilityNames.get(incomingIds[i]);
+        if (!name || event.kind !== 'Other') continue;
+        if (/^(citadel_)?weapon_/.test(name)) event.kind = 'Gun damage';
+        else if (/^(citadel_)?ability_melee_/.test(name)) event.kind = 'Melee';
+        else if (/^(citadel_)?(ability|upgrade)_/.test(name)) {
+          event.kind = 'Ability';
+          event.ability = name;
+        }
+      }
       // The melee damage category also contains ability and item damage.
       for (const [hit, id] of meleeDamage) {
         if (/^(citadel_)?ability_melee_/.test(abilityNames.get(id) ?? '')) hit.melee = true;
@@ -612,6 +633,7 @@ export const deademParser: ReplayParser = {
         })),
         kills,
         hits,
+        incoming,
         casts,
         objectives,
         ziplines,

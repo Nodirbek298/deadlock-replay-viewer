@@ -102,6 +102,16 @@ export interface Hit {
   impact?: { weapon: number; x: number; y: number; z: number };
 }
 
+export interface IncomingDamage {
+  tick: number;
+  victim: number;
+  /** Index into Replay.heroes, or -1 for a nonhero source. */
+  attacker: number;
+  damage: number;
+  kind: 'Gun damage' | 'Melee' | 'Trooper' | 'Medic trooper' | 'Ability' | 'Other';
+  ability?: string;
+}
+
 export interface Cast {
   tick: number;
   /** Index into Replay.heroes. */
@@ -133,6 +143,8 @@ export interface Replay {
   kills: Kill[];
   /** In order of tick. */
   hits: Hit[];
+  /** Individual damage packets to heroes, including NPCs and self damage, in tick order. */
+  incoming?: IncomingDamage[];
   /** Ability and item uses, in order of tick. */
   casts: Cast[];
   objectives: Objective[];

@@ -136,8 +136,6 @@ export function createView(container: HTMLElement, replay: Replay, fights: Fight
   const sunDirection = new THREE.Vector3(0.7, 0.55, 0.35).normalize();
   sun.castShadow = true;
   sun.shadow.mapSize.set(SHADOW_MAP, SHADOW_MAP);
-  sun.shadow.bias = -0.0004;
-  sun.shadow.normalBias = 2;
   scene.add(sun, sun.target);
 
   const camera = new THREE.PerspectiveCamera(ORBIT_FOV, 1, 4, OVERVIEW_FAR);
@@ -533,6 +531,9 @@ export function createView(container: HTMLElement, replay: Replay, fights: Fight
         shadow.right = shadow.top = half;
         shadow.near = 10;
         shadow.far = 30000;
+        const texel = 2 * half / SHADOW_MAP;
+        sun.shadow.bias = -texel / (shadow.far - shadow.near);
+        sun.shadow.normalBias = texel;
         shadow.updateProjectionMatrix();
       }
       sun.target.position.copy(focus);

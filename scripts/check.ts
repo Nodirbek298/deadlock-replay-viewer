@@ -700,6 +700,12 @@ if (demoPath) {
   assert.ok(replay.heroes.every((h) => h.stridePhase?.length === replay.sampleCount));
   assert.ok(replay.heroes.some((h) => h.moves.some((m) => m & ZIPLINE)), 'someone rides a zipline');
   assert.ok(replay.shots.length > 1000 && replay.shots.every((s, i) => i === 0 || s.tick >= replay.shots[i - 1].tick));
+  const dormant = replay.units.filter((unit) => unit.dormantTick !== undefined);
+  for (const unit of dormant) {
+    assert.equal(unit.deathTick, undefined, 'dormancy is distinct from death');
+    assert.equal(unit.dormantTick, (unit.start + unit.pos.length / 4) * replay.unitStride * replay.ticksPerSample);
+  }
+  console.log(`  ${dormant.length} dormant tracks, ${replay.units.filter((unit) => unit.deathTick !== undefined).length} confirmed deaths`);
   const fired = trooperFire(replay);
   const handles = new Set(replay.units.map((unit) => unit.handle));
   const soldiers = replay.shots.filter((shot) => shot.hero < 0);

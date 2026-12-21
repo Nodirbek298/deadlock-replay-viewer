@@ -16,6 +16,10 @@ export async function checkTroopers() {
   const unit = { handle: 7, team: 0, start: 2, pos: Int16Array.of(0, 0, 0, 0, 12, 6, 3, 90) };
   const state = {} as UnitState;
   assert.equal(sampleUnit(replay, unit, 12.1, state), null, 'despawn has no fall');
+  const dormant = { ...unit, dormantTick: 16 };
+  assert.equal(sampleUnit(replay, dormant, 15, state)?.x, 12, 'retain the final firing frame');
+  assert.equal(sampleUnit(replay, dormant, 16, state), null, 'a dormant unit leaves without a fall');
+  assert.equal(sampleUnit(replay, dormant, 15, state)?.death, 0);
   const killed = { ...unit, deathTick: 16 };
   assert.equal(sampleUnit(replay, killed, 7, state), null);
   assert.equal(sampleUnit(replay, killed, 15, state)?.death, 0);

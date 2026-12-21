@@ -197,8 +197,12 @@ export const deademParser: ReplayParser = {
         const health = entity.getField<number>('m_iHealth');
         let live = liveUnits.get(entity.index);
         if (life === undefined || health === undefined) continue;
-        if (life !== 0 || health <= 0) {
-          if (live?.unit.handle === entity.handle) live.unit.deathTick = n * UNIT_STRIDE * TICKS_PER_SAMPLE;
+        if (!entity.active || life !== 0 || health <= 0) {
+          if (live?.unit.handle === entity.handle) {
+            const at = n * UNIT_STRIDE * TICKS_PER_SAMPLE;
+            if (life !== 0 || health <= 0) live.unit.deathTick = at;
+            else live.unit.dormantTick = at;
+          }
           continue;
         }
         const [x, y, z] = position(entity);

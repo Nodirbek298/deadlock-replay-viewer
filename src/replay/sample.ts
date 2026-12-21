@@ -61,7 +61,8 @@ export function sampleUnit(replay: Replay, unit: Unit, tick: number, out: UnitSt
   const step = replay.ticksPerSample * replay.unitStride;
   const last = unit.pos.length / 4 - 1;
   const sample = tick / step - unit.start;
-  if (sample < 0 || (sample > last && unit.deathTick === undefined)) return null;
+  if (sample < 0) return null;
+  if (unit.dormantTick !== undefined ? tick >= unit.dormantTick : sample > last && unit.deathTick === undefined) return null;
   const death = unit.deathTick === undefined ? 0 : Math.max(0, (tick - unit.deathTick) / (0.75 * replay.tickRate));
   if (death >= 1) return null;
   out.death = death;

@@ -140,6 +140,7 @@ export interface Unit {
   handle: number;
   /** First confirmed dead sample in replay ticks. Absent on despawn or replay cutoff. */
   deathTick?: number;
+  dormantTick?: number;
   team: Team;
   /** Index of its first sample; units are sampled every Replay.unitStride samples. */
   start: number;

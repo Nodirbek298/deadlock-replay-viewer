@@ -38,6 +38,7 @@ select,
   background: #283040;
 }
 
+body[data-clean] :is(#hud, #minimap, #timeline, #crosshair, .labels, .damage),
 body:not([data-state='ready']) :is(#hud, #minimap, #timeline),
 body[data-state='ready'] #drop,
 body[data-state='loading'] #drop .button {
@@ -660,6 +661,63 @@ body:not([data-state='ready'][data-camera='shoulder']) #crosshair {
   pointer-events: none;
 }
 
+#loop {
+  position: absolute;
+  inset-block: 0;
+  min-width: 3px;
+  background: rgb(127 224 210 / 0.28);
+  border-inline: 2px solid var(--souls);
+}
+
+#review {
+  width: 64px;
+  white-space: nowrap;
+}
+
+#tools {
+  inset: auto 12px 72px auto;
+  width: min(308px, 100vw - 24px);
+  max-height: calc(100vh - 110px);
+  padding: 12px;
+  margin: 0;
+  background: var(--bg);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  color: var(--text);
+}
+
+#tools:popover-open {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+#tools :is(output, small) {
+  grid-column: 1 / -1;
+  font-variant-numeric: tabular-nums;
+}
+
+#tools :is(kbd, #tick) {
+  color: var(--souls);
+}
+
+#tools button {
+  padding: 6px;
+}
+
+#tools kbd {
+  float: right;
+}
+
+#tools small {
+  color: var(--dim);
+}
+
+#tools button:disabled {
+  cursor: default;
+  opacity: 0.5;
+}
+
 #markers button {
   position: absolute;
   padding: 0;
@@ -703,7 +761,16 @@ body:not([data-state='ready'][data-camera='shoulder']) #crosshair {
 
   #track {
     order: -1;
-    flex: 0 0 100%;
+    flex: 0 0 calc(100% - 56px);
+  }
+
+  #review {
+    order: -1;
+    flex: 0 0 52px;
+  }
+
+  #tools {
+    bottom: 96px;
   }
 
   #timeline > :is(button, select, .button) {

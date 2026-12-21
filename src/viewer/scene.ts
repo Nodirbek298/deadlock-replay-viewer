@@ -229,7 +229,8 @@ export function createView(container: HTMLElement, replay: Replay, fights: Fight
     group.position.set(objective.x, objective.y, objective.z);
     group.rotation.z = THREE.MathUtils.degToRad(objective.yaw);
     const block = new THREE.Mesh(objectiveGeometry, new THREE.MeshLambertMaterial({ color: color.clone().multiplyScalar(0.55) }));
-    group.add(block, new THREE.Mesh(objectiveRing, new THREE.MeshBasicMaterial({ color })));
+    const ring = new THREE.Mesh(objectiveRing, new THREE.MeshBasicMaterial({ color }));
+    group.add(block, ring);
     world.add(group);
     createObjectiveModel(objectiveModelName(objective)).then((model) => {
       if (!model || disposed) return;
@@ -237,7 +238,7 @@ export function createView(container: HTMLElement, replay: Replay, fights: Fight
       group.add(model.object);
       objectiveModels.set(group, model);
     });
-    return group;
+    return { group, ring };
   });
 
   // Drawn over the map so fights inside buildings and tunnels stay visible.
@@ -367,6 +368,7 @@ export function createView(container: HTMLElement, replay: Replay, fights: Fight
   const offset = new THREE.Vector3();
   let followed = -1;
   let shoulder = true;
+  let overlays = true;
   let wallDistance: ReturnType<typeof createWalls> | null = null;
   const eye = new THREE.Vector3();
   const forward = new THREE.Vector3();
@@ -405,9 +407,9 @@ export function createView(container: HTMLElement, replay: Replay, fights: Fight
   function setViewScale() {
     const close = followed >= 0 && shoulder;
     heroes.forEach((hero, index) => {
-      hero.xrayMaterial.visible = !close || index !== followed;
+      hero.xrayMaterial.visible = overlays && (!close || index !== followed);
     });
-    hiddenCables.visible = !close;
+    hiddenCables.visible = overlays && !close;
     hits.material.linewidth = close ? 1.25 : 2.5;
     bloom.enabled = close;
     camera.fov = close ? SHOULDER_FOV : ORBIT_FOV;
@@ -459,8 +461,8 @@ export function createView(container: HTMLElement, replay: Replay, fights: Fight
         const { state, pose } = timeline;
         const alive = state.health > 0;
         group.visible = alive || (!!model && Number.isFinite(pose.sinceDeath));
-        ring.visible = alive && !close && grounded(entry.hero.moves[Math.floor(pose.sample)]);
-        label.visible = alive;
+        ring.visible = overlays && alive && !close && grounded(entry.hero.moves[Math.floor(pose.sample)]);
+        label.visible = overlays && alive;
         group.position.set(state.x, state.y, state.z);
         group.rotation.z = THREE.MathUtils.degToRad(state.bodyYaw);
         vitals.update(state);
@@ -506,9 +508,10 @@ export function createView(container: HTMLElement, replay: Replay, fights: Fight
 
       hits.update(tick, CHEST_HEIGHT * scale);
       shots.update(tick);
-      drawDamage(tick);
+      if (overlays) drawDamage(tick);
       replay.objectives.forEach((objective, index) => {
-        objectives[index].visible = isStanding(objective, tick);
+        objectives[index].group.visible = isStanding(objective, tick);
+        objectives[index].ring.visible = overlays && !close;
       });
       for (const [group, model] of objectiveModels) {
         const visible = group.visible && frustum.intersectsSphere(seen.set(world.localToWorld(spot.copy(group.position)), 700));
@@ -516,7 +519,7 @@ export function createView(container: HTMLElement, replay: Replay, fights: Fight
         if (visible) model.animate(seconds);
       }
       fights.forEach((fight, index) => {
-        fightRings[index].visible = tick >= fight.startTick && tick <= fight.endTick;
+        fightRings[index].visible = overlays && !close && tick >= fight.startTick && tick <= fight.endTick;
       });
       fightMaterial.opacity = 0.3 + 0.15 * Math.sin(seconds * 4);
 
@@ -538,6 +541,11 @@ export function createView(container: HTMLElement, replay: Replay, fights: Fight
       composer.render();
       labelRenderer.render(labels, camera);
       adaptResolution(started);
+    },
+
+    setOverlays(visible: boolean) {
+      overlays = visible;
+      setViewScale();
     },
 
     /** Follow a hero, or pass -1 to release the camera where it is. */

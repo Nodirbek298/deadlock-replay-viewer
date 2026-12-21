@@ -7,7 +7,7 @@ A 3D viewer for Deadlock `.dem` replay files that runs entirely in the browser. 
 ## Features
 
 - Drag and drop a `.dem` file, or pick one with the file dialog
-- A hero camera that watches over any hero's shoulder, turning with where they aimed, as the player saw the match
+- A shoulder camera that follows recorded camera angles, eye height and zoom when available, with weapon aim as a fallback
 - The real map with its own textures, sun shadows and ambient occlusion, under a golden-hour sky
 - The game's own models for Guardians, Walkers, Base Guardians, Shrines, Patrons and the Mid Boss, idling on team-colored rings, placed and turned from the replay itself
 - Team-colored zipline cables traced from the replay nodes. When attachment data is available, the riding pose starts after latching and uses the recorded grip offset. Pocket’s frog, Ivy’s tail and Mirage’s floating hand use their own attachment poses. The viewer aligns McGinnis’s pack, Billy’s jaw and the bent legs of Shiv and Celeste using contact points on the bundled models.
@@ -16,10 +16,10 @@ A 3D viewer for Deadlock `.dem` replay files that runs entirely in the browser. 
 - Shot tracers, curved projectile trails and impact rings. Trails restart at recorded jumps across the map. Muzzle flashes follow animated weapon attachments where available and use the recorded firing position otherwise.
 - Directional impact marks, live beams, floating damage totals and ability names. Nearby hits on the same victim within a quarter second share a number at the first contact point.
 - Fights found from where heroes take damage, circled on the map and minimap and marked on the timeline
-- A HUD in the game's style: each team's portraits with health, souls and respawn timers, a kill feed, and the followed hero's health, souls and ability cooldowns, with the game's own portraits and ability icons
+- A HUD in the game's style: each team's portraits with health, souls and respawn timers, a kill feed, and the followed hero's health, souls, available ammunition, reloads and ability cooldowns, with the game's own portraits and ability icons
 - Free orbit camera with hero follow. At close range, foreground scenery fades away around the followed hero so walls do not force a camera jump.
-- Timeline with play/pause, scrubbing, 0.5× to 8× speed, and markers for fights, kills and destroyed objectives
-- Minimap with hero icons
+- Timeline with play/pause, scrubbing, 0.25× to 8× speed, tick stepping, section loops, and markers for fights, kills and destroyed objectives
+- Minimap with hero icons, zipline routes, active lane troopers and standing objectives
 
 ## Controls
 
@@ -30,7 +30,11 @@ A 3D viewer for Deadlock `.dem` replay files that runs entirely in the browser. 
 | `C` | Switch the followed hero between the hero camera and the orbit camera |
 | `Space` | Play / pause |
 | `←` / `→` | Seek 5 seconds |
-| `Esc` | Release the followed hero |
+| `,` / `.` | Pause and move back or forward one replay tick |
+| `I` / `O` | Set the start and end of a loop. Press Play to repeat a paused selection. |
+| `L` | Clear the loop. Seeking outside it also clears it. |
+| `H` | Hide the HUD and map overlays. Tap the view or press H to restore them. |
+| `Esc` | Close Review, restore the HUD or release the followed hero |
 | Click a timeline marker | Jump to just before that fight, kill or objective |
 
 ## Getting started
@@ -69,6 +73,8 @@ The viewer samples heroes 32 times per second and troopers 16 times per second o
 When dedicated clips are missing, Air Drop uses the recorded flight state for wing beats. Heavy Barrage opens the backpack hatch and uses rocket launches for recoil. Naptime keeps the balloon upright and Hotel Guest uses a sweeping bow. Ira Domini switches the gun and crossbow between their mounts and updates the muzzle. Lycan Curse and Go For The Throat use Silver’s recorded transformation state for the crouch, weapon visibility and swipe. The bundled Silver model only includes her human form. These gestures are procedural approximations.
 
 The parser reads the run cycle from paired clip samples in version 3 animation data when both phases agree and the server tick matches. It uses velocity between reliable observations and eases back into sync. This decodes part of the movement timing. It does not identify every clip in the native graph.
+
+The Review button on the timeline exposes the tick controls and loop range. Between recorded samples the viewer interpolates poses. The shoulder camera applies relative field-of-view changes to a 65° vertical baseline and approximates zoom easing. This does not recover a player's exact camera settings.
 
 The HUD uses the replay's cooldown deadlines and resets for matching signature abilities. When the last charge is spent, it also checks the next recharge. When no timer is recorded, the HUD estimates the cooldown from the cast time and base duration.
 

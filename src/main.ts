@@ -28,6 +28,14 @@ const markers = $('markers');
 const scrub = $<HTMLInputElement>('scrub');
 const speed = $<HTMLSelectElement>('speed');
 const cameraButton = $('camera');
+const tools = $('tools');
+const review = $('review');
+const markIn = $<HTMLButtonElement>('mark-in');
+const loop = $('loop');
+const tickReadout = $('tick');
+const range = $('range');
+const markOut = $<HTMLButtonElement>('mark-out');
+const clearLoop = $<HTMLButtonElement>('clear-loop');
 
 let worker: Worker | undefined;
 let playback: Playback | undefined;
@@ -42,6 +50,7 @@ const el = (tag: string, text = '') => Object.assign(document.createElement(tag)
 
 function load(file: File) {
   worker?.terminate();
+  setClean(false);
   view?.dispose();
   view = playback = undefined;
   worker = new Worker(new URL('./replay/worker.ts', import.meta.url), { type: 'module' });
@@ -65,6 +74,7 @@ function start(replay: Replay) {
   worker?.terminate();
   playback = new Playback(replay);
   selected = -1;
+  document.body.dataset.camera = 'orbit';
   scrub.max = String(playback.lastTick);
   // The canvas must be laid out before the minimap reads its size.
   document.body.dataset.state = 'ready';
@@ -100,6 +110,7 @@ function buildMarkers(player: Playback, fights: Fight[]) {
   const describe = (index: number) => (heroes[index] ? `${heroes[index].hero} (${heroes[index].player})` : 'The map');
 
   markers.replaceChildren(
+    loop,
     ...fights.map((fight) => {
       const button = marker(
         fight.startTick,
@@ -140,6 +151,32 @@ function setShoulder(next: boolean) {
   document.body.dataset.camera = selected >= 0 && shoulder ? 'shoulder' : 'orbit';
 }
 
+function setClean(clean: boolean) {
+  if (tools.matches(':popover-open')) tools.hidePopover();
+  document.body.toggleAttribute('data-clean', clean);
+  view?.setOverlays(!clean);
+}
+
+function updateReview(player: Playback) {
+  const { tick, loopStart, loopEnd, lastTick } = player;
+  const label = loopStart === undefined ? 'Review' : loopEnd === undefined ? 'Loop…' : 'Loop';
+  if (review.textContent !== label) review.textContent = label;
+  loop.hidden = loopStart === undefined;
+  if (loopStart !== undefined) {
+    loop.style.left = (100 * loopStart) / lastTick + '%';
+    loop.style.width = (100 * ((loopEnd ?? loopStart) - loopStart)) / lastTick + '%';
+  }
+  if (!tools.matches(':popover-open')) return;
+  tickReadout.textContent = `Tick ${Math.floor(tick)} / ${lastTick}`;
+  markIn.disabled = tick === lastTick;
+  markOut.disabled = loopStart === undefined || tick <= loopStart;
+  clearLoop.disabled = loopStart === undefined;
+  const description = loopStart === undefined ? 'Set a start and end to repeat a section.'
+    : loopEnd === undefined ? `Start at tick ${loopStart}. Seek ahead to set an end.`
+    : `Ticks ${loopStart} – ${loopEnd} · ${((loopEnd - loopStart) / player.replay.tickRate).toFixed(2)} s`;
+  if (range.textContent !== description) range.textContent = description;
+}
+
 function frame(now: number) {
   requestAnimationFrame(frame);
   if (!playback || !view || !drawMinimap) return;
@@ -149,11 +186,37 @@ function frame(now: number) {
   const symbol = playback.playing ? '❚❚' : '▶';
   if (playButton.textContent !== symbol) playButton.textContent = symbol;
   view.update(tick);
+  if (document.body.hasAttribute('data-clean')) return;
+  updateReview(playback);
   drawMinimap(tick, selected);
   clock.textContent = `${playback.clockAt(tick)} / ${playback.clockAt(playback.lastTick)}`;
   drawHud?.update(tick, selected);
 }
 requestAnimationFrame(frame);
+
+const shortcuts = new Map<string, () => void>();
+function bind(id: string, code: string, action: () => void) {
+  $(id).addEventListener('click', action);
+  shortcuts.set(code, action);
+}
+
+bind('prev', 'Comma', () => playback?.step(-1));
+bind('next', 'Period', () => playback?.step(1));
+bind('mark-in', 'KeyI', () => playback?.markIn());
+bind('mark-out', 'KeyO', () => playback?.markOut());
+bind('clear-loop', 'KeyL', () => playback?.clearLoop());
+bind('clean', 'KeyH', () => setClean(!document.body.hasAttribute('data-clean')));
+
+let tap: PointerEvent | undefined;
+viewport.addEventListener('pointerdown', (event) => {
+  if (document.body.hasAttribute('data-clean') && event.isPrimary && event.button === 0) tap = event;
+});
+viewport.addEventListener('pointerup', (event) => {
+  if (tap?.pointerId === event.pointerId && Math.hypot(tap.clientX - event.clientX, tap.clientY - event.clientY) < 5) {
+    setClean(false);
+  }
+  tap = undefined;
+});
 
 playButton.addEventListener('click', () => playback?.toggle());
 cameraButton.addEventListener('click', () => setShoulder(!shoulder));
@@ -172,8 +235,16 @@ addEventListener('drop', (event) => {
 });
 
 addEventListener('keydown', (event) => {
-  if (!playback || event.target instanceof HTMLSelectElement) return;
-  if (event.code === 'Space') {
+  if (!playback || event.ctrlKey || event.altKey || event.metaKey) return;
+  const action = shortcuts.get(event.code);
+  if (action) {
+    event.preventDefault();
+    if (!event.repeat || event.code === 'Comma' || event.code === 'Period') action();
+  } else if (event.code === 'Escape' && document.body.hasAttribute('data-clean')) {
+    setClean(false);
+  } else if (event.target instanceof HTMLSelectElement) {
+    return;
+  } else if (event.code === 'Space') {
     // Blur first, or a focused button would also fire its own click on keyup.
     if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
     event.preventDefault();
@@ -183,7 +254,7 @@ addEventListener('keydown', (event) => {
     playback.seek(playback.tick + (event.code === 'ArrowLeft' ? -1 : 1) * ARROW_SEEK_SECONDS * playback.replay.tickRate);
   } else if (event.code === 'KeyC' && selected >= 0) {
     setShoulder(!shoulder);
-  } else if (event.code === 'Escape' && selected >= 0) {
+  } else if (event.code === 'Escape' && selected >= 0 && !tools.matches(':popover-open')) {
     select(selected);
   }
 });

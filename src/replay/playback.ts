@@ -6,6 +6,8 @@ export class Playback {
   readonly lastTick: number;
   tick = 0;
   playing = false;
+  loopStart?: number;
+  loopEnd?: number;
   private previous?: number;
 
   constructor(replay: Replay) {
@@ -21,11 +23,38 @@ export class Playback {
   seek(tick: number) {
     this.tick = Math.max(0, Math.min(tick, this.lastTick));
     this.previous = undefined;
+    if (this.loopStart !== undefined && this.loopEnd !== undefined &&
+        (this.tick < this.loopStart || this.tick > this.loopEnd)) this.clearLoop();
     if (this.tick === this.lastTick) this.playing = false;
   }
 
+  step(direction: -1 | 1) {
+    this.playing = false;
+    this.seek(direction < 0 ? Math.ceil(this.tick) - 1 : Math.floor(this.tick) + 1);
+  }
+
+  markIn() {
+    if (this.tick === this.lastTick) return;
+    this.loopStart = Math.floor(this.tick);
+    this.loopEnd = undefined;
+  }
+
+  markOut() {
+    const end = Math.ceil(this.tick);
+    if (this.loopStart === undefined || end <= this.loopStart) return;
+    this.loopEnd = end;
+    if (this.playing) this.seek(this.loopStart);
+  }
+
+  clearLoop() {
+    this.loopStart = this.loopEnd = undefined;
+  }
+
   toggle() {
-    if (!this.playing && this.tick === this.lastTick) this.tick = 0;
+    if (!this.playing) {
+      if (this.tick === this.loopEnd && this.loopStart !== undefined) this.tick = this.loopStart;
+      else if (this.tick === this.lastTick) this.tick = 0;
+    }
     this.playing = !this.playing;
     this.previous = undefined;
   }
@@ -35,8 +64,13 @@ export class Playback {
     // Discard time spent in a background tab or before the most recent seek.
     const elapsed = Math.min(Math.max(now - (this.previous ?? now), 0), 100);
     this.previous = now;
-    this.tick = Math.min(this.lastTick, this.tick + elapsed * this.replay.tickRate * speed / 1000);
-    if (this.tick === this.lastTick) this.playing = false;
+    const next = this.tick + elapsed * this.replay.tickRate * speed / 1000;
+    if (this.loopStart !== undefined && this.loopEnd !== undefined && next >= this.loopEnd) {
+      this.tick = this.loopStart + (next - this.loopStart) % (this.loopEnd - this.loopStart);
+    } else {
+      this.tick = Math.min(this.lastTick, next);
+      if (this.tick === this.lastTick) this.playing = false;
+    }
     return this.tick;
   }
 }

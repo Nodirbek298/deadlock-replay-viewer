@@ -111,7 +111,7 @@ const synthetic: Replay = {
   projectiles: [],
 };
 
-for (const speed of [0.5, 1, 2, 4, 8]) {
+for (const speed of [0.25, 0.5, 1, 2, 4, 8]) {
   const player = new Playback(synthetic);
   player.toggle();
   player.advance(100, speed);
@@ -128,6 +128,44 @@ for (const speed of [0.5, 1, 2, 4, 8]) {
   assert.equal(player.tick, 0, 'play at the end restarts');
   player.seek(-100);
   assert.equal(player.advance(6000, speed), 0);
+}
+
+{
+  const player = new Playback(synthetic);
+  player.toggle();
+  player.seek(2.5);
+  player.step(-1);
+  assert.equal(player.playing, false);
+  assert.equal(player.tick, 2);
+  player.markIn();
+  player.markOut();
+  assert.equal(player.loopEnd, undefined, 'ignore empty loops');
+  player.seek(5.25);
+  player.step(1);
+  assert.equal(player.tick, 6);
+  player.markOut();
+  player.toggle();
+  assert.equal(player.tick, 2, 'play from loop end restarts at the first tick');
+  assert.equal(player.advance(0, 1), 2);
+  assert.equal(player.advance(15.625, 1), 3);
+  assert.equal(player.advance(46.875, 8), 3, 'carry overshoot through multiple loops');
+  player.seek(7);
+  assert.equal(player.loopStart, undefined, 'seeking outside exits the loop');
+  player.markIn();
+  player.seek(player.lastTick);
+  player.markOut();
+  player.toggle();
+  assert.equal(player.tick, 7, 'loop to the end of the replay');
+  player.clearLoop();
+  assert.equal(player.loopEnd, undefined);
+  player.seek(player.lastTick);
+  player.markIn();
+  assert.equal(player.loopStart, undefined);
+  player.step(1);
+  assert.equal(player.tick, player.lastTick);
+  player.seek(0);
+  player.step(-1);
+  assert.equal(player.tick, 0);
 }
 
 const events = [

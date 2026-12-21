@@ -30,10 +30,11 @@
       <button id="play" aria-label="Play or pause"></button>
       <output id="clock"></output>
       <div id="track">
-        <div id="markers"></div>
+        <div id="markers"><div id="loop" hidden></div></div>
         <input id="scrub" type="range" min="0" step="1" value="0" aria-label="Seek" />
       </div>
       <select id="speed" aria-label="Playback speed">
+        <option value="0.25">0.25×</option>
         <option value="0.5">0.5×</option>
         <option value="1" selected>1×</option>
         <option value="2">2×</option>
@@ -41,6 +42,18 @@
         <option value="8">8×</option>
       </select>
       <button id="camera" class="button" title="Switch camera (C)" hidden></button>
+      <button id="review" popovertarget="tools">Review</button>
+      <div id="tools" popover>
+        <output id="tick" aria-live="off"></output>
+        <button id="prev" aria-keyshortcuts=",">Previous tick <kbd>,</kbd></button>
+        <button id="next" aria-keyshortcuts=".">Next tick <kbd>.</kbd></button>
+        <button id="mark-in" aria-keyshortcuts="I">Loop start <kbd>I</kbd></button>
+        <button id="mark-out" aria-keyshortcuts="O">Loop end <kbd>O</kbd></button>
+        <output id="range"></output>
+        <button id="clear-loop" aria-keyshortcuts="L">Clear loop <kbd>L</kbd></button>
+        <button id="clean" aria-keyshortcuts="H">Hide HUD <kbd>H</kbd></button>
+        <small>Tap the view or press H to restore the HUD.</small>
+      </div>
       <label class="button" for="file">Open…</label>
     </footer>
 

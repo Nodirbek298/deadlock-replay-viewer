@@ -23,6 +23,7 @@ import { footContacts, grounded } from '../src/viewer/heroModel.ts';
 import { damageTimeline } from '../src/viewer/damage.ts';
 import { createHits } from '../src/viewer/hits.ts';
 import { createShots } from '../src/viewer/shots.ts';
+import { checkFlights } from './flightCheck.ts';
 import { checkHits } from './hitCheck.ts';
 import { checkTroopers } from './trooperCheck.ts';
 import { checkCamera } from './cameraCheck.ts';
@@ -602,6 +603,21 @@ assert.equal(windTrails.instanceCount, 0, 'canceled travel does not keep playing
 traveler.sinceCast = 1;
 wind.update(64);
 assert.equal(windTrails.getAttribute('instanceStart').getX(0), gust, 'travel effects rewind with the cast');
+checkFlights();
+const portals = new THREE.Group();
+const crossing = createShots({ ...synthetic, projectiles: [
+  { team: 1, radius: 4, start: 0, pos: Float32Array.of(0, 0, 0, 100, 0, 0, 2100, 0, 0, 2200, 0, 0) },
+] }, portals, () => '#fff');
+const path = (portals.children[0] as THREE.Mesh).geometry as THREE.InstancedBufferGeometry;
+for (const tick of [10, 8, 7, 10]) {
+  crossing.update(tick);
+  if (tick === 8) assert.equal(path.instanceCount, 0);
+  else assert.ok(path.instanceCount > 0);
+  for (let i = 0; i < path.instanceCount; i++) {
+    const x = path.getAttribute('instanceStart').getX(i);
+    assert.ok(tick < 8 ? x <= 100 : x >= 2100, 'a trail cannot cross a portal');
+  }
+}
 const effects = new THREE.Group();
 const flight = { team: 0 as const, radius: 0, pos: Float32Array.of(0, 0, 0, 16, 0, 8) };
 const testShots = createShots({

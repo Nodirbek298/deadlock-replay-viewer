@@ -12,7 +12,7 @@ export interface HeroState {
   souls: number;
 }
 
-// Faster than any hero moves; a bigger jump between samples is a teleport or respawn.
+// A much larger step than normal movement or projectile flight indicates a teleport.
 const TELEPORT_SPEED = 8000;
 
 /** Hero state at a fractional tick, interpolated between the two surrounding samples. */
@@ -81,6 +81,21 @@ export function sampleUnit(replay: Replay, unit: Unit, tick: number, out: UnitSt
   return out;
 }
 
+function projectileJump(replay: Replay, pos: Float32Array, sample: number) {
+  const i = sample * 3;
+  return Math.hypot(pos[i] - pos[i - 3], pos[i + 1] - pos[i - 2], pos[i + 2] - pos[i - 1])
+    > TELEPORT_SPEED * replay.ticksPerSample / replay.tickRate;
+}
+
+export function projectileTrailStart(replay: Replay, projectile: Projectile, tick: number, trailTicks: number) {
+  const step = replay.ticksPerSample;
+  const first = Math.max(projectile.start * step, tick - trailTicks);
+  for (let i = Math.floor(tick / step); i * step > first; i--) {
+    if (projectileJump(replay, projectile.pos, i - projectile.start)) return i * step;
+  }
+  return first;
+}
+
 /** A projectile's position at a fractional tick, or null outside its flight. */
 export function sampleProjectile(replay: Replay, projectile: Projectile, tick: number, out: number[]): number[] | null {
   const s = tick / replay.ticksPerSample - projectile.start;
@@ -88,7 +103,7 @@ export function sampleProjectile(replay: Replay, projectile: Projectile, tick: n
   if (s < 0 || s > last) return null;
   const a = Math.floor(s);
   const b = Math.min(a + 1, last);
-  const t = s - a;
+  const t = b !== a && projectileJump(replay, projectile.pos, b) ? 0 : s - a;
   for (let k = 0; k < 3; k++) out[k] = projectile.pos[a * 3 + k] + (projectile.pos[b * 3 + k] - projectile.pos[a * 3 + k]) * t;
   return out;
 }

@@ -3,7 +3,7 @@ import { LineMaterial } from 'three/addons/lines/LineMaterial.js';
 import { LineSegments2 } from 'three/addons/lines/LineSegments2.js';
 import { LineSegmentsGeometry } from 'three/addons/lines/LineSegmentsGeometry.js';
 
-import { sampleProjectile } from '../replay/sample.ts';
+import { projectileTrailStart, sampleProjectile } from '../replay/sample.ts';
 import { firstAtOrAfter } from '../replay/timeline.ts';
 import type { HeroPose } from '../replay/timeline.ts';
 import type { Replay } from '../replay/types.ts';
@@ -285,6 +285,7 @@ export function createShots(replay: Replay, parent: THREE.Object3D, teamColor: (
         const size = pickup ? 3 : rocket ? 6 : bolt ? 4 : THREE.MathUtils.clamp(projectile.radius * 0.07, 7, 20);
         const trail = replay.tickRate * (rocket ? 0.38 : pickup ? 0.06 : TRAIL_SECONDS);
         from.fromArray(head);
+        const trailStart = projectileTrailStart(replay, projectile, tick, trail);
         const seconds = (tick - start) / replay.tickRate;
         glow(from, size * (electric ? 5 : 4), color, electric ? 0.9 + 0.3 * Math.sin(seconds * 15) : 0.6);
         if (electric) {
@@ -303,7 +304,7 @@ export function createShots(replay: Replay, parent: THREE.Object3D, teamColor: (
         }
         along.identity();
         for (let segment = 0; segment < TRAIL_SEGMENTS; segment++) {
-          const at = Math.max(start, tick - trail * (segment + 1) / TRAIL_SEGMENTS);
+          const at = Math.max(trailStart, tick - trail * (segment + 1) / TRAIL_SEGMENTS);
           if (!sampleProjectile(replay, projectile, at, tail)) break;
           direction.fromArray(head).sub(lastPoint.fromArray(tail));
           if (direction.lengthSq() > 0.01) {
@@ -312,7 +313,7 @@ export function createShots(replay: Replay, parent: THREE.Object3D, teamColor: (
             const low = 1 - (segment + 1) / TRAIL_SEGMENTS;
             streak(lastPoint, direction.fromArray(head), color, low, high);
           }
-          if (at === start) break;
+          if (at === trailStart) break;
           head[0] = tail[0];
           head[1] = tail[1];
           head[2] = tail[2];

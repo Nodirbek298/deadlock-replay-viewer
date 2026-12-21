@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict';
 import * as THREE from 'three';
 
-import { createLocomotion } from '../src/animation/locomotion.ts';
+import { createLocomotion, strideOffsets } from '../src/animation/locomotion.ts';
 import type { HeroPose } from '../src/replay/timeline.ts';
-import { MANTLE, ON_GROUND, SLIDE, ZIPLINE } from '../src/replay/types.ts';
+import { DUCKED, MANTLE, ON_GROUND, SLIDE, ZIPLINE } from '../src/replay/types.ts';
 import type { HeroTrack } from '../src/replay/types.ts';
 
 export function checkLocomotion() {
@@ -40,5 +40,26 @@ export function checkLocomotion() {
     fallback({ sample, seconds: sample / 32, sinceDeath: Infinity } as HeroPose, 0);
     assert.equal(idle.time, sample / 32, 'missing run and air clips keep one idle clock');
   }
-  console.log('overlapping movement fades, resets and rewind ok');
+  health.fill(100);
+  moves.fill(ON_GROUND | DUCKED);
+  const run = mixer.clipAction(new THREE.AnimationClip('run_n', 0.75, []));
+  actions.set('run_n', run);
+  for (const speed of [60, 115, 170]) {
+    hero.motion.fill(0);
+    for (let i = 0; i < moves.length; i++) hero.motion[i * 4 + 1] = speed;
+    const move = createLocomotion(hero, 1 / 32, actions);
+    idle.weight = run.weight = 0;
+    const { lean } = move({ sample: 12, seconds: 12 / 32, sinceDeath: Infinity } as HeroPose, 0);
+    assert.ok(Math.abs(lean - 18 * idle.weight) < 1e-6, 'blend the crouch with the idle pose');
+    assert.ok(Math.abs(run.weight - (speed - 60) / 110) < 1e-6, 'ease into the stride');
+    assert.ok(Math.abs(idle.weight + run.weight - 1) < 1e-6);
+  }
+  hero.stridePhase = Uint16Array.of(0, 0, 35389, 40305, 0);
+  const stride = [0, 0.025, 0.05, 0.075, 0.17];
+  stride.forEach((phase, i) => { hero.motion[i * 4 + 3] = phase * 0.75; });
+  const offsets = strideOffsets(hero, 0.75, 1 / 32)!;
+  const resumed = stride[3] + offsets[3] - stride[2] - offsets[2];
+  assert.ok(resumed > 0.025 && resumed < 0.05, 'reacquiring a phase cannot quadruple the walk rate');
+  assert.ok(stride[4] + offsets[4] - stride[3] - offsets[3] < 0.073, 'cap unrecorded sprint cadence');
+  console.log('movement fades, stride reacquisition, resets and rewind ok');
 }

@@ -16,17 +16,22 @@ export function strideOffsets(hero: HeroTrack, duration: number, sampleSeconds: 
   if (!stridePhase) return;
   const offsets = new Float32Array(stridePhase.length);
   const maxStep = 4 * sampleSeconds;
+  // Over 99.9% of paired samples in the two reference demos play below 1.75x.
+  const maxStride = Math.min(maxStep, 1.75 * sampleSeconds / duration);
   for (let i = 1; i < offsets.length; i++) {
     if (!health[i] || !health[i - 1]) continue;
     const phase = stridePhase[i];
     const previous = stridePhase[i - 1];
     const step = ((phase - previous) & 65535) / 65536;
-    offsets[i] = offsets[i - 1];
-    if (!phase || !previous || !step || step > maxStep) continue;
     const predicted = (motion[i * 4 + 3] - motion[i * 4 - 1]) / duration;
-    const error = phase / 65536 - (motion[i * 4 + 3] / duration + offsets[i]);
-    const adjustment = error - Math.round(error);
-    offsets[i] += THREE.MathUtils.clamp(predicted + adjustment, step / 2, Math.min(maxStep, 1.5 * step)) - predicted;
+    let advance = predicted;
+    if (phase && previous && step && step <= maxStep) {
+      const error = phase / 65536 - (motion[i * 4 + 3] / duration + offsets[i - 1]);
+      const adjustment = error - Math.round(error);
+      advance = THREE.MathUtils.clamp(predicted + adjustment, 0.75 * step, 1.25 * step);
+      advance = THREE.MathUtils.clamp(advance, predicted - 0.75 * sampleSeconds, predicted + 0.75 * sampleSeconds);
+    }
+    offsets[i] = offsets[i - 1] + Math.min(maxStride, advance) - predicted;
   }
   return offsets;
 }
@@ -112,14 +117,17 @@ export function createLocomotion(hero: HeroTrack, sampleSeconds: number, actions
         add(idle, weight, seconds);
         if (flags & DUCKED) lean += 18 * weight;
       } else {
+        const running = weight * THREE.MathUtils.smoothstep(speed, IDLE_BELOW, 170);
+        add(idle, weight - running, seconds);
+        if (flags & DUCKED) lean += 18 * (weight - running);
         const fast = (flags & SPRINT) && !(flags & DASH) ? THREE.MathUtils.smoothstep(forward / speed, 0.65, 0.9) : 0;
-        if (!sprint) lean += 12 * fast * weight;
-        add(sprint, weight * fast, phase * (sprint?.getClip().duration ?? 0));
+        if (!sprint) lean += 12 * fast * running;
+        add(sprint, running * fast, phase * (sprint?.getClip().duration ?? 0));
         const sector = Math.atan2(left, forward) * 4 / Math.PI + 8;
         const lo = Math.floor(sector);
         for (const k of [lo, lo + 1]) {
           const run = runs[k % 8];
-          add(run, weight * (sprint ? 1 - fast : 1) * (1 - Math.abs(sector - k)), run === idle ? seconds : phase * (run?.getClip().duration ?? 0));
+          add(run, running * (sprint ? 1 - fast : 1) * (1 - Math.abs(sector - k)), run === idle ? seconds : phase * (run?.getClip().duration ?? 0));
         }
       }
     }

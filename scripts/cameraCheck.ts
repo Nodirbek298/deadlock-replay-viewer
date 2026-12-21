@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 
 import { heroTimeline } from '../src/replay/timeline.ts';
-import type { HeroTrack, Replay } from '../src/replay/types.ts';
+import { cameraAt, recordCamera } from '../src/replay/zoom.ts';
+import type { CameraTrack, HeroTrack, Replay } from '../src/replay/types.ts';
 
 export function checkCamera() {
   const health = Uint16Array.of(0, 100, 0, 0, 0, 0, 0, 0, 0, 0, 120, 0);
@@ -28,4 +29,43 @@ export function checkCamera() {
     assert.deepEqual([state.health, state.maxHealth, state.souls], [health[sample], 120 + sample, 50 * sample]);
     assert.equal(pose.sinceDeath, tick === 44 ? 0 : tick >= 8 && tick < 32 ? (tick - 8) / 8 : Infinity);
   }
+
+  const camera: CameraTrack = {};
+  const tracked = { ...hero, camera };
+  const at = (tick: number) => cameraAt(tracked, tick, 64);
+  const send = (tick: number, op: object) => recordCamera(camera, {
+    action: 0, priority: 1, contextSymbolId: 1, param: 2, ...op,
+  } as Parameters<typeof recordCamera>[1], tick, 64);
+  const base = at(-1);
+  assert.deepEqual([base.back, base.right, base.up], [150, 40, 14]);
+  send(0, { relativeValues: true, lerp: { endFloat: 100, duration: 0.5 } });
+  send(0, { maintain: { duration: 1 } });
+  send(0, { spring: { springStrength: 10 } });
+  send(0, { param: 5, relativeValues: true, spring: { targetFloat: 100, springStrength: 20 } });
+  send(0, { param: 6, approach: { approachFloat: -50, speed: 300 } });
+  assert.equal(at(16).back, 200);
+  assert.equal(at(40).back, 250);
+  assert.ok(at(40).up > 113);
+  assert.equal(at(40).right, -50);
+  assert.ok(at(120).back < 153);
+  assert.equal(at(32).back, 250, 'rewind a queued camera move');
+  send(128, { action: 2 });
+  assert.deepEqual(at(144), base);
+  send(144, { delay: 0.5, lerp: { endFloat: 500, duration: 0.125 } });
+  send(152, { action: 2 });
+  assert.equal(at(200).back, 150, 'a canceled windup cannot move the camera');
+  send(208, { param: 3, relativeValues: true, approach: { approachFloat: 5, speed: 50 } });
+  send(216, { param: 3, priority: 2, contextSymbolId: 3, relativeValues: true, spring: { targetFloat: -40, springStrength: 40 } });
+  assert.equal(at(216).fov, base.fov + 5);
+  assert.ok(Math.abs(at(250).fov - (base.fov - 40)) < 0.001);
+  send(252, { action: 2, contextSymbolId: 4 });
+  assert.ok(at(260).fov < base.fov - 39);
+  send(268, { action: 2, contextSymbolId: 3 });
+  assert.equal(at(280).fov, base.fov + 5, 'lower priority survives a zoom');
+  send(282, { action: 1 });
+  assert.deepEqual(at(300), base);
+  send(310, { spring: { targetFloat: 500, springStrength: 12 } });
+  send(320, { maintain: { duration: 1 } });
+  assert.equal(at(321).back, at(320).back);
+  assert.equal(at(400).back, base.back, 'finite maintain expires without a clear command');
 }

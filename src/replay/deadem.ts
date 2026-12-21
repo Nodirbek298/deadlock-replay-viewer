@@ -3,10 +3,10 @@ import type { Entity } from '@deademx/deadlock';
 
 import { abilityId, abilityIndex } from './ability.ts';
 import { HERO_NAMES } from './heroNames.ts';
-import { zoomAt } from './zoom.ts';
+import { clearCamera, recordCamera } from './zoom.ts';
 import { recordedStride } from './stride.ts';
 import { CHANNEL, DASH, DUCKED, LIGHT_MELEE, MANTLE, MELEE, MELEE_LUNGE, MELEE_WINDUP, ON_GROUND, PARRY, RELOAD, RELOAD_STEP, SLIDE, SPRINT, WINDUP, ZIPLINE } from './types.ts';
-import type { Cast, Cooldown, Hit, Kill, Objective, Projectile, Replay, ReplayParser, Shot, Team, Unit, Zipline, Zoom } from './types.ts';
+import type { CameraTrack, Cast, Cooldown, Hit, Kill, Objective, Projectile, Replay, ReplayParser, Shot, Team, Unit, Zipline } from './types.ts';
 
 // 32 samples per second at the 64-tick server rate; the viewer interpolates between them.
 const TICKS_PER_SAMPLE = 2;
@@ -118,7 +118,7 @@ interface TrackBuilder {
   pos: number[];
   ang: number[];
   view: number[];
-  zoom: Zoom[];
+  camera: CameraTrack;
   motion: number[];
   stridePhase: number[];
   health: number[];
@@ -343,7 +343,7 @@ export const deademParser: ReplayParser = {
             pos: new Array(n * 3).fill(0),
             ang: new Array(n * 2).fill(0),
             view: new Array(n * 3).fill(0),
-            zoom: [],
+            camera: {},
             motion: new Array(n * 4).fill(0),
             stridePhase: new Array(n).fill(0),
             health: new Array(n).fill(0),
@@ -366,6 +366,7 @@ export const deademParser: ReplayParser = {
         }
         const eye = pawn.getField<ArrayLike<number>>('m_angEyeAngles');
         const alive = controller.getField('m_PlayerDataGlobal.m_bAlive');
+        if (!alive && track.health[n - 1] && demo.server) clearCamera(track.camera, n * TICKS_PER_SAMPLE, demo.server.tickRate);
         track.pos.push(coord(pawn, 0), coord(pawn, 1), coord(pawn, 2));
         track.ang.push(eye?.[0] ?? 0, eye?.[1] ?? 0);
         const camera = pawn.getField<ArrayLike<number>>('m_angClientCamera');
@@ -477,22 +478,9 @@ export const deademParser: ReplayParser = {
     parser.registerPostInterceptor(InterceptorStage.MESSAGE_PACKET, (_demoPacket, messagePacket) => {
       if (messagePacket.is(MessagePacketType.CITADEL_USER_MESSAGE_CAMERA_CONTROLLER)) {
         const op = messagePacket.data;
-        const clear = op.action === 2;
-        // Priority 2 relative FOV commands control weapon zoom independently of movement effects.
-        if (!clear && (op.action !== 0 || op.param !== 3 || op.priority !== 2 || !op.relativeValues)) return;
         const pawn = demo.getEntityByHandle(op.targetPawn);
-        const zoom = tracks[heroOfPawn(pawn?.index)]?.zoom;
-        if (!zoom || !demo.server) return;
-        const previous = zoom.at(-1);
-        if (clear && (previous?.context !== op.contextSymbolId || !previous.to)) return;
-        const to = clear ? 0 : op.spring?.targetFloat ?? op.lerp?.endFloat ?? op.approach?.approachFloat;
-        if (to === undefined || !Number.isFinite(to) || to > 0 || to < -75) return;
-        const from = zoomAt(zoom, tick, demo.server.tickRate);
-        const speed = op.approach?.speed ?? 0;
-        const duration = speed > 0 ? Math.abs(to - from) / speed : op.lerp?.duration ?? 0.12;
-        if (previous?.tick === tick) zoom.pop();
-        zoom.push({ tick, context: op.contextSymbolId, from, to, duration,
-          spring: op.spring?.springStrength ?? 0, bias: op.lerp?.bias ?? 0.5 });
+        const track = tracks[heroOfPawn(pawn?.index)];
+        if (track && demo.server) recordCamera(track.camera, op, tick, demo.server.tickRate);
       } else if (messagePacket.is(MessagePacketType.CITADEL_USER_MESSAGE_HERO_KILLED)) {
         const { entindexVictim, entindexScorer, entindexAttacker } = messagePacket.data;
         const victim = heroOfPawn(entindexVictim);
@@ -586,7 +574,7 @@ export const deademParser: ReplayParser = {
           pos: new Float32Array(track.pos),
           ang: new Float32Array(track.ang),
           view: new Float32Array(track.view),
-          zoom: track.zoom,
+          zoom: track.camera.fov?.[1] ?? [],
           motion: new Float32Array(track.motion),
           stridePhase: new Uint16Array(track.stridePhase),
           health: new Uint16Array(track.health),

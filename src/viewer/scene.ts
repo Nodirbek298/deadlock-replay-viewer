@@ -12,7 +12,7 @@ import { LineSegmentsGeometry } from 'three/addons/lines/LineSegmentsGeometry.js
 import { CSS2DObject, CSS2DRenderer } from 'three/addons/renderers/CSS2DRenderer.js';
 
 import type { Fight } from '../replay/fights.ts';
-import { zoomAt } from '../replay/zoom.ts';
+import { cameraAt, SHOULDER_FOV } from '../replay/zoom.ts';
 import { isStanding } from '../replay/sample.ts';
 import { heroTimeline } from '../replay/timeline.ts';
 import { createHeroModel, createObjectiveModel, grounded, HERO_ORDER, XRAY_ORDER } from './heroModel.ts';
@@ -33,13 +33,6 @@ export const teamColor = (team: Team) => TEAM_COLORS[team] ?? '#aab1bd';
 export const MAP_EXTENT = 11000;
 
 const FOLLOW_DISTANCE = 1800;
-// The game's third-person camera, from the hero's eyes: back, right and up, in Source units.
-const SHOULDER_BACK = 150;
-const SHOULDER_RIGHT = 40;
-const SHOULDER_UP = 14;
-const SHOULDER_FOV = 65;
-// The replay records relative angles. Convert from a 4:3 horizontal reference to Three's vertical FOV.
-const BASE_HORIZONTAL = THREE.MathUtils.radToDeg(2 * Math.atan(Math.tan(THREE.MathUtils.degToRad(SHOULDER_FOV / 2)) * 4 / 3));
 // Behind a hero the camera sees down streets but not across the whole map; haze hides where drawing stops.
 const SHOULDER_HAZE: [number, number] = [6000, 15000];
 const OVERVIEW_HAZE: [number, number] = [30000, 120000];
@@ -380,8 +373,8 @@ export function createView(container: HTMLElement, replay: Replay, fights: Fight
   function placeShoulderCamera(tick: number) {
     const hero = heroes[followed];
     const { state } = hero.timeline;
-    const zoom = state.health ? zoomAt(hero.hero.zoom, tick, replay.tickRate) : 0;
-    const fov = zoom ? THREE.MathUtils.radToDeg(2 * Math.atan(Math.tan(THREE.MathUtils.degToRad((BASE_HORIZONTAL + zoom) / 2)) * 3 / 4)) : SHOULDER_FOV;
+    const view = cameraAt(hero.hero, state.health ? tick : -1, replay.tickRate);
+    const fov = THREE.MathUtils.radToDeg(2 * Math.atan(Math.tan(THREE.MathUtils.degToRad(view.fov / 2)) * 3 / 4));
     // Preserve the shoulder and reticle together on tall screens without shifting the sightline.
     const framing = THREE.MathUtils.clamp(camera.aspect / 0.9, 0.45, 1);
     if (camera.fov !== fov || camera.zoom !== framing) {
@@ -395,13 +388,12 @@ export function createView(container: HTMLElement, replay: Replay, fights: Fight
     right.set(Math.sin(yaw), -Math.cos(yaw), 0);
     up.crossVectors(right, forward);
     eye.copy(hero.group.position).setZ(hero.group.position.z + state.viewHeight);
-    offset.copy(forward).multiplyScalar(-SHOULDER_BACK).addScaledVector(right, SHOULDER_RIGHT).addScaledVector(up, SHOULDER_UP);
+    offset.copy(forward).multiplyScalar(-view.back).addScaledVector(right, view.right).addScaledVector(up, view.up);
     world.localToWorld(eye);
     look.copy(forward).transformDirection(world.matrixWorld);
-    offset.transformDirection(world.matrixWorld).multiplyScalar(Math.hypot(SHOULDER_BACK, SHOULDER_RIGHT, SHOULDER_UP));
-    const clearance = Math.max(1, ((hero.model?.rearExtent ?? 0) + SHOULDER_RIGHT) / SHOULDER_BACK);
+    const clearance = Math.max(1, ((hero.model?.rearExtent ?? 0) + Math.abs(view.right)) / view.back);
     const distance = offset.length() * (state.health ? clearance : Math.max(1.55, clearance));
-    offset.normalize();
+    offset.transformDirection(world.matrixWorld);
     const back = shoulderDistance(wallDistance, eye, offset, distance, camera);
     camera.position.copy(eye).addScaledVector(offset, back);
     const depth = -back * look.dot(offset);

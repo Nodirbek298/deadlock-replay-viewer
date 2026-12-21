@@ -7,7 +7,11 @@ export interface Cooldown {
   duration: number;
 }
 
+export type CameraTrack = Partial<Record<'back' | 'right' | 'up' | 'fov', [Zoom[], Zoom[]]>>;
+
 export interface Zoom {
+  issued?: number;
+  hold?: boolean;
   tick: number;
   context: number;
   from: number;
@@ -30,6 +34,7 @@ export interface HeroTrack {
   /** Client camera pitch, yaw and view height per sample, independent of weapon aim. */
   view?: Float32Array;
   zoom?: Zoom[];
+  camera?: CameraTrack;
   /** Body yaw, forward speed, leftward speed and accumulated stride time per sample. */
   motion: Float32Array;
   /** Agreement between two native animation tracks, in 1/65536 cycles. Zero means unavailable. */

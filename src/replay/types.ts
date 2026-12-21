@@ -26,6 +26,8 @@ export interface HeroTrack {
   maxHealth: Uint16Array;
   /** Souls earned so far (net worth), per sample. */
   souls: Uint32Array;
+  /** Rounds in the current magazine, or -1 when unavailable. */
+  ammo?: Int16Array;
   /** Cable contact relative to the pawn, in forward, left and up Source units. */
   ziplineOffset?: [number, number, number];
   /** Changes to the visible equipment and body parts. */

@@ -1,7 +1,7 @@
 import type { Fight } from '../replay/fights.ts';
-import { isStanding, sampleHero } from '../replay/sample.ts';
-import type { HeroState } from '../replay/sample.ts';
-import type { Replay } from '../replay/types.ts';
+import { isStanding, sampleHero, sampleUnit } from '../replay/sample.ts';
+import type { HeroState, UnitState } from '../replay/sample.ts';
+import type { Replay, Unit } from '../replay/types.ts';
 import { heroIcon } from './hud.ts';
 import { MAP_EXTENT, teamColor } from './scene.ts';
 
@@ -19,18 +19,80 @@ export function createMinimap(canvas: HTMLCanvasElement, replay: Replay, fights:
   const px = (x: number) => ((x / MAP_EXTENT + 1) * size) / 2;
   const py = (y: number) => ((1 - y / MAP_EXTENT) * size) / 2;
 
+  const routes = document.createElement('canvas');
+  routes.width = routes.height = canvas.width;
+  const lanes = routes.getContext('2d')!;
+  lanes.scale(scale, scale);
+  lanes.lineCap = 'round';
+  for (const side of [-1, 0, 1]) {
+    lanes.beginPath();
+    for (const { team, curve } of replay.ziplines) {
+      if (team !== side) continue;
+      lanes.moveTo(px(curve[0]), py(curve[1]));
+      lanes.bezierCurveTo(px(curve[3]), py(curve[4]), px(curve[6]), py(curve[7]), px(curve[9]), py(curve[10]));
+    }
+    lanes.globalAlpha = 0.55;
+    lanes.lineWidth = 5;
+    lanes.strokeStyle = '#0b0d11';
+    lanes.stroke();
+    lanes.lineWidth = 1.75;
+    lanes.strokeStyle = teamColor(side);
+    lanes.stroke();
+  }
+
+  const waves: Unit[][] = [];
+  const step = replay.ticksPerSample * replay.unitStride;
+  const soldier = {} as UnitState;
+  for (const unit of replay.units) {
+    const end = unit.deathTick ?? unit.dormantTick ?? (unit.start + unit.pos.length / 4 - 1) * step;
+    for (let second = Math.floor(unit.start * step / replay.tickRate); second <= end / replay.tickRate; second++) {
+      (waves[second] ??= []).push(unit);
+    }
+  }
+
   return (tick: number, selected: number) => {
     ctx.setTransform(scale, 0, 0, scale, 0, 0);
     ctx.clearRect(0, 0, size, size);
 
-    ctx.globalAlpha = 0.6;
+    ctx.drawImage(routes, 0, 0, size, size);
+    ctx.strokeStyle = '#0b0d11';
+    ctx.lineWidth = 1;
+    for (const unit of waves[Math.floor(tick / replay.tickRate)] ?? []) {
+      if (tick >= (unit.deathTick ?? Infinity) || !sampleUnit(replay, unit, tick, soldier)) continue;
+      ctx.fillStyle = teamColor(unit.team);
+      ctx.beginPath();
+      ctx.arc(px(soldier.x), py(soldier.y), 2, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+    }
+    ctx.lineWidth = 1.5;
     for (const objective of replay.objectives) {
       if (!isStanding(objective, tick)) continue;
-      ctx.fillStyle = teamColor(objective.team);
-      ctx.fillRect(px(objective.x) - 3, py(objective.y) - 3, 6, 6);
+      const { kind, team } = objective;
+      const x = px(objective.x);
+      const y = py(objective.y);
+      ctx.fillStyle = teamColor(team);
+      ctx.beginPath();
+      if (kind === 'Patron' || kind === 'Mid Boss' || kind === 'Shrine') {
+        const r = kind === 'Shrine' ? 4 : 6;
+        ctx.moveTo(x, y - r);
+        ctx.lineTo(x + r, y);
+        ctx.lineTo(x, y + r);
+        ctx.lineTo(x - r, y);
+        ctx.closePath();
+      } else {
+        const r = kind === 'Walker' ? 4 : kind === 'Base Guardian' ? 2 : 3;
+        ctx.rect(x - r, y - r, 2 * r, 2 * r);
+      }
+      ctx.fill();
+      ctx.stroke();
+      if (kind === 'Walker' || kind === 'Patron' || kind === 'Mid Boss') {
+        ctx.fillStyle = '#0b0d11';
+        ctx.fillRect(x - 1.5, y - 1.5, 3, 3);
+      }
     }
+    ctx.globalAlpha = 0.6;
     ctx.strokeStyle = '#fff';
-    ctx.lineWidth = 1.5;
     for (const fight of fights) {
       if (tick < fight.startTick || tick > fight.endTick) continue;
       ctx.beginPath();

@@ -16,6 +16,7 @@ self.onmessage = async ({ data: file }: MessageEvent<Blob>) => {
     const arrays = [
       replay.clock,
       ...replay.heroes.flatMap((h) => [h.pos, h.ang, h.motion, h.moves, h.health, h.maxHealth, h.souls]),
+      ...replay.heroes.flatMap((h) => h.ammo ? [h.ammo] : []),
       ...replay.heroes.flatMap((h) => h.stridePhase ? [h.stridePhase] : []),
       ...replay.units.map((unit) => unit.pos),
       ...replay.projectiles.map((projectile) => projectile.pos),

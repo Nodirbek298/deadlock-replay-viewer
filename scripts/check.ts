@@ -28,6 +28,7 @@ import { checkHits } from './hitCheck.ts';
 import { checkTroopers } from './trooperCheck.ts';
 import { checkLocomotion } from './locomotionCheck.ts';
 import { checkShoulder } from './shoulderCheck.ts';
+import { checkMinimap } from './minimapCheck.ts';
 import { checkCamera } from './cameraCheck.ts';
 import { checkModels, checkSeeks } from './poses.ts';
 
@@ -164,6 +165,7 @@ for (const mask of [undefined, 43n, 51n, 75n, 43n, 51n, undefined]) {
 }
 checkLocomotion();
 checkShoulder();
+checkMinimap();
 checkCamera();
 await checkTroopers();
 const timeline = heroTimeline({ ...synthetic, casts: events }, 0);
@@ -706,6 +708,8 @@ if (demoPath) {
     assert.ok(h.motion.every(Number.isFinite));
     assert.equal(h.health.length, replay.sampleCount);
     assert.equal(h.souls.length, replay.sampleCount);
+    assert.equal(h.ammo?.length, replay.sampleCount);
+    assert.ok(h.ammo?.every((clip, i) => h.health[i] ? clip >= -1 : clip === -1));
     assert.ok(h.souls[replay.sampleCount - 1] > 0, `${h.hero} earns souls`);
     assert.ok(h.pos.every((v) => Math.abs(v) < 16384), `${h.hero} stays inside the world`);
     assert.ok(h.health.some((hp) => hp > 0), `${h.hero} is alive at some point`);

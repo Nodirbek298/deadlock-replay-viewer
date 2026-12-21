@@ -486,6 +486,18 @@ body:not([data-state='ready'][data-camera='shoulder']) #crosshair {
   text-shadow: 0 1px 2px #000;
 }
 
+.resources {
+  display: flex;
+  justify-content: space-between;
+  gap: 4px;
+  font-variant-numeric: tabular-nums;
+}
+
+.ammo {
+  font-weight: 600;
+  white-space: nowrap;
+}
+
 .souls {
   color: var(--souls);
   font-weight: 700;
@@ -676,4 +688,114 @@ body:not([data-state='ready'][data-camera='shoulder']) #crosshair {
   height: 7px;
   margin-left: -3.5px;
   rotate: 45deg;
+}
+
+@media (max-width: 679px) {
+  #timeline {
+    flex-wrap: wrap;
+    justify-content: space-between;
+    gap: 4px;
+    padding: 5px 7px 7px;
+    bottom: 8px;
+    left: 8px;
+    right: 8px;
+  }
+
+  #track {
+    order: -1;
+    flex: 0 0 100%;
+  }
+
+  #timeline > :is(button, select, .button) {
+    padding: 5px;
+    white-space: nowrap;
+    font-size: 12px;
+  }
+
+  #play {
+    width: 30px;
+  }
+
+  #clock {
+    min-width: 0;
+    font-size: 12px;
+  }
+
+  .hero-panel {
+    bottom: 96px;
+    width: calc(100% - 16px);
+    max-width: 520px;
+    align-items: center;
+    gap: 8px;
+    padding: 6px;
+  }
+
+  .stats {
+    flex: 1;
+    min-width: 0;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 3px;
+  }
+
+  .who b {
+    white-space: nowrap;
+    font-size: 13px;
+  }
+
+  .resources, .who span {
+    font-size: 11px;
+  }
+
+  .card {
+    width: 38px;
+    height: 55px;
+  }
+
+  .abilities {
+    gap: 3px;
+  }
+
+  .ability {
+    width: clamp(28px, 8.5vw, 44px);
+    height: auto;
+    aspect-ratio: 1;
+  }
+
+  #minimap {
+    top: 82px;
+    scale: 0.55;
+  }
+
+  .feed {
+    top: 210px;
+  }
+}
+
+@media (max-width: 369px) {
+  #timeline > :is(button, select, .button), #clock {
+    font-size: 10px;
+    padding-inline: 2px;
+  }
+
+  #speed {
+    width: 46px;
+  }
+
+  .hero-panel {
+    gap: 4px;
+  }
+
+  .card {
+    width: 29px;
+    height: 43px;
+  }
+
+  .team, .resources {
+    font-size: 10px;
+    letter-spacing: 0;
+  }
+
+  .team-souls {
+    font-size: 11px;
+  }
 }

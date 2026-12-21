@@ -2,6 +2,7 @@ import { abilityId } from '../replay/ability.ts';
 import { formatClock, sampleHero } from '../replay/sample.ts';
 import type { HeroState } from '../replay/sample.ts';
 import { firstAtOrAfter, lastAtOrBefore } from '../replay/timeline.ts';
+import { RELOAD } from '../replay/types.ts';
 import type { Cooldown, Replay } from '../replay/types.ts';
 import { teamColor } from './scene.ts';
 import { formatSouls } from './vitals.ts';
@@ -92,6 +93,9 @@ export function createHud(root: HTMLElement, replay: Replay, onSelect: (hero: nu
   const barFill = bar.appendChild(el('i'));
   const barText = bar.appendChild(el('span'));
   const souls = el('output', 'souls');
+  const ammo = el('output', 'ammo');
+  const resources = el('div', 'resources');
+  resources.append(souls, ammo);
   const slots = [0, 1, 2, 3].map(() => {
     const slot = el('div', 'ability');
     const cooldown = el('span', 'cooldown');
@@ -102,7 +106,7 @@ export function createHud(root: HTMLElement, replay: Replay, onSelect: (hero: nu
   const who = el('div', 'who');
   who.append(name, player);
   const stats = el('div', 'stats');
-  stats.append(who, bar, souls);
+  stats.append(who, bar, resources);
   panel.append(card, stats, abilities);
   root.replaceChildren(top, feed, panel);
 
@@ -176,10 +180,15 @@ export function createHud(root: HTMLElement, replay: Replay, onSelect: (hero: nu
 
       if (selected !== shown) showHero(selected);
       if (selected < 0) return;
-      sampleHero(replay, heroes[selected], tick, state);
+      const hero = heroes[selected];
+      sampleHero(replay, hero, tick, state);
       barFill.style.width = `${(100 * state.health) / Math.max(state.maxHealth, state.health, 1)}%`;
       barText.textContent = `${state.health} / ${state.maxHealth}`;
       souls.textContent = formatSouls(state.souls);
+      const clip = hero.ammo?.[sample] ?? -1;
+      const transformed = hero.heroId === 80 && lastAtOrBefore(hero.alternateForm ?? [], tick)?.active;
+      ammo.hidden = !state.health || clip < 0 || !!transformed;
+      ammo.textContent = ammo.hidden ? '' : hero.moves[sample] & RELOAD ? `Reloading · ${clip}` : `${clip} ammo`;
       for (const slot of slots) {
         const last = lastAtOrBefore(slot.timers, tick);
         const left = last ? last.ready - tick : 0;

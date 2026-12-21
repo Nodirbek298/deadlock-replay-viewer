@@ -121,6 +121,7 @@ interface TrackBuilder {
   health: number[];
   maxHealth: number[];
   souls: number[];
+  ammo: number[];
   moves: number[];
   ziplineOffset?: [number, number, number];
   meshGroups: { tick: number; mask: bigint }[];
@@ -342,6 +343,7 @@ export const deademParser: ReplayParser = {
             health: new Array(n).fill(0),
             maxHealth: new Array(n).fill(0),
             souls: new Array(n).fill(0),
+            ammo: new Array(n).fill(-1),
             moves: new Array(n).fill(0),
             meshGroups: [],
             alternateForm: [],
@@ -405,9 +407,10 @@ export const deademParser: ReplayParser = {
         }
         if (windup?.getField('m_bInCastDelay')) moves |= WINDUP;
         if (channel?.getField('m_bChanneling')) moves |= CHANNEL;
+        const clip = weapon?.getField<number>('m_iClip') ?? NaN;
+        track.ammo.push(alive && Number.isInteger(clip) && clip >= 0 && clip <= 32767 ? clip : -1);
         if (alive && weapon?.getField('m_bInReload')) {
           moves |= RELOAD;
-          const clip = weapon.getField<number>('m_iClip') ?? NaN;
           const start = weapon.getField<number>('m_flLastReloadStartTime') ?? NaN;
           const previous = loading.get(track);
           if (previous?.handle === weapon.handle && clip > previous.clip && start > previous.start) moves |= RELOAD_STEP;
@@ -430,6 +433,7 @@ export const deademParser: ReplayParser = {
         track.health.push(0);
         track.maxHealth.push(0);
         track.souls.push(n ? track.souls[n - 1] : 0);
+        track.ammo.push(-1);
         track.moves.push(ON_GROUND);
         loading.delete(track);
       }
@@ -557,6 +561,7 @@ export const deademParser: ReplayParser = {
           health: new Uint16Array(track.health),
           maxHealth: new Uint16Array(track.maxHealth),
           souls: new Uint32Array(track.souls),
+          ammo: new Int16Array(track.ammo),
           moves: new Uint16Array(track.moves),
         })),
         kills,

@@ -382,7 +382,10 @@ export function createView(container: HTMLElement, replay: Replay, fights: Fight
     const { state } = hero.timeline;
     const zoom = state.health ? zoomAt(hero.hero.zoom, tick, replay.tickRate) : 0;
     const fov = zoom ? THREE.MathUtils.radToDeg(2 * Math.atan(Math.tan(THREE.MathUtils.degToRad((BASE_HORIZONTAL + zoom) / 2)) * 3 / 4)) : SHOULDER_FOV;
-    if (camera.fov !== fov) {
+    // Preserve the shoulder and reticle together on tall screens without shifting the sightline.
+    const framing = THREE.MathUtils.clamp(camera.aspect / 0.9, 0.45, 1);
+    if (camera.fov !== fov || camera.zoom !== framing) {
+      camera.zoom = framing;
       camera.fov = fov;
       camera.updateProjectionMatrix();
     }
@@ -412,6 +415,7 @@ export function createView(container: HTMLElement, replay: Replay, fights: Fight
     hiddenCables.visible = overlays && !close;
     hits.material.linewidth = close ? 1.25 : 2.5;
     bloom.enabled = close;
+    camera.zoom = 1;
     camera.fov = close ? SHOULDER_FOV : ORBIT_FOV;
     [fog.near, fog.far] = close ? SHOULDER_HAZE : OVERVIEW_HAZE;
     camera.far = fog.far;
@@ -564,7 +568,7 @@ export function createView(container: HTMLElement, replay: Replay, fights: Fight
       camera.position.copy(target).add(offset);
     },
 
-    /** Over the followed hero's shoulder, as the player saw the game, or a free orbit around them. */
+    /** Over the followed hero's shoulder or a free orbit around them. */
     setShoulder(on: boolean) {
       if (on === shoulder) return;
       const index = followed;

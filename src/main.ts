@@ -10,6 +10,7 @@ import type { Replay, WorkerMessage } from './replay/types.ts';
 import { loadMap } from './viewer/map.ts';
 import { switchPlayer } from './replay/spectator.ts';
 import type { SpectatorAction } from './replay/spectator.ts';
+import { createReplayAudio } from './viewer/audio.ts';
 import { createHud } from './viewer/hud.ts';
 import { createMinimap, minimapHeroAt } from './viewer/minimap.ts';
 import { createView, teamColor } from './viewer/scene.ts';
@@ -27,6 +28,9 @@ const hud = $('hud');
 const minimap = $<HTMLCanvasElement>('minimap');
 const mapButton = $('map-view');
 const playButton = $('play');
+const sound = $('sound');
+const volume = $<HTMLInputElement>('volume');
+const audio = createReplayAudio();
 const clock = $('clock');
 const markers = $('markers');
 const scrub = $<HTMLInputElement>('scrub');
@@ -65,6 +69,7 @@ function stopWorker() {
 }
 
 function load(file: File) {
+  audio.reset();
   stopWorker();
   setClean(false);
   view?.dispose();
@@ -232,11 +237,13 @@ function frame(now: number) {
   requestAnimationFrame(frame);
   if (!playback || !view || !drawMinimap) return;
 
+  const from = playback.tick;
   const tick = playback.advance(now, Number(speed.value));
   scrub.value = String(playback.reviewTick);
   playButton.classList.toggle('playing', playback.playing);
   scrub.style.setProperty('--progress', playback.tick / Math.max(1, playback.lastTick) * 100 + '%');
   view.update(tick);
+  if (volume.valueAsNumber) audio.update(playback, selected, from, view.listener);
   if (document.body.hasAttribute('data-clean')) return;
   updateReview(playback);
   drawMinimap(tick, selected, map?.userData.snow?.image);
@@ -306,6 +313,26 @@ viewport.addEventListener('contextmenu', (event) => {
 });
 viewport.addEventListener('pointercancel', () => { tap = undefined; });
 
+let lastVolume = 25;
+async function setVolume(value: number) {
+  if (value) lastVolume = value;
+  volume.valueAsNumber = value;
+  sound.setAttribute('aria-pressed', String(value > 0));
+  sound.title = (value ? 'Mute sound' : 'Enable sound') + ' · Volume in Review';
+  try {
+    await audio.setVolume(value / 100);
+  } catch {
+    await audio.setVolume(0);
+    volume.valueAsNumber = 0;
+    sound.setAttribute('aria-pressed', 'false');
+    sound.title = 'Replay sound unavailable in this browser';
+  }
+}
+
+sound.addEventListener('click', () => setVolume(volume.valueAsNumber ? 0 : lastVolume));
+volume.addEventListener('input', () => setVolume(volume.valueAsNumber));
+document.addEventListener('visibilitychange', () => { if (document.hidden) audio.reset(); });
+
 playButton.addEventListener('click', () => playback?.toggle());
 cameraButton.addEventListener('click', () => setShoulder(!shoulder));
 setShoulder(shoulder);
@@ -332,7 +359,7 @@ addEventListener('keydown', (event) => {
     setClean(false);
   } else if (event.code === 'Escape' && document.body.hasAttribute('data-map') && !tools.matches(':popover-open')) {
     setMapView(false);
-  } else if (event.target instanceof HTMLSelectElement) {
+  } else if (event.target === volume || event.target instanceof HTMLSelectElement) {
     return;
   } else if (event.code === 'Space') {
     // Blur first, or a focused button would also fire its own click on keyup.

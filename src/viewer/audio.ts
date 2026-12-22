@@ -1,0 +1,190 @@
+import { abilityId } from '../replay/ability.ts';
+import type { Playback } from '../replay/playback.ts';
+import { firstAtOrAfter } from '../replay/timeline.ts';
+import type { Replay } from '../replay/types.ts';
+
+interface Listener {
+  x: number;
+  y: number;
+  z: number;
+  rightX: number;
+  rightY: number;
+}
+
+const interval = { shot: 0.04, nearby: 0.095, hit: 0.055, unit: 0.065, hurt: 0.12, cast: 0.15, soul: 0.12 };
+type Sound = keyof typeof interval;
+interface Cue {
+  gain: number;
+  rate: number;
+  pan: number;
+}
+
+function eachEvent<T extends { tick: number }>(events: T[] | undefined, from: number, to: number, visit: (event: T) => void) {
+  if (!events) return;
+  for (let i = firstAtOrAfter(events, from, false); i < events.length && events[i].tick <= to; i++) visit(events[i]);
+}
+
+export function replaySounds(replay: Replay, selected: number, from: number, tick: number, listener: Listener) {
+  const cues = new Map<Sound, Cue>();
+  function add(sound: Sound, gain: number, rate: number, pan = 0) {
+    // Pellets, overlapping damage packets and fast playback share a single accent per frame.
+    if (gain > (cues.get(sound)?.gain ?? 0)) cues.set(sound, { gain, rate, pan });
+  }
+
+  eachEvent(replay.shots, from, tick, shot => {
+    const rate = 0.84 + ((shot.weapon ?? 0) % 13) * 0.025 + (shot.tick % 7) * 0.01;
+    if (selected >= 0 && shot.hero === selected) return add('shot', 0.78, rate);
+    const dx = shot.x - listener.x;
+    const dy = shot.y - listener.y;
+    const distance = Math.hypot(dx, dy, shot.z - listener.z);
+    if (distance < 1800) {
+      const pan = (listener.rightX * dx + listener.rightY * dy) / Math.max(distance, 100);
+      const gain = (shot.hero < 0 ? 0.19 : 0.39) * (1 - distance / 1800) ** 2;
+      add('nearby', gain, rate, pan * 0.86);
+    }
+  });
+  if (selected < 0) return cues;
+
+  function impact(sound: 'hit' | 'unit' | 'hurt', damage: number, melee = false, crit = false) {
+    if (damage <= 0) return;
+    const weight = Math.min(1, Math.sqrt(damage / 120));
+    const rate = melee ? 0.72 : 1.14 - weight * 0.24;
+    add(sound, 0.32 + weight * 0.4, crit ? rate * 1.35 : rate);
+  }
+
+  eachEvent(replay.hits, from, tick, hit => {
+    if (hit.attacker === selected && hit.victim !== selected) impact('hit', hit.damage, hit.melee, hit.crit);
+  });
+  eachEvent(replay.unitHits, from, tick, hit => {
+    if (hit.attacker === selected) impact('unit', hit.damage, hit.melee, hit.crit);
+  });
+  eachEvent(replay.incoming ?? replay.hits, from, tick, hit => {
+    if (hit.victim === selected) impact('hurt', hit.damage);
+  });
+  eachEvent(replay.casts, from, tick, cast => {
+    if (cast.hero === selected) add('cast', 0.59, 0.87 + (abilityId(cast.ability) % 9) * 0.035);
+  });
+  eachEvent(replay.soulAwards, from, tick, award => {
+    if (award.hero !== selected || award.amount <= 0) return;
+    const pitch = award.pickup === 'ground' ? 0.92 : 1;
+    add('soul', award.pickup ? 0.52 : 0.3, award.denied ? 0.78 : pitch + Math.min(0.25, award.amount / 400));
+  });
+  return cues;
+}
+
+function synthesize(context: AudioContext, sound: Sound) {
+  const duration = sound === 'soul' ? 0.44 : sound === 'cast' ? 0.34 : 0.21;
+  const clip = context.createBuffer(1, Math.ceil(context.sampleRate * duration), context.sampleRate);
+  const data = clip.getChannelData(0);
+  let seed = 1931;
+  let low = 0;
+  let body = 0;
+  const phase = Math.PI * 2;
+  for (let i = 0; i < data.length; i++) {
+    const t = i / context.sampleRate;
+    seed = Math.imul(seed, 1664525) + 1013904223 | 0;
+    const white = seed / 2147483648;
+    low += (white - low) * 0.08;
+    body += (white - body) * 0.45;
+    const transient = (body - low) * Math.exp(-t * 110);
+    let value: number;
+    if (sound === 'soul') {
+      const u = Math.max(0, t - 0.064);
+      value = 0.37 * Math.sin(phase * 660 * t) * Math.exp(-t * 17)
+        + (0.36 * Math.sin(phase * 990 * u) + 0.12 * Math.sin(phase * 1998 * u)) * Math.exp(-u * 12);
+    } else if (sound === 'cast') {
+      value = (1.35 * low + 0.28 * Math.sin(phase * (125 + t * 530) * t)) * (1 - Math.exp(-t * 70)) * Math.exp(-t * 12);
+    } else if (sound === 'hit' || sound === 'unit') {
+      const frequency = sound === 'hit' ? 1350 : 770;
+      value = 0.7 * transient + 0.36 * Math.sin(phase * frequency * t) * Math.exp(-t * 48)
+        + 0.2 * Math.sin(phase * frequency * 1.52 * t) * Math.exp(-t * 79);
+    } else {
+      const pulse = Math.sin(phase * (84 * t + 1.8 * (1 - Math.exp(-t * 110))));
+      value = sound === 'hurt' ? (0.56 * pulse + 0.9 * low) * Math.exp(-t * 21)
+        : (sound === 'nearby' ? 0.26 : 0.83) * transient + (1.35 * low + 0.43 * pulse) * Math.exp(-t * 26);
+    }
+    data[i] = value * Math.min(1, t * 1000, (duration - t) * 100);
+  }
+  return clip;
+}
+
+export function createReplayAudio() {
+  let context: AudioContext | undefined;
+  let master: GainNode;
+  let volume = 0;
+  const clips = new Map<Sound, AudioBuffer>();
+  const playing = new Set<AudioBufferSourceNode>();
+  const next = new Map<Sound, number>();
+  let lastTick: number | undefined;
+  let lastHero = -1;
+
+  function stopVoices() {
+    for (const source of playing) source.stop();
+    playing.clear();
+  }
+
+  function reset() {
+    stopVoices();
+    next.clear();
+    lastTick = undefined;
+  }
+
+  async function setVolume(value: number) {
+    if (!(value > 0)) {
+      volume = 0;
+      reset();
+      return;
+    }
+    if (!context) {
+      context = new AudioContext();
+      master = context.createGain();
+      master.gain.value = 0;
+      const compressor = context.createDynamicsCompressor();
+      compressor.threshold.value = -12;
+      compressor.ratio.value = 6;
+      master.connect(compressor).connect(context.destination);
+    }
+    volume = Math.min(value, 1);
+    master.gain.setTargetAtTime(volume * 0.7, context.currentTime, 0.008);
+    if (context.state !== 'running') await context.resume();
+  }
+
+  function update(player: Playback, selected: number, from: number, listener: Listener) {
+    if (!volume || !context) return;
+    const { playing: running, tick, replay, loopStart } = player;
+    if (!running || context.state !== 'running' || document.hidden) {
+      if (lastTick !== undefined) reset();
+      return;
+    }
+    if (tick === lastTick && selected === lastHero) return;
+    if (lastTick !== undefined && (lastTick !== from || selected !== lastHero)) reset();
+    if (tick < from) {
+      if (loopStart === undefined) return reset();
+      // Keep rate limits across wraps, even when the selected loop is only a few ticks.
+      stopVoices();
+      from = loopStart - 1;
+    }
+    lastTick = tick;
+    lastHero = selected;
+    if (Math.floor(tick) <= Math.floor(from)) return;
+    const now = context.currentTime;
+    for (const [sound, cue] of replaySounds(replay, selected, from, tick, listener)) {
+      if (now < (next.get(sound) ?? 0) || playing.size >= (sound === 'nearby' ? 8 : 12)) continue;
+      next.set(sound, now + interval[sound]);
+      if (!clips.has(sound)) clips.set(sound, synthesize(context, sound));
+      const source = context.createBufferSource();
+      source.buffer = clips.get(sound)!;
+      source.playbackRate.value = cue.rate;
+      const level = context.createGain();
+      level.gain.value = cue.gain;
+      const stereo = context.createStereoPanner();
+      stereo.pan.value = cue.pan;
+      source.connect(level).connect(stereo).connect(master);
+      source.onended = () => playing.delete(source);
+      playing.add(source);
+      source.start();
+    }
+  }
+
+  return { setVolume, update, reset };
+}

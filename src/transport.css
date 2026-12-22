@@ -92,6 +92,24 @@
   fill: currentColor;
 }
 
+#timeline #sound {
+  margin-left: 4px;
+  background: #344154;
+}
+
+#timeline #sound[aria-pressed='true'] {
+  color: var(--souls);
+}
+
+#sound[aria-pressed='true'] .muted, #sound[aria-pressed='false'] .audible {
+  display: none;
+}
+
+#volume {
+  min-width: 0;
+  accent-color: var(--souls);
+}
+
 #play::before {
   content: '';
   width: 44%;

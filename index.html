@@ -68,6 +68,15 @@
         <button id="next-event" aria-label="Next event" title="Next event">
           <svg viewBox="0 0 16 16"><path d="M14 2h-3v12h3zM3 2v12l8-6Z"/></svg>
         </button>
+        <button id="sound" aria-pressed="false" aria-label="Replay sound" title="Enable sound · Volume in Review">
+          <svg viewBox="0 0 18 16" aria-hidden="true">
+            <path d="M1 5h3l5-4v14l-5-4H1Z"/>
+            <g stroke="currentColor" fill="none" stroke-width="1.6" stroke-linecap="round">
+              <path class="muted" d="M12 6l4 4m-4 0 4-4"/>
+              <path class="audible" d="M12 5q3 3 0 6m2-9q6 6 0 12"/>
+            </g>
+          </svg>
+        </button>
       </div>
       <div id="track">
         <input id="scrub" type="range" min="0" step="1" value="0" aria-label="Seek" />
@@ -88,6 +97,8 @@
         <output id="range"></output>
         <button id="clear-loop" aria-keyshortcuts="L">Clear loop <kbd>L</kbd></button>
         <button id="clean" aria-keyshortcuts="H">Hide HUD <kbd>H</kbd></button>
+        <label for="volume">Sound volume</label>
+        <input id="volume" type="range" value="0" min="0" max="100" />
         <small>Tap the view or press H to restore the HUD.</small>
       </div>
       <button id="open">Open…</button>

@@ -14,9 +14,11 @@ A 3D viewer for Deadlock `.dem` replay files that runs entirely in the browser. 
 - Animated hero models with team-colored rings on the ground, overhead names and health, and silhouettes through walls. Zooming in restores life-size proportions. Movement, aim, firing, casts and deaths follow the replay timeline. Missing clips use approximations
 - Lane troopers follow their recorded paths and play the firing animation only for shots attributed to their own entity. A confirmed death triggers a short fall and fade, with a downward check against the map for airborne units. Dormant troopers leave the scene at the inactive tick. They can reappear when the game reuses their entity.
 - Shot tracers, curved projectile trails and impact rings. Trails restart at recorded jumps across the map. Muzzle flashes follow animated weapon attachments where available and use the recorded firing position otherwise.
-- Directional impact marks, live beams, floating damage totals and ability names. Nearby hits on the same victim within a quarter second share a number at the first contact point.
+- Impact marks, live beams and floating damage totals. The hero camera shows the followed hero’s damage, critical hits and the remaining health of recently hit troopers.
+- Airborne souls, ground drops, pickups and denies. The hero camera shows each player’s own share of a payout.
+- Optional synthesized sounds for shots, hits, incoming damage, casts and soul gains. Nearby gunfire follows the camera.
 - Fights found from where heroes take damage, circled on the map and minimap and marked on the timeline
-- A HUD in the game's style: each team's portraits with health, souls and respawn timers, a kill feed, and the followed hero's health, souls, available ammunition, reloads and ability cooldowns, with the game's own portraits and ability icons
+- Team portraits, health, souls, respawn timers and a kill feed. The followed hero's panel shows ammunition, reloads and ability cooldowns. Original symbols fill gaps in the bundled artwork.
 - Free orbit camera with hero follow. At close range, foreground scenery fades away around the followed hero so walls do not force a camera jump.
 - Timeline with play/pause, scrubbing, 0.25× to 8× speed, tick stepping, section loops, and markers for fights, kills and destroyed objectives
 - Minimap with hero icons, zipline routes, active lane troopers and standing objectives
@@ -30,6 +32,7 @@ A 3D viewer for Deadlock `.dem` replay files that runs entirely in the browser. 
 | Left / right click in shoulder view, or `]` / `[` | Watch the next or previous teammate in portrait order |
 | `T` | Switch teams, keeping the same roster position where possible |
 | `M` or Map View | Expand or close the minimap. Select a living hero on either map to follow them. |
+| Speaker button | Enable or mute sound. It starts muted. Adjust the volume in Review. |
 | Incoming Damage | Compare the current life, previous life, last 30 seconds or match so far. Show More reveals hits and damage share. |
 | `C` | Switch the followed hero between the hero camera and the orbit camera |
 | `Space` | Play / pause |
@@ -67,7 +70,7 @@ npm run check -- path/to/match.dem # parse the demo and compare bone transforms 
 .dem file ──▶ Web Worker ──▶ ReplayParser ──▶ Replay timeline ──▶ Three.js scene, minimap, timeline
 ```
 
-- `src/replay/types.ts` defines the normalized `Replay` timeline: per-hero typed arrays of position, view angles, health and souls at a fixed sample rate, plus kills, hits between heroes, ability casts and objectives. It also defines the `ReplayParser` interface.
+- `src/replay/types.ts` defines the `ReplayParser` interface and the normalized `Replay` timeline. It includes sampled hero positions, view angles, health and souls, plus kills, hero and trooper hits, soul trajectories and payouts, ability casts and objectives.
 - `src/replay/deadem.ts` implements `ReplayParser` with [`@deademx/deadlock`](https://www.npmjs.com/package/@deademx/deadlock), the current name of the `deadem` npm package.
 - `src/replay/worker.ts` is the only file that names a backend. Another parser can replace it by implementing the same interface.
 - `src/replay/fights.ts` finds fights in a `Replay`: stretches where heroes lose health with an enemy hero close by.
@@ -84,6 +87,10 @@ The parser reads the run cycle from paired clip samples in version 3 animation d
 The Review button on the timeline exposes the tick controls and loop range. Between recorded samples the viewer interpolates poses. The shoulder camera follows the client view, recorded distance, horizontal and vertical offsets and field of view. It uses a baseline of 100° horizontal at 4:3, 140 units back, 38 to the right and 8 up, estimated from the spectator view in match 149213230. Spring timing and transitions are approximate. A camera value can change during an ability or slide. The viewer merges the commands by priority and restores them on seek.
 
 The top portraits show each hero’s net worth in starting lane order. The followed hero’s panel shows unspent souls when recorded and net worth otherwise. A dimmed ability has not yet been learned. The Incoming Damage panel groups hits from the current life by attacker and source. It keeps the breakdown on death until the next respawn. Select its heading to collapse or expand it.
+
+The viewer keeps trooper damage separate from hero fights. It groups hits from the same attacker on the same target within 100 ms for troopers and 250 ms for heroes. Health bars use sampled health. A shot that hits an airborne soul can register without dealing damage. Shared rewards generate a single pickup effect and separate credits for each recipient. The pickup arc is estimated from the recorded attraction target and timing.
+
+The HUD falls back to the replay’s signature slots when a hero is absent from the catalog. Items use original category symbols with short labels. Hover or focus an item for its full name.
 
 The HUD uses the replay's cooldown deadlines and resets for matching signature abilities. When the last charge is spent, it also checks the next recharge. When no timer is recorded, the HUD estimates the cooldown from the cast time and base duration.
 

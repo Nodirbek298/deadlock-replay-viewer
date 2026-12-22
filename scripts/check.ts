@@ -26,6 +26,9 @@ import { damageTaken, damageTimeline } from '../src/viewer/damage.ts';
 import { createHits } from '../src/viewer/hits.ts';
 import { createShots, matchImpacts } from '../src/viewer/shots.ts';
 import { checkFlights } from './flightCheck.ts';
+import { checkAudio } from './audioCheck.ts';
+import { checkCombatData } from './combatDataCheck.ts';
+import { checkIcons } from './iconCheck.ts';
 import { checkHits } from './hitCheck.ts';
 import { checkTroopers } from './trooperCheck.ts';
 import { checkLocomotion } from './locomotionCheck.ts';
@@ -654,6 +657,8 @@ const world = new THREE.Group();
 const actors = [0, 1].map(() => ({ group: new THREE.Group(), model: null }));
 actors[1].group.position.set(100, 0, 0);
 checkHits();
+checkAudio();
+await checkIcons();
 const hit = { tick: 2, attacker: 1, victim: 0, damage: 18 };
 const taken = damageTaken({ ...synthetic, heroes: [{ ...hero, health: Uint16Array.of(100, 50, 0, 100) }, hero], incoming: [
   { tick: 2, attacker: -1, victim: 0, damage: 3, kind: 'Trooper' },
@@ -925,6 +930,7 @@ if (demoPath) {
     assert.equal(unit.dormantTick, (unit.start + unit.pos.length / 4) * replay.unitStride * replay.ticksPerSample);
   }
   console.log(`  ${dormant.length} dormant tracks, ${replay.units.filter((unit) => unit.deathTick !== undefined).length} confirmed deaths`);
+  checkCombatData(replay);
   const endpoints = matchImpacts(replay);
   const delayedCount = endpoints.filter((h, i) => h && h.tick - replay.shots[i].tick >= replay.ticksPerSample).length;
   assert.ok(endpoints.every((h, i) => !h || (h.attacker === replay.shots[i].hero && h.tick >= replay.shots[i].tick)));

@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { sampleHero } from '../src/replay/sample.ts';
 import { DASH, ON_GROUND, SLIDE, ZIPLINE } from '../src/replay/types.ts';
 import { heroTimeline } from '../src/replay/timeline.ts';
-import { cameraAt, recordCamera, verticalFov } from '../src/replay/zoom.ts';
+import { applyCameraLag, cameraAt, recordCamera, verticalFov } from '../src/replay/zoom.ts';
 import type { CameraTrack, HeroTrack, Replay } from '../src/replay/types.ts';
 
 export function checkCamera() {
@@ -74,6 +74,38 @@ export function checkCamera() {
   const send = (tick: number, op: object) => recordCamera(camera, {
     action: 0, priority: 1, contextSymbolId: 1, param: 2, ...op,
   } as Parameters<typeof recordCamera>[1], tick, 64);
+  const lag = { param: 4, operation: 6, lag: { lagTime: 0.2, maxSpeed: 150, springStrength: 10 } };
+  const rolling = { ...moving, camera, pos: Float32Array.from({ length: n * 3 }, (_, i) => i % 3 ? 0 : -i / 3 * 18) };
+  function offsetAt(tick: number, back = 140, framing = 1) {
+    const offset = { x: 0, y: -back, z: 0 };
+    applyCameraLag(turnReplay, rolling, tick, offset, framing);
+    return offset.x;
+  }
+  send(0, { ...lag, lag: { ...lag.lag, maxSpeed: 0 } });
+  send(0, { ...lag, lag: { ...lag.lag, lagTime: 0 } });
+  send(0, { ...lag, param: 3 });
+  assert.equal(offsetAt(2), 0);
+  send(3, lag);
+  send(5, { action: 2, contextSymbolId: 2 });
+  assert.equal(offsetAt(3), 0);
+  assert.equal(offsetAt(5), 18 - 150 * 2 / 64, 'follow only up to the recorded speed');
+  assert.equal(offsetAt(9), 30, 'bound a fast roll without clearing an unrelated context');
+  assert.equal(offsetAt(9, 0), 0, 'no displacement at the eyes');
+  assert.equal(offsetAt(9, 40), 10);
+  assert.equal(offsetAt(9, 140, 0.5), 15, 'limit side travel in portrait view');
+  assert.equal(offsetAt(64), 0);
+  assert.equal(offsetAt(9), 30, 'rewinding restores the same lag');
+  send(9, { action: 2 });
+  assert.equal(offsetAt(13), 30 * Math.exp(-10 * 4 / 64), 'spring back on release');
+  rolling.health[4] = 0;
+  assert.equal(offsetAt(13), 0, 'no lag after a respawn');
+  rolling.health[4] = 100;
+  rolling.pos[12] -= 500;
+  assert.equal(offsetAt(13), 0, 'no lag across a teleport');
+  rolling.pos[12] += 500;
+  send(15, lag);
+  send(15, { action: 1 });
+  assert.equal(offsetAt(20), 0, 'clear all cancels lag');
   const base = at(-1);
   assert.deepEqual(base, { back: 140, right: 38, up: 8, fov: 100 });
   const focalPixels = 540 / Math.tan(verticalFov() * Math.PI / 360);

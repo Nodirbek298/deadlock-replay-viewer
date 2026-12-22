@@ -7,7 +7,9 @@ export interface Cooldown {
   duration: number;
 }
 
-export type CameraTrack = Partial<Record<'back' | 'right' | 'up' | 'fov', [Zoom[], Zoom[]]>>;
+export type CameraTrack = Partial<Record<'back' | 'right' | 'up' | 'fov', [Zoom[], Zoom[]]>> & {
+  lag?: { tick: number; context: number; until: number; speed: number; spring: number }[];
+};
 
 export interface Zoom {
   issued?: number;

@@ -16,7 +16,7 @@ export interface HeroState {
 }
 
 // A much larger step than normal movement or projectile flight indicates a teleport.
-const TELEPORT_SPEED = 8000;
+export const TELEPORT_SPEED = 8000;
 
 function angle(a: number, b: number, t: number) {
   return a + (((b - a + 540) % 360) - 180) * t;

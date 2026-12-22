@@ -117,12 +117,13 @@ function start(replay: Replay) {
   // The canvas must be laid out before the minimap reads its size.
   document.body.dataset.state = 'ready';
   fights = findFights(replay);
-  view = createView(viewport, replay, fights, select, requestDraw);
+  drawHud = createHud(hud, replay, select, spectate, requestDraw);
+  view = createView(viewport, replay, fights, select, requestDraw,
+    drawHud.upperPanels, [$('timeline'), minimap, ...drawHud.lowerPanels]);
   view.setMap(map);
   view.setShoulder(shoulder);
   cameraButton.hidden = true;
   drawMinimap = createMinimap(minimap, replay, fights, requestDraw);
-  drawHud = createHud(hud, replay, select, spectate, requestDraw);
   $('match-id').textContent = replay.matchId ? 'Match ' + replay.matchId : '';
   buildMarkers();
   updateReview(playback);

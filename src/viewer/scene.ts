@@ -23,7 +23,7 @@ import { createHits } from './hits.ts';
 import { createDashTrails } from './dashTrails.ts';
 import { createShots } from './shots.ts';
 import { createTroopers } from './troopers.ts';
-import { createVitals } from './vitals.ts';
+import { createVitals, stackNameplates, type Nameplate } from './vitals.ts';
 import { orbitCutaway } from './map.ts';
 import { createWalls, fadesNearCamera, shoulderDistance } from './walls.ts';
 import type { Objective, Replay, Team } from '../replay/types.ts';
@@ -91,7 +91,7 @@ const objectiveModelName = ({ kind, team }: Objective) => {
 };
 
 export function createView(container: HTMLElement, replay: Replay, fights: Fight[], onSelect: (hero: number) => void,
-  requestDraw: () => void) {
+  requestDraw: () => void, upperPanels: HTMLElement[], lowerPanels: HTMLElement[]) {
   const renderer = new THREE.WebGLRenderer();
   renderer.setPixelRatio(Math.min(devicePixelRatio, MAX_PIXEL_RATIO));
   renderer.toneMapping = THREE.ACESFilmicToneMapping;
@@ -250,6 +250,20 @@ export function createView(container: HTMLElement, replay: Replay, fights: Fight
   // Kept apart from the heroes, so the label renderer walks a dozen labels rather than every bone in the scene.
   const labels = new THREE.Scene();
   world.add(labels);
+  const sizes = new WeakMap<Element, DOMRectReadOnly>();
+  const bounds = (panels: HTMLElement[]) => panels.map((panel) => panel.getBoundingClientRect()).filter((rect) => rect.height);
+  let above: DOMRect[] = [];
+  let below: DOMRect[] = [];
+  const labelResize = new ResizeObserver((entries) => {
+    for (const { target, contentRect } of entries) {
+      if (contentRect.height) sizes.set(target, contentRect);
+    }
+    above = bounds(upperPanels);
+    below = bounds(lowerPanels);
+    requestDraw();
+  });
+  labelResize.observe(container);
+  for (const panel of [...upperPanels, ...lowerPanels]) labelResize.observe(panel);
   const streetLamps = new THREE.Uniform<THREE.Data3DTexture | null>(null);
   const heroes = replay.heroes.map((hero, index) => {
     const group = new THREE.Group();
@@ -284,6 +298,7 @@ export function createView(container: HTMLElement, replay: Replay, fights: Fight
     const label = new CSS2DObject(element);
     label.center.set(0.5, 1);
     labels.add(label);
+    labelResize.observe(element);
     world.add(group);
 
     const timeline = heroTimeline(replay, index);
@@ -478,16 +493,27 @@ export function createView(container: HTMLElement, replay: Replay, fights: Fight
       const radius = tracking ? 120 * scale * (1 - THREE.MathUtils.smoothstep(distance, FOLLOW_DISTANCE, 2 * FOLLOW_DISTANCE)) : 0;
       orbitFocus.set(distance, radius);
       if (!close) shoulderCut.set(0, 0);
+      const { width, height } = labelRenderer.getSize();
+      const nameplates: Nameplate[] = [];
       heroes.forEach(({ group, label, model, timeline }, index) => {
         group.scale.setScalar(scale);
         label.position.copy(group.position).setZ(group.position.z + LABEL_HEIGHT * scale);
         if (close) label.visible &&= index !== followed && group.position.distanceTo(heroes[followed].group.position) < LABEL_RANGE;
+        const size = label.visible && sizes.get(label.element);
+        if (size) {
+          const { x, y, z } = spot.copy(label.position).applyMatrix4(world.matrixWorld).applyMatrix4(projection);
+          if (Math.abs(x) <= 1 && Math.abs(y) <= 1 && Math.abs(z) <= 1) {
+            nameplates.push({ x: (1 + x) * width / 2, bottom: (1 - y) * height / 2,
+              width: size.width, height: size.height, center: label.center });
+          } else label.center.y = 1;
+        }
         if (!model) return;
         const position = world.localToWorld(spot.copy(group.position));
         const visible = group.visible && (index === followed || frustum.intersectsSphere(seen.set(position, 350)));
         model.object.visible = model.object.matrixWorldAutoUpdate = visible;
         if (visible) model.animate(timeline.pose, close && index === followed && timeline.state.health ? camera : undefined);
       });
+      stackNameplates(nameplates, above, below);
       troopers.update(tick, (position) => frustum.intersectsSphere(seen.set(world.localToWorld(spot.copy(position)), TROOPER_REACH)));
 
       hits.update(tick, CHEST_HEIGHT * scale);
@@ -600,6 +626,7 @@ export function createView(container: HTMLElement, replay: Replay, fights: Fight
       disposed = true;
       this.setMap(null);
       resize.disconnect();
+      labelResize.disconnect();
       controls.removeEventListener('change', requestDraw);
       controls.dispose();
       composer.dispose();

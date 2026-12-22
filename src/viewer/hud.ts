@@ -275,6 +275,8 @@ export function createHud(root: HTMLElement, replay: Replay, onSelect: (hero: nu
   });
 
   return {
+    upperPanels: [top, watching, controls, incoming],
+    lowerPanels: [stats, abilities, timers],
     update(tick: number, selected: number) {
       tick = Math.floor(tick);
       if (tick === lastTick && selected === shown && scope.value === lastPeriod && spacious.matches === wide) return;

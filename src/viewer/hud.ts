@@ -275,7 +275,7 @@ export function createHud(root: HTMLElement, replay: Replay, onSelect: (hero: nu
   });
 
   return {
-    upperPanels: [top, watching, controls, incoming],
+    upperPanels: [top, effects, watching, controls, incoming],
     lowerPanels: [stats, abilities, timers],
     update(tick: number, selected: number) {
       tick = Math.floor(tick);

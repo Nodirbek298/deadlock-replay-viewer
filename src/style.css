@@ -1760,15 +1760,39 @@ body[data-camera='orbit'] .ammo::before, body[data-camera='orbit'] .ammo::after 
     }
   }
 
+  @media (min-width: 550px) and (max-height: 380px) {
+    .topbar {
+      position: relative;
+      top: 0;
+      left: 0;
+    }
+
+    .active-effects {
+      position: absolute;
+      top: 100%;
+      left: 116px;
+      right: 214px;
+      width: auto;
+    }
+  }
+
   .incoming ol {
     max-height: none;
   }
 
-  .incoming summary {
+  .incoming summary, .damage-total {
     position: sticky;
-    top: -4px;
     background: #0b0a08;
     z-index: 1;
+  }
+
+  .incoming summary {
+    top: -4px;
+  }
+
+  .damage-total {
+    bottom: -4px;
+    padding-block: 2px;
   }
 
   .feed {

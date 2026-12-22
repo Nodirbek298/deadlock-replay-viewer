@@ -5,7 +5,7 @@ import type { GLTF } from 'three/addons/loaders/GLTFLoader.js';
 import { heroAnimator } from '../src/animation/animator.ts';
 import { bindCloth, createClothCollision } from '../src/animation/cloth.ts';
 import { prepareClip } from '../src/animation/clips.ts';
-import { ZIPLINE } from '../src/replay/types.ts';
+import { ON_GROUND, ZIPLINE } from '../src/replay/types.ts';
 import type { HeroTrack } from '../src/replay/types.ts';
 
 export function checkCloth(gltf: GLTF) {
@@ -14,11 +14,13 @@ export function checkCloth(gltf: GLTF) {
   assert.ok(dress instanceof THREE.SkinnedMesh);
   const { skinIndex, skinWeight } = dress.geometry.attributes;
   const panel: number[] = [];
+  const movable = new Set<number>();
   const waist = new Map<number, THREE.Vector3>();
   scene.updateMatrixWorld(true);
   for (let i = 0; i < skinIndex.count; i++) {
     for (let j = 0; j < 4; j++) {
       if (!skinWeight.getComponent(i, j) || !dress.skeleton.bones[skinIndex.getComponent(i, j)].name.startsWith('$cloth')) continue;
+      movable.add(i);
       if (j === 0) panel.push(i);
       const rest = dress.getVertexPosition(i, new THREE.Vector3());
       if (rest.y >= 1.35) waist.set(i, rest);
@@ -41,7 +43,8 @@ export function checkCloth(gltf: GLTF) {
   }));
   const cloth = new Set(panel);
   const triangles = dress.geometry.index!.array;
-  const edges: { start: THREE.Vector3; end: THREE.Vector3; length: number }[] = [];
+  const edges: { start: THREE.Vector3; end: THREE.Vector3; length: number; anchored: boolean }[] = [];
+  const anchors = new Map<number, THREE.Vector3>();
   const vertices = new Map<number, THREE.Vector3>();
   function vertex(i: number) {
     if (!vertices.has(i)) vertices.set(i, dress.getVertexPosition(i, new THREE.Vector3()));
@@ -50,23 +53,37 @@ export function checkCloth(gltf: GLTF) {
   for (let i = 0; i < triangles.length; i++) {
     const a = triangles[i];
     const b = triangles[i % 3 === 2 ? i - 2 : i + 1];
+    if (movable.has(a) !== movable.has(b)) {
+      const i = movable.has(a) ? b : a;
+      if (!anchors.has(i)) anchors.set(i, new THREE.Vector3().fromBufferAttribute(dress.geometry.attributes.position, i));
+    }
     if (!cloth.has(a) && !cloth.has(b)) continue;
     const start = vertex(a);
     const end = vertex(b);
     const length = start.distanceTo(end);
-    if (length > 1e-5) edges.push({ start, end, length });
+    const anchored = anchors.has(a) || anchors.has(b);
+    if (length > 1e-5) edges.push({ start, end, length, anchored });
   }
-  const checkFrame = (label: string, slide: number, airborne: boolean) => {
+  assert.ok(anchors.size);
+  const checkFrame = (label: string, slide: number, phase: 'air' | 'ground' | 'landing') => {
     scene.updateMatrixWorld(true);
     collide(slide);
     for (const [index, rest] of waist) {
       pinned.fromBufferAttribute(dress.geometry.attributes.position, index);
       assert.ok(pinned.equals(rest), 'cloth solver moved the fixed waist during ' + label);
     }
+    for (const [index, rest] of anchors) {
+      pinned.fromBufferAttribute(dress.geometry.attributes.position, index);
+      assert.ok(pinned.equals(rest), 'cloth solver moved a fixed seam anchor during ' + label);
+    }
     for (const [i, pos] of vertices) dress.getVertexPosition(i, pos).applyMatrix4(dress.matrixWorld);
     let stretched = 0;
-    for (const { start, end, length } of edges) if (start.distanceTo(end) > 2 * length) stretched++;
-    if (airborne) assert.equal(stretched, 0, `${label} stretched a cloth edge past twice its rest length`);
+    for (const { start, end, length, anchored } of edges) {
+      const distance = start.distanceTo(end);
+      if (distance > 2 * length) stretched++;
+      if (phase === 'landing' && anchored) assert.ok(distance < 4 * length, `${label} stretched a seam ${distance / length} times`);
+    }
+    if (phase === 'air') assert.equal(stretched, 0, `${label} stretched a cloth edge past twice its rest length`);
     else assert.ok(stretched < 0.02 * edges.length, `${label} stretched over 2% of cloth edges`);
     let inside = 0;
     for (const { hip, knee, ankle, thigh, shin } of legs) {
@@ -91,20 +108,25 @@ export function checkCloth(gltf: GLTF) {
     let stretched = 0;
     for (let i = 0; i < 60; i++) {
       mixer.setTime(i * clip.duration / 60);
-      stretched += checkFrame(`${name} frame ${i}`, name === 'slide' ? 1 : 0, name === 'air' || name === 'zipline');
+      stretched += checkFrame(`${name} frame ${i}`, name === 'slide' ? 1 : 0, name === 'air' || name === 'zipline' ? 'air' : 'ground');
     }
     mixer.stopAllAction();
     assert.ok(stretched < 0.01 * edges.length * 60, `${name}: over 1% of cloth edges stretched past twice their rest length`);
   }
 
-  // The opening ride in 149213230 ends at tick 1346, followed by a drop.
-  const moves = new Uint16Array(720).fill(ZIPLINE, 2, 673);
-  const hero = { heroId: 4, ziplineOffset: [34, 4, 128], moves, health: new Uint16Array(moves.length).fill(100),
-    motion: new Float32Array(moves.length * 4) } as HeroTrack;
+  // The opening ride in 149213230 ends at tick 1346. The landing starts at tick 1410, 0.22s into the stride.
+  const moves = new Uint16Array(720).fill(ZIPLINE, 2, 673).fill(ON_GROUND, 705);
+  const motion = new Float32Array(moves.length * 4);
+  for (let i = 705; i < moves.length; i++) {
+    motion[i * 4 + 1] = 300;
+    motion[i * 4 + 3] = 0.22 + (i - 705) / 32;
+  }
+  const hero = { heroId: 4, ziplineOffset: [34, 4, 128], moves, motion, health: new Uint16Array(moves.length).fill(100) } as HeroTrack;
   const animate = heroAnimator(scene, animations, hero, 1 / 32);
-  for (const tick of [4, 8, 12, 1340, 1346, 1347, 1348, 1349, 1350, 1351, 1352, 1353, 1354, 1355, 1356, 1384, 1350]) {
+  const landing = Array.from({ length: 73 }, (_, i) => 1410 + i / 4);
+  for (const tick of [4, 8, 12, 1340, 1346, 1347, 1348, 1349, 1350, 1351, 1352, 1353, 1354, 1355, 1356, 1384, ...landing, 1350]) {
     const { slide } = animate({ sample: tick / 2, seconds: tick / 64, pitch: 0, turn: 0, sinceShot: Infinity,
       sinceCast: Infinity, sinceDeath: Infinity, ability: '' }, 1.6);
-    checkFrame(`zipline transition at tick ${tick}`, slide, true);
+    checkFrame(`zipline transition at tick ${tick}`, slide, tick < 1410 ? 'air' : 'landing');
   }
 }

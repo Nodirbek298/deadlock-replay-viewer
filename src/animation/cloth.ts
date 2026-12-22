@@ -129,6 +129,14 @@ function garment(model: THREE.Object3D, mesh: THREE.SkinnedMesh, panel: Seam[]) 
     const delta = new THREE.Vector3();
     for (const i of vertices) displacements.set(i, delta);
   }
+  // Neighbors outside the cloth keep their original skinning and anchor the seam.
+  if (mesh.name === 'geistghost_4') {
+    const anchors = new Set<number>();
+    for (const { adjacent } of panel) {
+      for (const i of adjacent) if (!displacements.has(i)) anchors.add(i);
+    }
+    panel = panel.concat(Array.from(anchors, (i) => ({ vertices: [i], adjacent: new Set<number>() })));
+  }
   const points = panel.map(({ vertices, adjacent }) => {
     const i = vertices[0];
     const rest = new THREE.Vector3().fromBufferAttribute(position, i);
@@ -141,9 +149,11 @@ function garment(model: THREE.Object3D, mesh: THREE.SkinnedMesh, panel: Seam[]) 
       if (!joints.has(bone)) joints.set(bone, new THREE.Matrix4());
       weights.push({ matrix: joints.get(bone)!, weight });
     }
-    const fade = 1 - THREE.MathUtils.smoothstep(bind.y, 1.18, 1.35);
+    const fixed = !displacements.has(i);
+    const fade = fixed ? 0 : 1 - THREE.MathUtils.smoothstep(bind.y, 1.18, 1.35);
     const neighbors = Array.from(adjacent, (index) => displacements.get(index));
-    return { vertices, rest, bind, weights, fade, neighbors, delta: displacements.get(i)!, skin: new THREE.Matrix4(), posed: new THREE.Vector3() };
+    return { vertices, rest, bind, weights, fixed, fade, neighbors, delta: displacements.get(i) ?? new THREE.Vector3(),
+      skin: new THREE.Matrix4(), posed: new THREE.Vector3() };
   });
   // Resolve the covered leg last so the open edge cannot push fabric through its knee.
   const segments = mesh.name !== 'geistghost_4' ? [] : ['R', 'L'].flatMap((side) => {
@@ -166,7 +176,7 @@ function garment(model: THREE.Object3D, mesh: THREE.SkinnedMesh, panel: Seam[]) 
     for (const [i, a] of points.entries()) {
       for (const j of panel[i].adjacent) {
         const b = byVertex.get(j);
-        if (!b || a.vertices[0] >= b.vertices[0] || !(a.fade + b.fade)) continue;
+        if (!b || (!b.fixed && a.vertices[0] >= b.vertices[0]) || !(a.fade + b.fade)) continue;
         edges.push({ a, b, length: a.bind.distanceTo(b.bind), share: a.fade / (a.fade + b.fade) });
       }
     }
@@ -215,15 +225,21 @@ function garment(model: THREE.Object3D, mesh: THREE.SkinnedMesh, panel: Seam[]) 
     return slit ? radius * THREE.MathUtils.smoothstep(t, 0.08, 0.26) : radius;
   }
 
-  // A final tension correction can pull fabric back inside either leg.
+  // Between the thighs, resolving contact with one leg can push fabric into the other.
   function pull({ posed }: Point, amount: number) {
     if (!amount) return;
     posed.addScaledVector(away, amount);
-    for (const leg of segments) {
-      const t = leg.line.closestPointToPointParameter(posed, true);
-      const radius = contactRadius(leg, t);
-      const distance = leg.line.at(t, normal).sub(posed).length();
-      if (distance < radius) posed.addScaledVector(normal, (distance - radius) / Math.max(distance, 0.01));
+    for (let pass = 0; pass < 2; pass++) {
+      let moved = false;
+      for (const leg of segments) {
+        const t = leg.line.closestPointToPointParameter(posed, true);
+        const radius = contactRadius(leg, t);
+        const distance = leg.line.at(t, normal).sub(posed).length();
+        if (distance >= radius) continue;
+        posed.addScaledVector(normal, (distance - radius) / Math.max(distance, 0.01));
+        moved = true;
+      }
+      if (!moved) break;
     }
   }
 
@@ -248,6 +264,7 @@ function garment(model: THREE.Object3D, mesh: THREE.SkinnedMesh, panel: Seam[]) 
       for (const { matrix, weight } of weights) {
         for (let k = 0; k < 16; k++) skin.elements[k] += weight * matrix.elements[k];
       }
+      if (!fade) continue;
       point.copy(rest).applyMatrix4(skin);
       delta.copy(point);
       if (segments.length) nearby[i].length = 0;
@@ -294,8 +311,8 @@ function garment(model: THREE.Object3D, mesh: THREE.SkinnedMesh, panel: Seam[]) 
           }
         }
       }
-      if (contact && pass < 6) continue;
       for (const { a, b, length, share } of edges) {
+        if (b.fixed && pass < 6) continue;
         away.subVectors(a.posed, b.posed);
         const d = away.length();
         const max = length * (contact ? 1.5 : 1.25);
@@ -310,8 +327,8 @@ function garment(model: THREE.Object3D, mesh: THREE.SkinnedMesh, panel: Seam[]) 
         }
       }
     }
-    for (const { vertices, rest, skin, posed, fade } of points) {
-      if (segments.length && !fade) continue;
+    for (const { vertices, rest, skin, posed, fixed, fade } of points) {
+      if (fixed || (segments.length && !fade)) continue;
       point.copy(rest);
       if ((segments.length || slide) && Math.abs(skin.determinant()) > 1e-5) {
         point.copy(posed);

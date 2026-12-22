@@ -6,6 +6,7 @@ import { firstAtOrAfter, lastAtOrBefore } from '../replay/timeline.ts';
 import type { Hit, IncomingDamage, OrbHit, Replay, UnitHit, UnitTarget } from '../replay/types.ts';
 import { hitPosition } from './hits.ts';
 import { abilityImage, damageImage } from './icons.ts';
+import { stackNameplates, type Nameplate } from './vitals.ts';
 
 export interface DamageSource extends IncomingDamage {
   count: number;
@@ -108,6 +109,9 @@ export function createDamageOverlay(replay: Replay, ctx: CanvasRenderingContext2
   const state = {} as UnitState;
   const screen = new THREE.Vector3();
 
+  const bars: (Nameplate & {
+    length: number; team: number; fraction: number; age: number; text: string; icon?: HTMLImageElement;
+  })[] = [];
   const icons = new Map<string, HTMLImageElement>();
   function iconFor({ kind, npc }: UnitTarget) {
     if (!requestDraw || kind === 'Shrine' || kind === 'Chess Piece' || kind === 'Slide Trap') return;
@@ -142,28 +146,34 @@ export function createDamageOverlay(replay: Replay, ctx: CanvasRenderingContext2
     if (!health || !maximum || maximum <= 1 || team === undefined) return;
     world.localToWorld(screen).project(camera);
     if (Math.abs(screen.z) > 1 || Math.abs(screen.x) > 1 || screen.y < -1) return;
-    const length = lane ? 32 : 86;
-    const x = Math.round((screen.x + 1) * width / 2) - length / 2;
-    const y = Math.max(lane ? 0 : Math.round(height * 0.19), Math.round((1 - screen.y) * height / 2));
+    const icon = lane ? undefined : iconFor(target);
+    const text = lane ? '' : target.kind + ' ' + health;
+    const length = lane ? 32 : Math.ceil(Math.max(86, ctx.measureText(text).width));
+    const half = (length + (icon ? 29 : 0)) / 2;
+    const x = THREE.MathUtils.clamp((screen.x + 1) * width / 2, half + 2, width - half - 2);
+    const bottom = Math.max(lane ? 6 : height * 0.19, (1 - screen.y) * height / 2 + 6);
+    bars.push({ x, bottom, width: half * 2 + 2, height: lane ? 6 : 25, length,
+      team, fraction: Math.min(1, health / maximum), age, text, icon });
+  }
+
+  function paintBar(bar: typeof bars[number]) {
+    const { length, team, fraction, age, text, icon } = bar;
+    const x = Math.round(bar.x - length / 2 + (icon ? 14.5 : 0));
+    const y = Math.round(bar.bottom - 6);
     ctx.globalAlpha = 1 - THREE.MathUtils.smoothstep(age, 0.75, 1);
     ctx.fillStyle = '#1e1714';
-    ctx.fillRect(x - 1, y - 1, length + 2, lane ? 5 : 7);
+    ctx.fillRect(x - 1, y - 1, length + 2, text ? 7 : 5);
     ctx.fillStyle = teamColor(team);
-    ctx.fillRect(x, y, length * Math.min(1, health / maximum), lane ? 3 : 5);
-    if (!lane) {
-      const icon = iconFor(target);
-      if (icon?.naturalWidth) {
-        ctx.fillStyle = '#171410cf';
-        ctx.fillRect(x - 29, y - 17, 24, 24);
-        ctx.drawImage(icon, x - 28, y - 16, 22, 22);
-      }
-      ctx.font = '800 11px system-ui, sans-serif';
-      const text = target.kind + ' ' + health;
-      ctx.strokeText(text, x + length / 2, y - 5);
-      ctx.fillStyle = '#fff2d8';
-      ctx.fillText(text, x + length / 2, y - 5);
-      ctx.font = '800 14px system-ui, sans-serif';
+    ctx.fillRect(x, y, length * fraction, text ? 5 : 3);
+    if (!text) return;
+    if (icon?.naturalWidth) {
+      ctx.fillStyle = '#171410cf';
+      ctx.fillRect(x - 29, y - 17, 24, 24);
+      ctx.drawImage(icon, x - 28, y - 16, 22, 22);
     }
+    ctx.strokeText(text, x + length / 2, y - 5);
+    ctx.fillStyle = '#fff2d8';
+    ctx.fillText(text, x + length / 2, y - 5);
   }
 
   function label(text: string, x: number, y: number, color: string, age: number) {
@@ -173,22 +183,31 @@ export function createDamageOverlay(replay: Replay, ctx: CanvasRenderingContext2
     ctx.fillText(text, x, y);
   }
 
-  return (tick: number, followed: number, chest: number) => {
+  return (tick: number, followed: number, chest: number, nameplates: Nameplate[] = [],
+    above?: DOMRectReadOnly[], below?: DOMRectReadOnly[]) => {
     const { clientWidth: width, clientHeight: height } = ctx.canvas;
     ctx.clearRect(0, 0, width, height);
-    ctx.font = '800 14px system-ui, sans-serif';
+    ctx.font = '800 11px system-ui, sans-serif';
     ctx.textAlign = 'center';
     ctx.lineJoin = 'round';
     ctx.lineWidth = 3;
     ctx.strokeStyle = 'rgb(24 13 7 / 0.85)';
+    const bursts = damageAt(tick, followed);
+    bars.length = 0;
     marked.clear();
+    if (followed >= 0) for (const { last, age } of bursts) {
+      if ('handle' in last) healthBar(last, tick, age, width, height);
+    }
+    nameplates.push(...bars);
+    stackNameplates(nameplates, above, below);
+    for (const bar of bars) paintBar(bar);
+
+    ctx.font = '800 14px system-ui, sans-serif';
     let marker: Hit | UnitHit | OrbHit | undefined;
-    for (const { hits: [hit], last, marker: contact, anchor, amount, age } of damageAt(tick, followed)) {
+    for (const { hits: [hit], last, marker: contact, anchor, amount, age } of bursts) {
       if (contact && (!marker || marker.tick < contact.tick)) marker = contact;
-      if ('handle' in hit) {
-        if (followed >= 0) healthBar(hit, tick, age, width, height);
-        screen.copy(anchor);
-      } else hitPosition(replay, hit, chest, screen);
+      if ('handle' in hit) screen.copy(anchor);
+      else hitPosition(replay, hit, chest, screen);
       world.localToWorld(screen).project(camera);
       if (Math.abs(screen.z) > 1) continue;
       const x = (screen.x + 1) * width / 2 + ('handle' in hit ? 23 : 34);

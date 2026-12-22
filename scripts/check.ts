@@ -330,6 +330,10 @@ stackNameplates(plates, [{ top: 0, bottom: 40, left: 0, right: 160 } as DOMRect]
 assert.deepEqual(plates.map((box) => box.bottom), [84, 62, 26], 'move a crowded stack below the roster');
 stackNameplates(plates, [], [{ top: 58, bottom: 100, left: 0, right: 160 } as DOMRect]);
 assert.deepEqual(plates.map((box) => box.bottom), [56, 34, 26], 'keep both labels above the timers');
+const targetBar = { x: 244, bottom: 135, width: 117, height: 25 };
+stackNameplates([targetBar], [{ top: 0, bottom: 108, left: 0, right: 600 } as DOMRect],
+  [{ top: 117, bottom: 139, left: 170, right: 211 } as DOMRect]);
+assert.ok(targetBar.x - targetBar.width / 2 > 211, 'a narrow gap beside health must not hide the target portrait');
 const lineup = [{ ...hero, team: 0, slot: 1 }, { ...hero, team: 1, slot: 0 }, { ...hero, team: 0, slot: 0 }];
 assert.equal(switchPlayer(lineup, -1, 'next'), 2);
 assert.equal(switchPlayer(lineup, 2, 'previous'), 0);

@@ -23,7 +23,7 @@ import { createHits } from './hits.ts';
 import { createDashTrails } from './dashTrails.ts';
 import { createShots } from './shots.ts';
 import { createTroopers } from './troopers.ts';
-import { createVitals, stackNameplates, type Nameplate } from './vitals.ts';
+import { createVitals, type Nameplate } from './vitals.ts';
 import { orbitCutaway } from './map.ts';
 import { createWalls, fadesNearCamera, shoulderDistance } from './walls.ts';
 import type { Objective, Replay, Team } from '../replay/types.ts';
@@ -513,13 +513,12 @@ export function createView(container: HTMLElement, replay: Replay, fights: Fight
         model.object.visible = model.object.matrixWorldAutoUpdate = visible;
         if (visible) model.animate(timeline.pose, close && index === followed && timeline.state.health ? camera : undefined);
       });
-      stackNameplates(nameplates, above, below);
       troopers.update(tick, (position) => frustum.intersectsSphere(seen.set(world.localToWorld(spot.copy(position)), TROOPER_REACH)));
 
       hits.update(tick, CHEST_HEIGHT * scale);
       shots.update(tick, followed);
       updateDashTrails(tick);
-      if (overlays) drawDamage(tick, close ? followed : -1, CHEST_HEIGHT * scale);
+      if (overlays) drawDamage(tick, close ? followed : -1, CHEST_HEIGHT * scale, nameplates, above, below);
       replay.objectives.forEach((objective, index) => {
         objectives[index].group.visible = isStanding(objective, tick);
         objectives[index].ring.visible = overlays && !close;

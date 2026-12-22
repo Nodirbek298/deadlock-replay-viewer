@@ -83,6 +83,7 @@ export function checkHits() {
   const overlay: string[] = [];
   const ctx = {
     canvas: { clientWidth: 800, clientHeight: 600 }, clearRect() { overlay.length = 0; },
+    measureText(text: string) { return { width: text.length * 6 }; },
     fillText(text: string) { overlay.push(text); }, strokeText() {}, moveTo() {}, lineTo() {}, stroke() {},
     beginPath() { overlay.push('hit'); }, fillRect(x: number, y: number, width: number) { overlay.push('bar' + width); },
   } as unknown as CanvasRenderingContext2D;

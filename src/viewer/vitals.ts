@@ -8,7 +8,7 @@ export interface Nameplate {
   bottom: number;
   width: number;
   height: number;
-  center: { y: number };
+  center?: { y: number };
 }
 
 const inColumn = (a: Nameplate, b: Nameplate) => Math.abs(a.x - b.x) < (a.width + b.width) / 2;
@@ -40,7 +40,13 @@ export function stackNameplates(boxes: Nameplate[], above: DOMRectReadOnly[] = [
       if (spans(box, panel) && top < panel.bottom && top + box.height > panel.top) top = panel.bottom + 2;
     }
     box.bottom = top + box.height;
-    box.center.y = (anchors[i] - top) / box.height;
+    if (box.center) box.center.y = (anchors[i] - top) / box.height;
+    else for (const panel of below) {
+      if (!spans(box, panel) || top >= panel.bottom || box.bottom <= panel.top) continue;
+      const left = box.x + box.width / 2 - panel.left;
+      const right = panel.right - box.x + box.width / 2;
+      if (Math.min(left, right) < box.width / 2) box.x += left < right ? -left - 2 : right + 2;
+    }
   }
 }
 

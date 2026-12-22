@@ -288,16 +288,29 @@ export function orbitCutaway(focus: THREE.Vector2, shoulder = new THREE.Vector2(
   };
 }
 
+export function mapMeshes(scene: THREE.Object3D) {
+  // The export also contains unplaced copies of both teams' shrines under the central bridge.
+  const origin = new THREE.Box3(new THREE.Vector3(-272, -160, -1), new THREE.Vector3(272, 160, 600));
+  const meshes: THREE.Mesh[] = [];
+  const unplaced: THREE.Mesh[] = [];
+  scene.updateMatrixWorld(true);
+  scene.traverse((mesh) => {
+    if (!(mesh instanceof THREE.Mesh)) return;
+    if (/^shrine_(amber|sapphire)_/.test(mesh.material.name) && origin.containsBox(new THREE.Box3().setFromObject(mesh))) {
+      unplaced.push(mesh);
+    } else meshes.push(mesh);
+  });
+  for (const mesh of unplaced) mesh.removeFromParent();
+  return meshes;
+}
+
 /** The exported map in replay coordinates, or null if it cannot be loaded. */
 export async function loadMap(): Promise<THREE.Object3D | null> {
   try {
     const response = await fetch(MAP_URL);
     if (!response.ok) throw new Error(`${MAP_URL}: HTTP ${response.status}`);
     const { scene } = await loader.parseAsync(await response.arrayBuffer(), '');
-    const meshes: THREE.Mesh[] = [];
-    scene.traverse((object) => {
-      if (object instanceof THREE.Mesh) meshes.push(object);
-    });
+    const meshes = mapMeshes(scene);
     if (meshes.some((mesh) => /winter_christmas_tree/.test((mesh.material as THREE.Material).name))) {
       scene.userData.snow = snowExposure(meshes);
     }

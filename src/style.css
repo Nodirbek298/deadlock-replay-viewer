@@ -1213,6 +1213,24 @@ body[data-map] #hud :is(button, .ability, .item, .timers, .incoming, .boost, .so
   box-shadow: 0 1px 4px #0006;
 }
 
+.item svg, .item small {
+  grid-area: 1 / 1;
+}
+
+.item svg {
+  width: 71%;
+  margin: 0 12% 6% 0;
+}
+
+.item small {
+  place-self: end;
+  padding: 0.06em 0.2em;
+  color: #fff2ce;
+  background: #231d16cf;
+  border-radius: 2px 0;
+  font-size: max(8px, 0.64em);
+}
+
 .inventory .item:is(:hover, :focus)::before {
   content: attr(aria-label);
   position: absolute;

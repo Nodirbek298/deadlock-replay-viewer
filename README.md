@@ -42,7 +42,7 @@ A 3D viewer for Deadlock `.dem` replay files that runs entirely in the browser. 
 | Click a timeline marker | Jump to three seconds before the event |
 | Event arrows | Seek to the next or previous matching event. Kill & Death follows the selected hero. All events includes every hero. |
 
-The viewer reads level, inventory, health regeneration and zipline boost cooldown from the replay when available. Item initials stand in for unavailable item art. Hover over an item or focus it to see its name. The magazine size is estimated from the recorded clip and ammo fraction. The two left gauges use magazine capacity and health regeneration because weapon and Spirit bonuses are unavailable. Opening Timers counts down the initial spawns seen in the reference build. Other patches and modes may use different schedules.
+The viewer reads level, inventory, health regeneration and zipline boost cooldown from the replay when available. The inventory uses initials and original symbols for common item names because the export lacks item artwork. Hover over an item or focus it to see its name. The magazine size is estimated from the recorded clip and ammo fraction. The two left gauges use magazine capacity and health regeneration because weapon and Spirit bonuses are unavailable. Opening Timers counts down the initial spawns seen in the reference build. Other patches and modes may use different schedules.
 
 ## Getting started
 

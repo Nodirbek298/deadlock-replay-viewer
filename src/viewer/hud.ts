@@ -8,6 +8,7 @@ import { RELOAD, ZIPLINE } from '../replay/types.ts';
 import type { Cooldown, Replay } from '../replay/types.ts';
 import { damageTaken } from './damage.ts';
 import type { DamagePeriod, DamageSource } from './damage.ts';
+import { itemIcon } from './itemIcon.ts';
 import { teamColor } from './scene.ts';
 import { formatSouls, heroIcon } from './vitals.ts';
 
@@ -391,8 +392,16 @@ export function createHud(root: HTMLElement, replay: Replay, onSelect: (hero: nu
           cell.tabIndex = 0;
           cell.setAttribute('role', 'listitem');
           cell.setAttribute('aria-label', title);
-          cell.className = item === 'upgrade_endurance' ? 'item regen-item' : 'item';
-          cell.textContent = item === 'upgrade_endurance' ? '+' : title.split(' ').slice(0, 2).map((part) => part[0]).join('');
+          cell.className = 'item';
+          if (item === 'upgrade_endurance') {
+            cell.classList.add('regen-item');
+            cell.textContent = '+';
+          } else {
+            const initials = title.split(' ').slice(0, 2).map((part) => part[0]).join('');
+            const icon = itemIcon(title);
+            if (icon) cell.append(icon, el('small', '', initials));
+            else cell.textContent = initials;
+          }
           return cell;
         });
         inventory.replaceChildren(...cells);

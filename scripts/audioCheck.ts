@@ -29,6 +29,7 @@ export function checkAudio() {
       { ...muzzle, tick: 4, hero: 1, x: 6000 },
     ],
     hits: [{ tick: 5, attacker: 0, victim: 1, damage: 100 }],
+    orbHits: [{ tick: 19, attacker: 0, handle: 35, impact: { ...muzzle, weapon: 8 } }],
     unitHits: [
       { ...muzzle, tick: 6, attacker: 0, damage: 0, handle: 50 },
       { ...muzzle, tick: 7, attacker: 0, damage: 15, handle: 50 },
@@ -41,6 +42,9 @@ export function checkAudio() {
       { ...muzzle, tick: 11, hero: 0, handle: 25, amount: 38, denied: true, pickup: 'orb' },
       { ...muzzle, tick: 13, hero: 0, handle: 26, amount: 38, pickup: 'ground' },
       { ...muzzle, tick: 14, hero: 0, handle: 27, amount: 38 },
+      { ...muzzle, tick: 22, hero: 1, handle: 35, amount: 42, pickup: 'orb' },
+      { ...muzzle, tick: 23, hero: 0, handle: 38, amount: 60, pickup: 'ground' },
+      { ...muzzle, tick: 23, hero: 0, handle: 39, amount: 37, pickup: 'orb', denied: true },
     ],
     incoming: [
       { tick: 5, attacker: 0, victim: 1, damage: 100, kind: 'Gun damage' },
@@ -76,4 +80,13 @@ export function checkAudio() {
   assert.ok(at(17, -1).get('parry')!.pan < 0, 'parry on the left in free camera');
   assert.equal(at(18).size, 0, 'a distant parry is inaudible');
   assert.equal(at(18, 2).get('parry')!.pan, 0, 'the followed player hears their own parry');
+  assert.deepEqual([...at(19).keys()], ['unit'], 'an orb strike confirms contact without predicting a payout');
+  assert.equal(at(19, 1).size, 0);
+  assert.equal(at(22).size, 0);
+  assert.deepEqual([...at(22, 1).keys()], ['soul'], 'only the recorded recipient hears the award');
+  assert.equal(at(23).get('soul')!.rate, at(11).get('soul')!.rate, 'a simultaneous pickup cannot hide a deny');
+  assert.ok(at(11).get('soul')!.priority > at(9).get('soul')!.priority);
+  replay.hits.push({ tick: 24, attacker: 0, victim: 1, damage: 110, beam: 'laser' },
+    { tick: 24, attacker: 0, victim: 1, damage: 70, melee: true });
+  assert.equal(at(24).get('hit')!.rate, 0.72, 'a larger simultaneous ability packet cannot mask melee feedback');
 }

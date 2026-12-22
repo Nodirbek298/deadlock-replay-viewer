@@ -13,6 +13,12 @@ export function checkMuzzles() {
   const projected = lens.project(grip.clone()).project(camera);
   const contact = grip.clone().project(camera);
   assert.ok(Math.hypot(projected.x - contact.x, projected.y - contact.y) < 1e-6, 'leave the grip on the cable');
+  const foot = new THREE.Vector3(-38, -93, -140);
+  lens.update(camera, foot.clone(), 1);
+  const slide = lens.project(foot.clone()).project(camera);
+  const ground = foot.clone().project(camera);
+  assert.ok(Math.abs(slide.y - ground.y) < 1e-6, 'keep the slide on the ground in shoulder view');
+  assert.ok(Math.abs(slide.x - ground.x) < 1e-6, 'keep the slide centered on the recorded path');
   lens.update(camera);
   const muzzle = lens.project(grip.clone());
   assert.ok(Math.abs(grip.z / muzzle.z - 1.44) < 1e-6 && Math.abs(muzzle.x - grip.x) < 1e-6);

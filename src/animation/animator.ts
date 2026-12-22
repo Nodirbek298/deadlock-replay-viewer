@@ -22,6 +22,10 @@ export function heroAnimator(model: THREE.Object3D, clips: THREE.AnimationClip[]
     return [clip.name, mixer.clipAction(clip)];
   }));
   const slide = actions.get('slide');
+  const support: THREE.SkinnedMesh[] = [];
+  if (hero.heroId === 19) model.traverse((mesh) => {
+    if (mesh instanceof THREE.SkinnedMesh && !(mesh.parent instanceof THREE.SkinnedMesh)) support.push(mesh);
+  });
   const zipline = actions.get('zipline');
   const ride = zipline && createZiplineGrip(model, hero, zipline);
   const gestures = createGestures(model);
@@ -72,14 +76,14 @@ export function heroAnimator(model: THREE.Object3D, clips: THREE.AnimationClip[]
     const dead = Number.isFinite(sinceDeath);
     const fall = dead ? THREE.MathUtils.smoothstep(sinceDeath, 0, death ? 0.12 : 0.55) : 0;
     const motion = move(pose, fall);
-    const { lean, twist, guard, windup, channel, reload, punch, riding } = motion;
+    const { rollPhase, tuck, lean, twist, guard, windup, channel, reload, punch, riding } = motion;
     if (dead) add(death ?? actions.get('idle'), fall, death ? sinceDeath : seconds, !death);
     const specific = actions.get(ability);
     const signature = !specific && signatureMotion(ability);
     const generic = actions.get('cast');
     const cast = specific ?? (signature ? undefined : generic);
     const duration = cast?.getClip().duration || 0.55;
-    const casting = dead || !ability ? 0 : THREE.MathUtils.smoothstep(sinceCast, 0, 0.08)
+    const casting = dead || !ability ? 0 : (1 - tuck) * THREE.MathUtils.smoothstep(sinceCast, 0, 0.08)
       * (1 - THREE.MathUtils.smoothstep(sinceCast, duration * 0.65, duration));
     const inCast = casting || sinceCast < (pose.channelSeconds ?? 0) + 0.55;
     const kind = !specific && ability && inCast ? castMotion(ability) : 'generic';
@@ -98,7 +102,7 @@ export function heroAnimator(model: THREE.Object3D, clips: THREE.AnimationClip[]
     const castLean = dead ? 0 : gestures.apply(kind, pose, motion, reloading);
 
     const collapse = death ? 0 : fall;
-    model.rotation.x = -collapse * Math.PI / 2;
+    model.rotation.set(-collapse * Math.PI / 2, 0, 0);
     model.position.y = collapse * 0.29 + lift * (slide?.weight ?? 0);
     if (spine) {
       base.copy(spine.quaternion);
@@ -109,6 +113,7 @@ export function heroAnimator(model: THREE.Object3D, clips: THREE.AnimationClip[]
       const bend = lean + castLean - recoil + 12 * reloading - 13 * Math.cos(direction) * flinch;
       angles.set(THREE.MathUtils.degToRad(THREE.MathUtils.clamp(pitch, -55, 55) * 0.75 * (1 - riding) + bend),
         THREE.MathUtils.degToRad(THREE.MathUtils.clamp(turn * (1 - riding) + twist + 15 * reloading, -55, 55)), 0.2 * Math.sin(direction) * flinch - 0.17 * reloading, 'YXZ');
+      if (tuck) angles.set(THREE.MathUtils.lerp(angles.x, 1.42, tuck), angles.y * (1 - tuck), -0.24 * tuck);
       if (dead) angles.set(angles.x * (1 - fall) + 0.35 * Math.sin(collapse * Math.PI), angles.y * (1 - fall), 0.15 * collapse);
       parent.identity();
       center.copy(spine.position);
@@ -135,6 +140,24 @@ export function heroAnimator(model: THREE.Object3D, clips: THREE.AnimationClip[]
       }
     }
     gestures.attach(pose);
+    if (tuck) gestures.tuck(tuck);
+    if (rollPhase && support.length) {
+      const angle = 2 * Math.PI * (rollPhase + 0.1 * Math.sin(Math.PI * rollPhase));
+      model.rotation.set(angle, 0, 0.42 * tuck);
+      model.position.set(0, -0.52, -0.12).applyQuaternion(model.quaternion);
+      model.position.z += 0.12;
+      // During a roll the lowest point moves from boots to shoulder to elbow.
+      model.updateMatrixWorld(true);
+      let floor = Infinity;
+      for (const mesh of support) {
+        if (!mesh.visible) continue;
+        for (let i = 0; i < mesh.geometry.attributes.position.count; i += 8) {
+          mesh.getVertexPosition(i, center).applyQuaternion(model.quaternion);
+          floor = Math.min(floor, center.y);
+        }
+      }
+      if (Number.isFinite(floor)) model.position.y = 0.01 - floor + 0.14 * Math.max(0, Math.sin(2 * Math.PI * rollPhase));
+    }
     if (riding) ride?.apply(riding, size);
     return { slide: slide?.weight ?? 0, riding };
   };

@@ -160,7 +160,7 @@ export function footContacts(model: THREE.Object3D, hero: HeroTrack) {
     const flags = hero.moves[i];
     for (const { ankle, toe, shadow } of feet) {
       shadow.visible = false;
-      if (Number.isFinite(sinceDeath) || !hero.health[i] || !grounded(flags)) continue;
+      if (Number.isFinite(sinceDeath) || !hero.health[i] || !grounded(flags) || model.rotation.x) continue;
       model.worldToLocal(ankle.getWorldPosition(heel));
       model.worldToLocal(toe.getWorldPosition(tip));
       const height = Math.min(heel.y, tip.y) + model.position.y;
@@ -233,14 +233,14 @@ export function heroLens() {
   const lens = new THREE.Vector3(1, 0, 0);
   let camera: THREE.PerspectiveCamera | undefined;
   return {
-    update(view?: THREE.PerspectiveCamera, grip?: THREE.Vector3, riding = 0) {
+    update(view?: THREE.PerspectiveCamera, anchor?: THREE.Vector3, weight = 0) {
       camera = view;
       const scale = view ? 1 + 0.44 * THREE.MathUtils.smoothstep(view.fov, 55, 84) : 1;
       lens.set(scale, 0, 0);
-      if (view && grip && riding) {
-        grip.project(view);
-        const shift = (1 - scale) * riding;
-        lens.set(scale, grip.x * shift, grip.y * shift);
+      if (view && anchor && weight) {
+        anchor.project(view);
+        const shift = (1 - scale) * weight;
+        lens.set(scale, anchor.x * shift, anchor.y * shift);
       }
     },
     project(point: THREE.Vector3) {
@@ -327,8 +327,11 @@ export async function createHeroModel(hero: HeroTrack, sampleSeconds: number, sc
       equipment(pose);
       const group = object.parent;
       const { slide, riding } = animate(pose, scale * (group?.scale.x ?? 1));
-      if (view && grip && group && riding) group.localToWorld(support.copy(grip).divideScalar(group.scale.x));
-      lens.update(view, grip && group ? support : undefined, riding);
+      if (view && group) {
+        if (grip && riding) group.localToWorld(support.copy(grip).divideScalar(group.scale.x));
+        else if (slide) group.getWorldPosition(support);
+      }
+      lens.update(view, group ? support : undefined, grip && riding ? riding : slide);
       collide?.(slide);
       contacts(pose);
     },

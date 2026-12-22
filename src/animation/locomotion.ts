@@ -59,6 +59,18 @@ export function createLocomotion(hero: HeroTrack, sampleSeconds: number, actions
     return flags & ON_GROUND;
   };
   const span = FADE / sampleSeconds;
+  const rolls = new Map<number, { start: number; end: number; sliding: boolean }>();
+  // Shiv folds into the same kneeling stance when a ground roll is canceled into a slide.
+  if (hero.heroId === 19 && slide) {
+    for (let i = 0; i < moves.length; i++) {
+      if (!health[i] || !(moves[i] & DASH) || (moves[i - 1] & DASH) || mode(moves[i]) !== ON_GROUND) continue;
+      let end = i + 1;
+      while (health[end] && (moves[end] & DASH) && mode(moves[end]) === ON_GROUND) end++;
+      if ((end - i) * sampleSeconds < 0.25) continue;
+      const roll = { start: i - 0.5, end, sliding: mode(moves[end]) === SLIDE };
+      for (let j = i - 1; j < end; j++) rolls.set(j, roll);
+    }
+  }
   const previous = new Map<number, number>();
   for (let i = 0; i < moves.length; i++) {
     if (!health[i]) {
@@ -79,6 +91,12 @@ export function createLocomotion(hero: HeroTrack, sampleSeconds: number, actions
     const stride = THREE.MathUtils.lerp(motion[a * 4 + 3], motion[b * 4 + 3], sample - a);
     const offset = offsets ? THREE.MathUtils.lerp(offsets[a], offsets[b], sample - a) : 0;
     const phase = (stride / strideLength + offset) % 1;
+    const roll = Number.isFinite(sinceDeath) ? undefined : rolls.get(a);
+    const rollPhase = roll ? Math.max(0, (sample - roll.start) / (roll.end - roll.start)) : 0;
+    const entry = THREE.MathUtils.smoothstep(rollPhase, 0, 0.28);
+    const tuck = entry * (1 - THREE.MathUtils.smoothstep(rollPhase, 0.6, 1));
+    const fold = roll?.sliding ? entry : tuck;
+    if (fold) add(slide, fold, 0);
     let lean = 0;
     let twist = 0;
     let guard = 0;
@@ -93,8 +111,13 @@ export function createLocomotion(hero: HeroTrack, sampleSeconds: number, actions
       const forward = motion[j * 4 + 1];
       const left = motion[j * 4 + 2];
       const speed = Math.hypot(forward, left);
-      const weight = share * (1 - fall);
+      const weight = share * (1 - fall) * (1 - fold);
       const flags = moves[j];
+      const previousRoll = (flags & DASH) ? rolls.get(j) : undefined;
+      if (previousRoll?.sliding && sample >= previousRoll.end) {
+        add(slide, weight, (sample - previousRoll.end) * sampleSeconds);
+        continue;
+      }
       const elapsed = (sample - started[j]) * sampleSeconds;
       const current = mode(flags);
       if (current === ZIPLINE) {
@@ -151,6 +174,6 @@ export function createLocomotion(hero: HeroTrack, sampleSeconds: number, actions
       lean += punch * (light ? 7 * extension : -7 + 12 * drive + 12 * extension);
     }
     const riding = Number.isFinite(sinceDeath) ? 0 : THREE.MathUtils.clamp(zipline?.weight ?? 0, 0, 1);
-    return { lean, twist, guard, windup, channel, reload, punch, extension, riding };
+    return { rollPhase, tuck, lean, twist, guard, windup, channel, reload, punch, extension, riding };
   };
 }

@@ -149,7 +149,7 @@ export function createFist(model: THREE.Object3D, side: string, prefix = '') {
 
 export function createGestures(model: THREE.Object3D) {
   const joints: { bone: THREE.Object3D; rest: THREE.Quaternion; applied: boolean }[] = [];
-  function joint(name: string) {
+  function joint(name: string, axis: 'rotateZ' | 'rotateY' = 'rotateZ') {
     const bone = model.getObjectByName(name);
     if (!bone) return;
     const saved = { bone, rest: bone.quaternion.clone(), applied: false };
@@ -157,12 +157,16 @@ export function createGestures(model: THREE.Object3D) {
     return (angle: number) => {
       saved.rest.copy(bone.quaternion);
       saved.applied = true;
-      bone.rotateZ(angle);
+      bone[axis](angle);
     };
   }
   const wings = ['L', 'R'].map((side) => joint('wing_0_' + side));
   const hatch = joint('rocketPackDoor_0');
   const nod = joint('head');
+  const leadHip = joint('leg_upper_R');
+  const knee = joint('leg_lower_R');
+  const wristRoll = joint('hand_R', 'rotateY');
+  const trailingHip = joint('leg_upper_L');
   const balloon = model.getObjectByName('balloon_scale');
   const balloonRest = balloon?.quaternion.clone();
   const up = new THREE.Quaternion();
@@ -201,6 +205,13 @@ export function createGestures(model: THREE.Object3D) {
       right?.restore();
       left?.restore();
       fist.restore();
+    },
+    tuck(weight: number) {
+      leadHip?.(-0.42 * weight);
+      knee?.(-0.43 * weight);
+      wristRoll?.(0.8 * weight);
+      trailingHip?.(-0.2 * weight);
+      nod?.(0.42 * weight);
     },
     attach(pose: HeroPose) {
       if (pose.alternateForm) swap?.apply();

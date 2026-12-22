@@ -13,7 +13,7 @@ import { createWeaponMotion } from '../src/animation/weapon.ts';
 import { prepareHeroMaterial } from '../src/viewer/heroModel.ts';
 import { createEquipment, meshGroupBit } from '../src/viewer/equipment.ts';
 import { heroTimeline } from '../src/replay/timeline.ts';
-import { CHANNEL, LIGHT_MELEE, MELEE, MELEE_LUNGE, MELEE_WINDUP, ON_GROUND, PARRY, RELOAD, RELOAD_STEP, SLIDE, WINDUP, ZIPLINE } from '../src/replay/types.ts';
+import { CHANNEL, DASH, LIGHT_MELEE, MELEE, MELEE_LUNGE, MELEE_WINDUP, ON_GROUND, PARRY, RELOAD, RELOAD_STEP, SLIDE, WINDUP, ZIPLINE } from '../src/replay/types.ts';
 import type { HeroTrack, Replay } from '../src/replay/types.ts';
 
 const directory = new URL('../public/game/heroes/', import.meta.url);
@@ -89,7 +89,51 @@ async function checkZipline(runner: HeroTrack) {
   console.log(`${rides.length} zipline rigs checked at both camera scales`);
 }
 
+async function checkRoll(runner: HeroTrack) {
+  const { scene, animations } = await model(19);
+  const moves = new Uint16Array(96).fill(ON_GROUND).fill(ON_GROUND | DASH | RELOAD, 10, 20)
+    .fill(ON_GROUND | SLIDE | RELOAD, 20, 34).fill(DASH, 40, 55).fill(ON_GROUND | DASH, 55, 57)
+    .fill(ON_GROUND | DASH, 60, 64).fill(ON_GROUND | DASH, 70, 92);
+  const motion = new Float32Array(4 * moves.length);
+  for (let i = 0; i < moves.length; i++) motion.set([0, 547, 0, 0.33], i * 4);
+  const hero = { ...runner, heroId: 19, moves, motion, health: new Uint16Array(moves.length).fill(100) };
+  const animate = heroAnimator(scene, animations, hero, 1 / 32);
+  const pose = { pitch: 4, turn: -50, sinceShot: Infinity, sinceCast: Infinity, ability: '', sinceDeath: Infinity };
+  const sample = (sample: number) => animate({ ...pose, sample, seconds: sample / 32 });
+  const point = (name: string) => scene.getObjectByName(name)!.getWorldPosition(new THREE.Vector3());
+  const parts: THREE.SkinnedMesh[] = [];
+  scene.traverse((mesh) => { if (mesh instanceof THREE.SkinnedMesh) parts.push(mesh); });
+  const vertex = new THREE.Vector3();
+  for (const mid of [14.75, 80.75]) {
+    sample(mid);
+    const head = point('head');
+    assert.ok(point('ankle_R').y > head.y + 0.5 && point('ankle_L').y > head.y, 'boots clear the tucked head');
+    const barrel = point('shiv_gun_barrel_joint');
+    for (const time of [9, 46, 55, 62, 94]) {
+      sample(time);
+      assert.ok(scene.rotation.x === 0, 'air dashes, brief cancels and running keep their original stance');
+    }
+    sample(mid);
+    assert.ok(head.distanceTo(point('head')) < 1e-6 && barrel.distanceTo(point('shiv_gun_barrel_joint')) < 1e-6);
+  }
+  for (let i = 9.5; i < 20; i += 0.5) {
+    sample(i);
+    scene.updateMatrixWorld(true);
+    let bottom = Infinity;
+    for (const part of parts) {
+      for (let j = 0; j < part.geometry.attributes.position.count; j++) {
+        bottom = Math.min(bottom, part.getVertexPosition(j, vertex).applyMatrix4(part.matrixWorld).y);
+      }
+    }
+    assert.ok(bottom > -0.05 && bottom < 0.2, 'roll stays near the ground at ' + i);
+  }
+  sample(19.99);
+  const hip = point('pelvis');
+  assert.ok(sample(20).slide > 0.99 && hip.distanceTo(point('pelvis')) < 0.06, 'cancel settles directly into a slide');
+}
+
 export async function checkModels(runner: HeroTrack) {
+  await checkRoll(runner);
   checkCloth(await model(4));
   await checkZipline(runner);
   const reference = await model(REFERENCE_RIG);

@@ -394,7 +394,8 @@ export function createView(container: HTMLElement, replay: Replay, fights: Fight
     const back = shoulderDistance(wallDistance, eye, offset, distance, camera);
     camera.position.copy(eye).addScaledVector(offset, back);
     const depth = -back * look.dot(offset);
-    shoulderCut.set(depth + 42, camera.position.y - eye.y + state.viewHeight - 2);
+    // Cut just below the feet so the base of a hidden prop cannot stick through the street.
+    shoulderCut.set(depth + 42, camera.position.y - eye.y + state.viewHeight + 1);
     camera.lookAt(look.add(camera.position));
   }
 

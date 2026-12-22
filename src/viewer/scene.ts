@@ -17,8 +17,8 @@ import { isStanding } from '../replay/sample.ts';
 import { heroTimeline } from '../replay/timeline.ts';
 import { createHeroModel, createObjectiveModel, grounded, HERO_ORDER, XRAY_ORDER } from './heroModel.ts';
 import type { HeroModel, ObjectiveModel } from './heroModel.ts';
-import { damageTimeline } from './damage.ts';
-import { createHits, hitPosition } from './hits.ts';
+import { createDamageOverlay } from './damage.ts';
+import { createHits } from './hits.ts';
 import { createDashTrails } from './dashTrails.ts';
 import { createShots } from './shots.ts';
 import { createTroopers } from './troopers.ts';
@@ -73,10 +73,6 @@ const CHEST_HEIGHT = 110;
 const TROOPER_REACH = 150;
 // Straight pieces per zipline span.
 const CABLE_STEPS = 16;
-const DAMAGE_RISE = 64;
-// Beside the hero's chest, clear of the label above its head.
-const DAMAGE_OFFSET = 34;
-
 // Written by scripts/export-assets.mjs.
 const abilityNames: Promise<Record<string, string>> = fetch('game/abilities.json')
   .then((response) => (response.ok ? response.json() : {}))
@@ -424,35 +420,18 @@ export function createView(container: HTMLElement, replay: Replay, fights: Fight
   const shoulderCut = new THREE.Vector2();
   let currentMap: THREE.Object3D | null = null;
 
-  const damageAt = damageTimeline(replay);
-  const screen = new THREE.Vector3();
-
-  function drawDamage(tick: number) {
-    const { clientWidth: width, clientHeight: height } = container;
-    damage.clearRect(0, 0, width, height);
-    damage.font = '700 14px system-ui, sans-serif';
-    damage.textAlign = 'center';
-    damage.lineWidth = 3;
-    damage.strokeStyle = 'rgb(0 0 0 / 0.7)';
-    for (const { hits: [hit], amount, age } of damageAt(tick)) {
-      hitPosition(replay, hit, CHEST_HEIGHT * heroes[hit.victim].group.scale.z, screen);
-      world.localToWorld(screen).project(camera);
-      if (Math.abs(screen.z) > 1) continue;
-      const x = ((screen.x + 1) / 2) * width + DAMAGE_OFFSET;
-      const y = ((1 - screen.y) / 2) * height - age * DAMAGE_RISE;
-      const text = String(Math.round(amount));
-      damage.globalAlpha = 1 - THREE.MathUtils.smoothstep(age, 0.35, 1);
-      damage.fillStyle = teamColor(replay.heroes[hit.attacker].team);
-      damage.strokeText(text, x, y);
-      damage.fillText(text, x, y);
-    }
-    damage.globalAlpha = 1;
-  }
+  const drawDamage = createDamageOverlay(replay, damage, world, camera, teamColor);
 
   const orbitScale = () => THREE.MathUtils.lerp(1 / HERO_SCALE, 1, THREE.MathUtils.smoothstep(controls.getDistance(), 600, FOLLOW_DISTANCE));
   const heroPosition = (index: number) => heroes[index].group.getWorldPosition(target).setY(target.y + 100 * orbitScale());
 
   return {
+    get listener() {
+      const { x, y, z } = followed >= 0 && shoulder ? eye : controls.target;
+      const m = camera.matrixWorld.elements;
+      return { x, y: -z, z: y, rightX: m[0], rightY: -m[2] };
+    },
+
     update(tick: number) {
       const started = performance.now();
       const seconds = tick / replay.tickRate;
@@ -510,9 +489,9 @@ export function createView(container: HTMLElement, replay: Replay, fights: Fight
       troopers.update(tick, (position) => frustum.intersectsSphere(seen.set(world.localToWorld(spot.copy(position)), TROOPER_REACH)));
 
       hits.update(tick, CHEST_HEIGHT * scale);
-      shots.update(tick);
+      shots.update(tick, followed);
       updateDashTrails(tick);
-      if (overlays) drawDamage(tick);
+      if (overlays) drawDamage(tick, close ? followed : -1, CHEST_HEIGHT * scale);
       replay.objectives.forEach((objective, index) => {
         objectives[index].group.visible = isStanding(objective, tick);
         objectives[index].ring.visible = overlays && !close;

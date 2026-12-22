@@ -61,6 +61,7 @@ export function createHits(replay: Replay, world: THREE.Object3D, heroes: { grou
     return offset;
   }
 
+  const unitHits = replay.unitHits ?? [];
   function update(tick: number, height: number) {
     seen.clear();
     let drawn = 0;
@@ -121,6 +122,12 @@ export function createHits(replay: Replay, world: THREE.Object3D, heroes: { grou
         intensity = next;
         drawn++;
       }
+    }
+    for (let i = firstAtOrAfter(unitHits, tick, false) - 1; i >= 0 && drawn < MAX_SEGMENTS; i--) {
+      const hit = unitHits[i];
+      const age = (tick - hit.tick) / replay.tickRate;
+      if (age >= 0.18) break;
+      drawn = sparks(drawn, to.set(hit.x, hit.y, hit.z), age, hit.tick + hit.handle);
     }
     geometry.instanceCount = drawn;
     (geometry.attributes.instanceStart as THREE.InterleavedBufferAttribute).data.needsUpdate = true;

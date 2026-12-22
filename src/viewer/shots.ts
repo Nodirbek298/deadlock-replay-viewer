@@ -6,7 +6,7 @@ import { LineSegmentsGeometry } from 'three/addons/lines/LineSegmentsGeometry.js
 import { projectileTrailStart, sampleProjectile } from '../replay/sample.ts';
 import { firstAtOrAfter } from '../replay/timeline.ts';
 import type { HeroPose } from '../replay/timeline.ts';
-import type { Hit, Replay, Shot } from '../replay/types.ts';
+import type { Hit, OrbHit, Replay, Shot, UnitHit } from '../replay/types.ts';
 import { HERO_ORDER } from './heroModel.ts';
 import type { HeroModel } from './heroModel.ts';
 import type { createWalls } from './walls.ts';
@@ -51,10 +51,10 @@ function shotDirection(shot: Shot, out: THREE.Vector3) {
 }
 
 export function matchImpacts(replay: Replay) {
-  const matches: (Hit | null | undefined)[] = new Array(replay.shots.length);
+  const matches: (Hit | UnitHit | OrbHit | null | undefined)[] = new Array(replay.shots.length);
   const aim = new THREE.Vector3();
   const path = new THREE.Vector3();
-  for (const hit of replay.hits) {
+  for (const hit of [...replay.hits, ...(replay.unitHits ?? []), ...(replay.orbHits ?? [])]) {
     const p = hit.impact;
     if (!p || hit.attacker < 0) continue;
     let candidate = -1;
@@ -180,6 +180,12 @@ export function createShots(replay: Replay, parent: THREE.Object3D, teamColor: (
   }
 
   const sand = new THREE.Color('#ffbc56');
+  const mint = new THREE.Color('#52ffc8');
+  const deny = new THREE.Color('#ff7647');
+  const soulOrbs = replay.soulOrbs ?? [];
+  const awards = replay.soulAwards ?? [];
+  const unitHits = replay.unitHits ?? [];
+  const claimed = new Set<number>();
   function traveler(group: THREE.Group, age: number, duration: number) {
     if (age < 0 || age >= duration) return;
     const progress = age / duration;
@@ -214,7 +220,7 @@ export function createShots(replay: Replay, parent: THREE.Object3D, teamColor: (
       wallRanges.fill(-1);
     },
 
-    update(tick: number) {
+    update(tick: number, followed = -1) {
       const first = firstAtOrAfter(replay.shots, tick - longest);
 
       drawn = glowCount = 0;
@@ -239,9 +245,7 @@ export function createShots(replay: Replay, parent: THREE.Object3D, teamColor: (
           range = direction.length();
           direction.normalize();
           const duration = (hit.tick - shot.tick) / replay.tickRate;
-          if (duration > 0) {
-            travelled = tick < hit.tick ? range * age / duration : range + (tick - hit.tick) * BULLET_SPEED / replay.tickRate;
-          }
+          travelled = tick < hit.tick ? range * age / duration : range + (tick - hit.tick) * BULLET_SPEED / replay.tickRate;
         } else {
           shotDirection(shot, direction);
         }
@@ -281,6 +285,59 @@ export function createShots(replay: Replay, parent: THREE.Object3D, teamColor: (
         streak(lastPoint, from, colorOf(shot.team), 0.2 * fade, 3 * fade);
         if (travelled >= range && wallRanges[s] > 0 && wallRanges[s] < MISS_RANGE) {
           glow(from.addScaledVector(direction, -2), 14 * fade, colorOf(shot.team), 1.4 * fade);
+        }
+      }
+
+      for (let i = firstAtOrAfter(unitHits, tick, false) - 1; i >= 0; i--) {
+        const hit = unitHits[i];
+        const t = (tick - hit.tick) / (0.18 * replay.tickRate);
+        if (t >= 1) break;
+        glow(from.set(hit.x, hit.y, hit.z), hit.crit ? 52 : 32, sand, 2.2 * (1 - t));
+      }
+
+      const team = followed >= 0 ? replay.heroes[followed].team : undefined;
+      for (const orb of soulOrbs) {
+        if (orbCount >= MAX_PROJECTILES) break;
+        const end = (orb.start + orb.pos.length / 3 - 1) * replay.ticksPerSample;
+        if (tick > end || tick < orb.start * replay.ticksPerSample || !sampleProjectile(replay, orb, tick, head)) continue;
+        const color = team !== undefined && orb.team >= 0 && team !== orb.team ? deny : mint;
+        const phase = tick * 7 / replay.tickRate + orb.handle;
+        const size = (orb.ground ? 7 : 12) + Math.sin(phase);
+        from.fromArray(head);
+        if (orb.ground) from.z += 14 + 3 * Math.sin(phase);
+        const vacuum = orb.vacuum;
+        if (vacuum && tick >= vacuum.tick && end > vacuum.tick && heroes[vacuum.hero]) {
+          const t = (tick - vacuum.tick) / (end - vacuum.tick);
+          lastPoint.copy(heroes[vacuum.hero].group.position);
+          lastPoint.z += 50;
+          from.lerp(lastPoint, t * t);
+          from.z += 48 * Math.sin(Math.PI * t);
+        }
+        orbs.setMatrixAt(orbCount, matrix.makeScale(size, size, size * 1.2).setPosition(from));
+        orbs.setColorAt(orbCount++, tint.copy(color).multiplyScalar(1.7));
+        glow(from, size * 4, color, 0.7);
+        for (let j = 0; j < 3; j++) {
+          const angle = phase + 2.1 * j;
+          lastPoint.set(Math.cos(angle), Math.sin(angle), 0.7 * Math.sin(phase + j)).multiplyScalar(size * 1.45).add(from);
+          glow(lastPoint, size * 0.63, color, 1.5);
+        }
+      }
+
+      claimed.clear();
+      for (let i = firstAtOrAfter(awards, tick, false) - 1; i >= 0; i--) {
+        const award = awards[i];
+        const t = (tick - award.tick) / (0.3 * replay.tickRate);
+        if (t >= 1) break;
+        if (!award.pickup || claimed.has(award.handle)) continue;
+        claimed.add(award.handle);
+        const color = award.denied ? deny : mint;
+        from.set(award.x, award.y, award.z);
+        glow(from, 68, color, 2 * (1 - t) ** 2);
+        for (let j = 0; j < 8; j++) {
+          const angle = award.handle + j * 2.4;
+          direction.set(Math.cos(angle), Math.sin(angle), 0.5 + Math.sin(j * 3.7)).multiplyScalar(48 * Math.sqrt(t));
+          lastPoint.copy(from).addScaledVector(direction, 0.55 + t * 0.4);
+          streak(lastPoint, direction.add(from), color, 0, 4 * (1 - t));
         }
       }
 

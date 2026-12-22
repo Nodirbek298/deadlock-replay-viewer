@@ -2,6 +2,8 @@ import assert from 'node:assert/strict';
 import * as THREE from 'three';
 
 import type { HeroTrack, Hit, Replay } from '../src/replay/types.ts';
+import { createDamageOverlay, damageTimeline } from '../src/viewer/damage.ts';
+import { createShots, matchImpacts } from '../src/viewer/shots.ts';
 import { createHits, hitPosition } from '../src/viewer/hits.ts';
 
 export function checkHits() {
@@ -39,6 +41,60 @@ export function checkHits() {
       assert.deepEqual(point.fromBufferAttribute(end, 0).toArray(), [421, 12, 51]);
     }
   }
+  const impact = { weapon: 1, x: 120, y: 0, z: 0 };
+  const strike = { ...impact, tick: 2, attacker: 0, handle: 9, damage: 63, impact };
+  const orb = { handle: 19, team: 0, ground: false, start: 1, pos: Float32Array.of(100, 0, 0, 120, 0, 0) };
+  const pickup = { ...impact, tick: 9, hero: 0, handle: orb.handle, amount: 28, pickup: 'orb' as const };
+  const battle: Replay = {
+    ...replay, hits: [], unitHits: [strike, { ...strike, attacker: 1 }, { ...strike, tick: 37, damage: 64 }],
+    units: [{ handle: 9, start: 0, team: 1, dormantTick: 16, maxHealth: 300, health: Uint16Array.of(300, 150), pos: new Int16Array(8) }],
+    shots: [{ tick: 1, hero: 0, team: 0, weapon: 1, x: 0, y: 0, z: 0, pitch: 0, yaw: 0 }],
+    soulOrbs: [orb], soulAwards: [pickup, { ...pickup, hero: 1, amount: 27 }],
+  };
+  const orbHit = { tick: 2, attacker: 0, handle: orb.handle, impact };
+  assert.equal(matchImpacts(battle)[0], strike);
+  assert.equal(matchImpacts({ ...battle, unitHits: [], orbHits: [orbHit] })[0], orbHit);
+  assert.equal(matchImpacts({ ...battle, orbHits: [orbHit] })[0], null, 'competing endpoints stay ambiguous');
+  const instant = new THREE.Group();
+  createShots({ ...battle, unitHits: [], orbHits: [{ ...orbHit, tick: 1 }] }, instant, () => '#fff').update(1);
+  const tracer = (instant.children[0] as THREE.Mesh).geometry.getAttribute('instanceEnd');
+  assert.equal(tracer.getX(0), impact.x, 'a same-tick shot has already reached the soul');
+  const at = damageTimeline(battle);
+  assert.deepEqual(at(38, 0).map(n => n.amount), [64, 63], 'exclude other shooters on the same target');
+  assert.deepEqual(at(1, 0), []);
+  assert.deepEqual(at(66, 0).map(n => n.amount), [64]);
+
+  const fx = new THREE.Group();
+  const shots = createShots(battle, fx, () => '#fff');
+  const orbs = fx.children[1] as THREE.InstancedMesh;
+  const paths = (fx.children[0] as THREE.Mesh).geometry as THREE.InstancedBufferGeometry;
+  const matrix = new THREE.Matrix4();
+  for (const tick of [6, 9, 30, 6]) {
+    shots.update(tick);
+    if (tick === 6) {
+      assert.equal(orbs.count, 1);
+      orbs.getMatrixAt(0, matrix);
+      assert.equal(matrix.elements[12], 110, 'orb follows its recorded path across seeks');
+    } else {
+      assert.equal(orbs.count, 0);
+      assert.equal(paths.instanceCount, tick === 9 ? 8 : 0, 'one pickup burst for a split reward');
+    }
+  }
+  const overlay: string[] = [];
+  const ctx = {
+    canvas: { clientWidth: 800, clientHeight: 600 }, clearRect() { overlay.length = 0; },
+    fillText(text: string) { overlay.push(text); }, strokeText() {}, moveTo() {}, lineTo() {}, stroke() {},
+    beginPath() { overlay.push('hit'); }, fillRect(x: number, y: number, width: number) { overlay.push('bar' + width); },
+  } as unknown as CanvasRenderingContext2D;
+  const camera = new THREE.OrthographicCamera(-400, 400, 300, -300, -500, 500);
+  const draw = createDamageOverlay(battle, ctx, world, camera, () => '#fff');
+  for (const tick of [9, 1, 9]) {
+    draw(tick, 0, 64);
+    assert.deepEqual(overlay, tick === 1 ? [] : ['bar34', 'bar16', '63', 'hit', '+$28']);
+  }
+  draw(9, -1, 64);
+  assert.deepEqual(overlay, ['63', '63'], 'free camera has no personal hit marker or reward');
+
   hit.beam = 'drain';
   for (const x of [200, 450]) {
     actors[1].group.position.x = x;

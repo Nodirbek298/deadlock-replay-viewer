@@ -56,7 +56,7 @@ export function bindCloth({ scene, animations }: Pick<GLTF, 'scene' | 'animation
         // Leave room for the bent knee and pull the open edge clear of the other leg.
         const ease = THREE.MathUtils.smoothstep(y, 0.16, knee) * (1 - THREE.MathUtils.smoothstep(y, knee + 0.15, hip - 0.06));
         const x = position.getX(i);
-        position.setX(i, x + (0.045 - 0.55 * Math.min(0, x)) * ease);
+        position.setX(i, x + (0.05 - 0.7 * Math.min(0, x)) * ease);
         position.setZ(i, position.getZ(i) * (1 + 0.3 * ease));
         const waist = THREE.MathUtils.smoothstep(y, hip - 0.37, hip);
         const slit = (1 - THREE.MathUtils.smoothstep(point.x, -0.3, -0.1)) * THREE.MathUtils.smoothstep(y, knee - 0.21, knee + 0.24);
@@ -139,9 +139,9 @@ function garment(model: THREE.Object3D, mesh: THREE.SkinnedMesh, panel: Seam[]) 
       if (!joints.has(bone)) joints.set(bone, new THREE.Matrix4());
       weights.push({ matrix: joints.get(bone)!, weight });
     }
-    const fade = 1 - THREE.MathUtils.smoothstep(bind.y, 1.26, 1.4);
+    const fade = 1 - THREE.MathUtils.smoothstep(bind.y, 1.18, 1.37);
     const neighbors = Array.from(adjacent, (index) => displacements.get(index));
-    return { vertices, rest, bind, weights, fade, neighbors, delta: displacements.get(i)!, skin: new THREE.Matrix4() };
+    return { vertices, rest, bind, weights, fade, neighbors, delta: displacements.get(i)!, skin: new THREE.Matrix4(), posed: new THREE.Vector3() };
   });
   // Resolve the covered leg last so the open edge cannot push fabric through its knee.
   const segments = mesh.name !== 'geistghost_4' ? [] : ['R', 'L'].flatMap((side) => {
@@ -151,6 +151,20 @@ function garment(model: THREE.Object3D, mesh: THREE.SkinnedMesh, panel: Seam[]) 
     if (!hip || !knee || !ankle) return [];
     return [segment(hip, knee, 0.206, 0.165), segment(knee, ankle, 0.165, 0.111)];
   });
+
+  type Point = typeof points[number];
+  const edges: { a: Point; b: Point; max: number; share: number }[] = [];
+  if (segments.length) {
+    const byVertex = new Map<number, Point>();
+    for (const p of points) for (const i of p.vertices) byVertex.set(i, p);
+    for (const [i, a] of points.entries()) {
+      for (const j of panel[i].adjacent) {
+        const b = byVertex.get(j);
+        if (!b || a.vertices[0] >= b.vertices[0] || !(a.fade + b.fade)) continue;
+        edges.push({ a, b, max: 1.25 * a.bind.distanceTo(b.bind), share: a.fade / (a.fade + b.fade) });
+      }
+    }
+  }
 
   function segment(start: THREE.Object3D, end: THREE.Object3D, upper: number, lower: number) {
     const line = new THREE.Line3(start.getWorldPosition(new THREE.Vector3()), end.getWorldPosition(new THREE.Vector3()));
@@ -214,13 +228,35 @@ function garment(model: THREE.Object3D, mesh: THREE.SkinnedMesh, panel: Seam[]) 
       }
       delta.subVectors(point, delta).clampLength(0, 0.14);
     }
-    // Soften the corrections across seams, then undo skinning before the GPU applies it.
-    for (const { vertices, rest, neighbors, skin, delta } of points) {
+    for (const { neighbors, skin, delta, posed, rest } of points) {
       away.copy(delta).multiplyScalar(2);
       for (const neighbor of neighbors) if (neighbor) away.add(neighbor);
+      posed.copy(rest).applyMatrix4(skin).addScaledVector(away, 1 / (neighbors.length + 2));
+    }
+    // A crossed leg can push the open slit back through its neighbor. Alternate contact and edge constraints.
+    for (let pass = 0; pass < 5 && segments.length; pass++) {
+      for (const { posed, fade } of points) {
+        for (const { line, upper, lower } of segments) {
+          const t = line.closestPointToPointParameter(posed, true);
+          const radius = THREE.MathUtils.lerp(upper, lower, t);
+          line.at(t, away).sub(posed);
+          const d = away.length();
+          if (d < radius) posed.addScaledVector(away, fade * (d - radius) / Math.max(d, 0.85 * radius));
+        }
+      }
+      for (const { a, b, max, share } of edges) {
+        away.subVectors(a.posed, b.posed);
+        const d = away.length();
+        if (d <= max) continue;
+        away.multiplyScalar(1 - max / d);
+        a.posed.addScaledVector(away, -share);
+        b.posed.addScaledVector(away, 1 - share);
+      }
+    }
+    for (const { vertices, rest, skin, posed } of points) {
       point.copy(rest);
-      if ((slide || away.lengthSq() > 1e-8) && Math.abs(skin.determinant()) > 1e-5) {
-        point.applyMatrix4(skin).addScaledVector(away, 1 / (neighbors.length + 2));
+      if ((segments.length || slide) && Math.abs(skin.determinant()) > 1e-5) {
+        point.copy(posed);
         const lift = Math.max(0, 0.025 - model.position.y - point.y) * slide;
         point.y += lift;
         point.z -= lift * 0.85;

@@ -4,6 +4,7 @@ import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { MeshoptDecoder } from 'three/addons/libs/meshopt_decoder.module.js';
 
+import { checkCloth } from './clothCheck.ts';
 import { heroAnimator } from '../src/animation/animator.ts';
 import { prepareClip, REFERENCE_RIG, sharedClips } from '../src/animation/clips.ts';
 import { bindCloth, createClothCollision } from '../src/animation/cloth.ts';
@@ -89,6 +90,7 @@ async function checkZipline(runner: HeroTrack) {
 }
 
 export async function checkModels(runner: HeroTrack) {
+  checkCloth(await model(4));
   await checkZipline(runner);
   const reference = await model(REFERENCE_RIG);
   let loops = 0;

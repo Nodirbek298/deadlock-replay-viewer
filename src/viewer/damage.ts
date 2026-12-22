@@ -2,9 +2,10 @@ import * as THREE from 'three';
 
 import { sampleUnit } from '../replay/sample.ts';
 import type { UnitState } from '../replay/sample.ts';
-import { firstAtOrAfter } from '../replay/timeline.ts';
-import type { Hit, IncomingDamage, OrbHit, Replay, UnitHit } from '../replay/types.ts';
+import { firstAtOrAfter, lastAtOrBefore } from '../replay/timeline.ts';
+import type { Hit, IncomingDamage, OrbHit, Replay, UnitHit, UnitTarget } from '../replay/types.ts';
 import { hitPosition } from './hits.ts';
+import { abilityImage, damageImage } from './icons.ts';
 
 export interface DamageSource extends IncomingDamage {
   count: number;
@@ -50,6 +51,7 @@ interface Burst {
   tick: number;
   hits: (Hit | UnitHit)[];
   last: Hit | UnitHit;
+  marker?: Hit | UnitHit;
   anchor: THREE.Vector3;
   amount: number;
   age: number;
@@ -84,10 +86,12 @@ export function damageTimeline(replay: Replay) {
       if (group.age >= 1) break;
       if (attacker >= 0 && group.hits[0].attacker !== attacker) continue;
       group.amount = 0;
+      group.marker = undefined;
       for (const hit of group.hits) {
         if (hit.tick > tick) break;
         group.amount += hit.damage;
         group.last = hit;
+        if (hit.impact || hit.melee) group.marker = hit;
       }
       visible.push(group);
     }
@@ -96,7 +100,7 @@ export function damageTimeline(replay: Replay) {
 }
 
 export function createDamageOverlay(replay: Replay, ctx: CanvasRenderingContext2D, world: THREE.Object3D,
-  camera: THREE.Camera, teamColor: (team: number) => string) {
+  camera: THREE.Camera, teamColor: (team: number) => string, requestDraw?: () => void) {
   const damageAt = damageTimeline(replay);
   const awards = replay.soulAwards ?? [];
   const orbHits = replay.orbHits ?? [];
@@ -104,22 +108,62 @@ export function createDamageOverlay(replay: Replay, ctx: CanvasRenderingContext2
   const state = {} as UnitState;
   const screen = new THREE.Vector3();
 
-  function healthBar(handle: number, tick: number, age: number, width: number, height: number) {
+  const icons = new Map<string, HTMLImageElement>();
+  function iconFor({ kind, npc }: UnitTarget) {
+    if (!requestDraw || kind === 'Shrine' || kind === 'Chess Piece' || kind === 'Slide Trap') return;
+    const key = npc ?? kind;
+    let icon = icons.get(key);
+    if (!icon) {
+      icon = kind === 'Sentry' ? abilityImage('citadel_ability_shieldedsentry', '') : damageImage(kind, npc);
+      icon.onload = requestDraw;
+      icons.set(key, icon);
+    }
+    return icon;
+  }
+
+  function healthBar({ handle, target }: UnitHit, tick: number, age: number, width: number, height: number) {
     if (marked.has(handle)) return;
     marked.add(handle);
-    const unit = replay.units.find(u => u.handle === handle && sampleUnit(replay, u, tick, state));
-    if (!unit?.health || !unit.maxHealth || unit.maxHealth <= 1 || tick >= (unit.deathTick ?? Infinity)) return;
-    const sample = Math.floor(tick / (replay.unitStride * replay.ticksPerSample)) - unit.start;
-    const hp = unit.health[sample] / unit.maxHealth;
-    world.localToWorld(screen.set(state.x, state.y, state.z + 102)).project(camera);
-    if (!(hp > 0) || Math.abs(screen.z) > 1) return;
-    const x = Math.round((screen.x + 1) * width / 2) - 16;
-    const y = Math.round((1 - screen.y) * height / 2);
+    const current = target && lastAtOrBefore(target.states, tick);
+    if (target && !current) return;
+    const lane = !target || target.kind === 'Trooper';
+    let health = current?.health;
+    let maximum = current?.maxHealth;
+    let team = target?.team;
+    if (lane) {
+      const unit = replay.units.find(u => u.handle === handle && sampleUnit(replay, u, tick, state));
+      if (!unit || tick >= (unit.deathTick ?? Infinity)) return;
+      team = unit.team;
+      health ??= unit.health?.[Math.floor(tick / (replay.unitStride * replay.ticksPerSample)) - unit.start];
+      maximum ??= unit.maxHealth;
+      screen.set(state.x, state.y, state.z + 102);
+    } else if (current) screen.set(current.x, current.y, current.z + target.height + 20);
+    else return;
+    if (!health || !maximum || maximum <= 1 || team === undefined) return;
+    world.localToWorld(screen).project(camera);
+    if (Math.abs(screen.z) > 1 || Math.abs(screen.x) > 1 || screen.y < -1) return;
+    const length = lane ? 32 : 86;
+    const x = Math.round((screen.x + 1) * width / 2) - length / 2;
+    const y = Math.max(lane ? 0 : Math.round(height * 0.19), Math.round((1 - screen.y) * height / 2));
     ctx.globalAlpha = 1 - THREE.MathUtils.smoothstep(age, 0.75, 1);
     ctx.fillStyle = '#1e1714';
-    ctx.fillRect(x - 1, y - 1, 34, 5);
-    ctx.fillStyle = teamColor(unit.team);
-    ctx.fillRect(x, y, 32 * Math.min(1, hp), 3);
+    ctx.fillRect(x - 1, y - 1, length + 2, lane ? 5 : 7);
+    ctx.fillStyle = teamColor(team);
+    ctx.fillRect(x, y, length * Math.min(1, health / maximum), lane ? 3 : 5);
+    if (!lane) {
+      const icon = iconFor(target);
+      if (icon?.naturalWidth) {
+        ctx.fillStyle = '#171410cf';
+        ctx.fillRect(x - 29, y - 17, 24, 24);
+        ctx.drawImage(icon, x - 28, y - 16, 22, 22);
+      }
+      ctx.font = '800 11px system-ui, sans-serif';
+      const text = target.kind + ' ' + health;
+      ctx.strokeText(text, x + length / 2, y - 5);
+      ctx.fillStyle = '#fff2d8';
+      ctx.fillText(text, x + length / 2, y - 5);
+      ctx.font = '800 14px system-ui, sans-serif';
+    }
   }
 
   function label(text: string, x: number, y: number, color: string, age: number) {
@@ -139,10 +183,10 @@ export function createDamageOverlay(replay: Replay, ctx: CanvasRenderingContext2
     ctx.strokeStyle = 'rgb(24 13 7 / 0.85)';
     marked.clear();
     let marker: Hit | UnitHit | OrbHit | undefined;
-    for (const { hits: [hit], last, anchor, amount, age } of damageAt(tick, followed)) {
-      if ((last.impact || last.melee) && (!marker || marker.tick < last.tick)) marker = last;
+    for (const { hits: [hit], last, marker: contact, anchor, amount, age } of damageAt(tick, followed)) {
+      if (contact && (!marker || marker.tick < contact.tick)) marker = contact;
       if ('handle' in hit) {
-        if (followed >= 0) healthBar(hit.handle, tick, age, width, height);
+        if (followed >= 0) healthBar(hit, tick, age, width, height);
         screen.copy(anchor);
       } else hitPosition(replay, hit, chest, screen);
       world.localToWorld(screen).project(camera);

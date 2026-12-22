@@ -435,7 +435,7 @@ export function createView(container: HTMLElement, replay: Replay, fights: Fight
   const shoulderCut = new THREE.Vector2();
   let currentMap: THREE.Object3D | null = null;
 
-  const drawDamage = createDamageOverlay(replay, damage, world, camera, teamColor);
+  const drawDamage = createDamageOverlay(replay, damage, world, camera, teamColor, requestDraw);
 
   const orbitScale = () => THREE.MathUtils.lerp(1 / HERO_SCALE, 1, THREE.MathUtils.smoothstep(controls.getDistance(), 600, FOLLOW_DISTANCE));
   const heroPosition = (index: number) => heroes[index].group.getWorldPosition(target).setY(target.y + 100 * orbitScale());

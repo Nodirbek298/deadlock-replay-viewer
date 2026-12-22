@@ -95,6 +95,32 @@ export function checkHits() {
   draw(9, -1, 64);
   assert.deepEqual(overlay, ['63', '63'], 'free camera has no personal hit marker or reward');
 
+  const camp = {
+    kind: 'Neutral' as const, team: -1, height: 48,
+    states: [
+      { tick: 3, health: 85, maxHealth: 147, x: 120, y: 0, z: 0 },
+      { tick: 5, health: 63, maxHealth: 147, x: 130, y: 0, z: 0 },
+      { tick: 6, health: 0, maxHealth: 147, x: 130, y: 0, z: 0 },
+    ],
+  };
+  const neutral = { ...strike, tick: 3, target: camp, damage: 62 };
+  const drawCamp = createDamageOverlay({
+    ...replay, hits: [], unitHits: [neutral, { ...neutral, tick: 5, impact: undefined, damage: 22 }],
+  }, ctx, world, camera, () => '#fff');
+  for (const tick of [3, 5, 6, 2, 3, 5]) {
+    drawCamp(tick, 0, 64);
+    if (tick === 2) assert.deepEqual(overlay, []);
+    else {
+      assert.ok(overlay.includes(tick === 3 ? '62' : '84'), 'only count damage through the current tick');
+      assert.ok(overlay.includes('hit'), 'a later damage pulse must not cancel a confirmed hit marker');
+      assert.deepEqual(overlay.filter((text) => text.startsWith('Neutral')), tick === 6 ? [] : [tick === 3 ? 'Neutral 85' : 'Neutral 63']);
+    }
+  }
+  drawCamp(5, 1, 64);
+  assert.deepEqual(overlay, [], 'other players do not see this hit confirmation');
+  drawCamp(5, -1, 64);
+  assert.deepEqual(overlay, ['84'], 'orbit still shows damage without personal feedback');
+
   const linkWorld = new THREE.Group();
   const linked = createHits({
     ...replay, hits: [{ ...hit, tick: 15, beam: 'drain' }],

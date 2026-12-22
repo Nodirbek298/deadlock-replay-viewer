@@ -2,7 +2,7 @@ import type { Fight } from '../replay/fights.ts';
 import { isStanding, sampleHero, sampleUnit } from '../replay/sample.ts';
 import type { HeroState, UnitState } from '../replay/sample.ts';
 import type { Replay, Unit } from '../replay/types.ts';
-import { heroIcon } from './vitals.ts';
+import { heroImage } from './icons.ts';
 import { MAP_EXTENT, teamColor } from './scene.ts';
 
 interface MapHeight {
@@ -69,7 +69,7 @@ export function createMinimap(canvas: HTMLCanvasElement, replay: Replay, fights:
   let surface: MapHeight | undefined;
   const ctx = canvas.getContext('2d')!;
   const state = {} as HeroState;
-  const icons = replay.heroes.map(({ heroId }) => Object.assign(new Image(), { src: heroIcon(heroId) }));
+  const icons = replay.heroes.map(({ heroId }) => heroImage(heroId));
 
   const px = (x: number) => mapX(x) * size;
   const py = (y: number) => mapY(y) * size;
@@ -190,7 +190,11 @@ export function createMinimap(canvas: HTMLCanvasElement, replay: Replay, fights:
       ctx.fill();
       ctx.save();
       ctx.clip();
-      if (icons[index].complete && icons[index].naturalWidth) ctx.drawImage(icons[index], x - r, y - r, r * 2, r * 2);
+      const icon = icons[index];
+      if (icon.complete && icon.naturalWidth) {
+        const side = Math.min(icon.naturalWidth, icon.naturalHeight);
+        ctx.drawImage(icon, 0, 0, side, side, x - r, y - r, r * 2, r * 2);
+      }
       ctx.restore();
       ctx.strokeStyle = color;
       ctx.lineWidth = 1.75;

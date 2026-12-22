@@ -1,16 +1,13 @@
 import type { HeroState } from '../replay/sample.ts';
+import { heroImage } from './icons.ts';
 
-export const heroIcon = (heroId: number) => `game/icons/heroes/${heroId}.webp`;
 export const formatSouls = (souls: number) => (souls < 1000 ? String(souls) : `${(souls / 1000).toFixed(1)}k`);
 
 /** Health bar with health and souls beside it, for the roster and the hero labels. */
 export function createVitals(heroId: number) {
   const element = document.createElement('span');
   element.className = 'vitals';
-  const icon = element.appendChild(document.createElement('img'));
-  icon.alt = '';
-  icon.onerror = () => icon.remove();
-  icon.src = heroIcon(heroId);
+  element.appendChild(heroImage(heroId));
   const bar = element.appendChild(document.createElement('i'));
   bar.className = 'hp';
   const fill = bar.appendChild(document.createElement('i'));

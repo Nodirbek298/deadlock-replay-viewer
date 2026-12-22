@@ -8,9 +8,10 @@ import { RELOAD, ZIPLINE } from '../replay/types.ts';
 import type { Cooldown, Replay } from '../replay/types.ts';
 import { damageTaken } from './damage.ts';
 import type { DamagePeriod, DamageSource } from './damage.ts';
-import { itemIcon } from './itemIcon.ts';
+import { abilityImage, damageImage, heroImage } from './icons.ts';
+import { itemBadge, itemIcon } from './itemIcon.ts';
 import { teamColor } from './scene.ts';
-import { formatSouls, heroIcon } from './vitals.ts';
+import { formatSouls } from './vitals.ts';
 
 interface HeroInfo {
   /** Signature abilities, in slot order. */
@@ -34,15 +35,6 @@ const FEED_ROWS = 5;
 
 const el = <K extends keyof HTMLElementTagNameMap>(tag: K, className = '', text = '') =>
   Object.assign(document.createElement(tag), { className, textContent: text });
-
-function image(src: string, alt: string) {
-  const img = el('img');
-  img.src = src;
-  img.alt = alt;
-  // Heroes without exported art fall back to their initials.
-  img.addEventListener('error', () => img.replaceWith(el('b', 'initials', alt.slice(0, 2))), { once: true });
-  return img;
-}
 
 /** The top bar, kill feed and followed hero's panel, drawn into `root`. */
 export function createHud(root: HTMLElement, replay: Replay, onSelect: (hero: number) => void,
@@ -70,7 +62,7 @@ export function createHud(root: HTMLElement, replay: Replay, onSelect: (hero: nu
     const timer = el('span', 'respawn');
     const worth = el('span', 'net-worth');
     const face = el('span', 'portrait-face');
-    face.append(image(heroIcon(hero.heroId), hero.hero), timer, hp);
+    face.append(heroImage(hero.heroId, hero.hero), timer, hp);
     button.append(face, worth);
     button.addEventListener('click', () => onSelect(index));
     return { button, fill, timer, worth, hero };
@@ -216,6 +208,7 @@ export function createHud(root: HTMLElement, replay: Replay, onSelect: (hero: nu
 
   let info: Record<string, HeroInfo> = {};
   let names: Record<string, string> = {};
+  const labelFor = (key: string) => names[key] ?? key.replace(/^(citadel_)?(ability|upgrade)_/, '').replaceAll('_', ' ');
   let shown = -1;
   let lastTick = -1;
   let lastPeriod = '';
@@ -231,20 +224,23 @@ export function createHud(root: HTMLElement, replay: Replay, onSelect: (hero: nu
     if (index < 0) return;
     const hero = heroes[index];
     root.style.setProperty('--team', teamColor(hero.team));
-    avatar.replaceChildren(image(heroIcon(hero.heroId), ''));
+    avatar.replaceChildren(heroImage(hero.heroId));
     souls.title = hero.balance ? 'Spendable souls' : 'Net worth';
-    card.replaceChildren(image(heroIcon(hero.heroId), hero.hero));
+    card.replaceChildren(heroImage(hero.heroId, hero.hero));
     name.textContent = hero.hero;
     player.textContent = hero.player;
     const { abilities: slotted = [], cooldowns = [] } = info[hero.heroId] ?? {};
     slots.forEach((slot, i) => {
-      const ability = slotted[i];
-      slot.slot.hidden = !ability;
-      if (!ability) return;
-      slot.label = names[ability] ?? ability;
-      slot.slot.replaceChildren(image(`game/icons/abilities/${ability}.webp`, names[ability] ?? ability), slot.cooldown, slot.key);
+      const recorded = hero.signatures?.[i];
+      const ability = slotted[i] || recorded?.name || '';
+      slot.slot.hidden = !ability && !recorded;
+      if (slot.slot.hidden) return;
+      slot.label = ability ? labelFor(ability) : 'Ability ' + (i + 1);
+      const icon = abilityImage(ability, slot.label, slotted[i] ? undefined : i);
+      slot.slot.replaceChildren(icon, slot.cooldown, slot.key);
       const duration = (cooldowns[i] ?? 0) * tickRate;
-      slot.timers = hero.cooldowns?.[abilityId(ability)] ?? replay.casts
+      const id = slotted[i] || !recorded ? abilityId(ability) : recorded.id;
+      slot.timers = hero.cooldowns?.[id] ?? replay.casts
         .filter((cast) => cast.hero === index && cast.ability === ability)
         .map(({ tick }) => ({ tick, ready: tick + duration, duration }));
     });
@@ -295,8 +291,8 @@ export function createHud(root: HTMLElement, replay: Replay, onSelect: (hero: nu
             const row = el('li');
             const killerHero = heroes[killer];
             row.style.setProperty('--team', teamColor(killerHero ? killerHero.team : 1 - heroes[victim].team));
-            if (killerHero) row.append(image(heroIcon(killerHero.heroId), killerHero.hero));
-            row.append(el('span', 'arrow', '➜'), image(heroIcon(heroes[victim].heroId), heroes[victim].hero));
+            row.append(killerHero ? heroImage(killerHero.heroId, killerHero.hero) : damageImage('Other'));
+            row.append(el('span', 'arrow', '➜'), heroImage(heroes[victim].heroId, heroes[victim].hero));
             row.title = `${killerHero?.hero ?? 'The map'} killed ${heroes[victim].hero}`;
             return row;
           }),
@@ -324,11 +320,14 @@ export function createHud(root: HTMLElement, replay: Replay, onSelect: (hero: nu
         sources.replaceChildren(...rows.map(({ attacker, damage, count, kind, ability }) => {
           const row = el('li');
           const source = heroes[attacker];
-          const label = (ability && names[ability]) || kind;
-          if (source) row.append(image(heroIcon(source.heroId), source.hero));
-          else row.append(el('i', kind === 'Trooper' || kind === 'Medic trooper' ? 'trooper' : ''));
+          const label = ability ? labelFor(ability) : kind;
+          row.append(source ? heroImage(source.heroId, source.hero) : damageImage(kind));
           const meter = el('span', 'damage-meter');
-          const type = el('i', kind === 'Gun damage' ? 'bullet' : kind === 'Ability' ? 'magic' : '');
+          let type: HTMLElement;
+          if (ability && source && info[source.heroId]?.abilities.includes(ability)) type = abilityImage(ability, '');
+          else if (ability && /^(citadel_)?upgrade_/.test(ability)) type = damageImage(kind, label);
+          else if (kind === 'Melee') type = damageImage(kind);
+          else type = el('i', kind === 'Gun damage' ? 'bullet' : kind === 'Ability' ? 'magic' : '');
           meter.append(type, el('span', '', label));
           if (count > 1) meter.append(el('small', '', '×' + count));
           meter.style.setProperty('--amount', `${100 * damage / rows[0].damage}%`);
@@ -387,7 +386,7 @@ export function createHud(root: HTMLElement, replay: Replay, onSelect: (hero: nu
           const item = current.items[i];
           const cell = el('span');
           if (!item) return cell;
-          const title = names[item] ?? item.replace(/^upgrade_/, '').replaceAll('_', ' ');
+          const title = labelFor(item);
           cell.title = title;
           cell.tabIndex = 0;
           cell.setAttribute('role', 'listitem');
@@ -396,12 +395,7 @@ export function createHud(root: HTMLElement, replay: Replay, onSelect: (hero: nu
           if (item === 'upgrade_endurance') {
             cell.classList.add('regen-item');
             cell.textContent = '+';
-          } else {
-            const initials = title.split(' ').slice(0, 2).map((part) => part[0]).join('');
-            const icon = itemIcon(title);
-            if (icon) cell.append(icon, el('small', '', initials));
-            else cell.textContent = initials;
-          }
+          } else cell.append(itemIcon(title), el('small', '', itemBadge(title)));
           return cell;
         });
         inventory.replaceChildren(...cells);

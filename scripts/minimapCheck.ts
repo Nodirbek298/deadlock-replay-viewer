@@ -23,12 +23,17 @@ export function checkMinimap() {
     src = '';
     complete = true;
     naturalWidth = 128;
+    naturalHeight = 200;
   }
   const context = {
     scale() {}, setTransform() {}, save() {}, restore() {}, clip() {}, translate() {}, lineTo() {},
     beginPath() {}, stroke() {}, fill() {}, fillRect() {},
     moveTo(x: number, y: number) { arrows.push([x, y]); },
-    drawImage(image: unknown) { if (image instanceof Portrait) portraits.push(image.src); },
+    drawImage(image: unknown, x: number, y: number, w: number, h: number) {
+      if (!(image instanceof Portrait)) return;
+      assert.deepEqual([x, y, w, h], [0, 0, 128, 128], 'crop a tall portrait to the top square');
+      portraits.push(image.src);
+    },
     createImageData(width: number, height: number) { return { data: new Uint8ClampedArray(width * height * 4) }; },
     putImageData(image: ImageData) { terrain = image.data; },
     rotate(angle: number) { if (angle === Math.PI / 4) diamonds++; },

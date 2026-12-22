@@ -67,6 +67,8 @@ body:not([data-state='loading']) #progress {
 
 /* Above the labels, which CSS2DRenderer stacks with z-indexes up to the number of heroes. */
 #viewport .damage {
+  width: 100%;
+  height: 100%;
   z-index: 100;
 }
 
@@ -365,8 +367,7 @@ body:not([data-state='ready'][data-camera='shoulder']) #crosshair {
   background: linear-gradient(to left, rgb(14 16 20 / 0.9), rgb(14 16 20 / 0));
 }
 
-.feed img,
-.feed .initials {
+.feed img {
   width: 30px;
   height: 30px;
 }
@@ -545,7 +546,7 @@ body:not([data-state='ready'][data-camera='shoulder']) #crosshair {
   filter: grayscale(1) brightness(0.36);
 }
 
-.respawn, .initials {
+.respawn {
   position: absolute;
   inset: 0;
   display: grid;
@@ -807,12 +808,10 @@ body:not([data-state='ready'][data-camera='shoulder']) #crosshair {
   object-fit: contain;
 }
 
-.trooper {
-  height: 1.85em;
+.incoming li .damage-meter img {
   width: 1.35em;
-  justify-self: center;
-  background: linear-gradient(#ffdd9f, #b04829 50%, #80261d);
-  clip-path: polygon(25% 0, 45% 12%, 75% 0, 70% 55%, 100% 72%, 100% 100%, 0 100%, 0 72%, 30% 55%);
+  height: 1.35em;
+  flex: none;
 }
 
 .damage-meter {
@@ -1649,14 +1648,28 @@ body[data-camera='orbit'] .ammo::before, body[data-camera='orbit'] .ammo::after 
   }
 
   .inventory {
-    display: none;
+    --slot: clamp(16px, 5vh, 24px);
+    grid-template-columns: repeat(6, var(--slot));
+    grid-auto-rows: var(--slot);
+    gap: 2px;
+  }
+
+  .inventory .item {
+    font-size: 9px;
+    border-width: 1px;
+  }
+
+  .item small {
+    font-size: 7px;
+    padding: 0 1px;
+    line-height: 1.1;
   }
 
   .bar {
     top: 42%;
     height: 25vh;
     width: 34px;
-    left: 18%;
+    left: max(150px, 18%);
   }
 
   .watching {
@@ -1666,6 +1679,20 @@ body[data-camera='orbit'] .ammo::before, body[data-camera='orbit'] .ammo::after 
 
   .incoming {
     top: 2%;
+  }
+
+  @media (max-width: 839px) {
+    .watching, .incoming {
+      top: 56px;
+    }
+  }
+
+  @media (max-width: 679px) {
+    .bar {
+      top: 31%;
+      left: 11%;
+      height: 17vh;
+    }
   }
 
   .ammo {

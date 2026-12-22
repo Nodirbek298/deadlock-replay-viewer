@@ -3,6 +3,7 @@ import type { Entity } from '@deademx/deadlock';
 
 import { abilityId, abilityIndex } from './ability.ts';
 import { HERO_NAMES } from './heroNames.ts';
+import { heroStats } from './heroStats.ts';
 import { clearCamera, recordCamera } from './zoom.ts';
 import { recordedStride } from './stride.ts';
 import { CHANNEL, DASH, DUCKED, LIGHT_MELEE, MANTLE, MELEE, MELEE_LUNGE, MELEE_WINDUP, ON_GROUND, PARRY, RELOAD, RELOAD_STEP, SLIDE, SPRINT, WINDUP, ZIPLINE } from './types.ts';
@@ -154,6 +155,7 @@ interface TrackBuilder {
   ang: number[];
   view: number[];
   camera: CameraTrack;
+  stats: ReturnType<typeof heroStats>;
   motion: number[];
   stridePhase: number[];
   health: number[];
@@ -386,6 +388,7 @@ export const deademParser: ReplayParser = {
             ang: new Array(n * 2).fill(0),
             view: new Array(n * 3).fill(0),
             camera: {},
+            stats: heroStats(),
             motion: new Array(n * 4).fill(0),
             stridePhase: new Array(n).fill(0),
             health: new Array(n).fill(0),
@@ -457,14 +460,17 @@ export const deademParser: ReplayParser = {
             && track.airJump(ability, n)) track.airJumps.push(n);
           const slot = ability.getField<number>('m_eAbilitySlot');
           if (slot === 42 && findWeapon) weapon = ability;
-          if (slot !== undefined && slot >= 0 && slot <= 7) {
+          const signature = slot !== undefined && slot >= 0 && slot <= 7;
+          if (signature || (slot === 30 && ability.class.name === 'CCitadel_Ability_ZipLine_Boost')) {
+            recordCooldown(track.cooldowns, ability, n * TICKS_PER_SAMPLE, now, dt / TICKS_PER_SAMPLE);
+          }
+          if (signature) {
             const rank = ability.getField<number>('m_nUpgradeInfo');
             if (rank !== undefined && slot % 2 === 0) {
               const bit = 1 << (slot / 2);
               track.knownSlots |= bit;
               if (rank & 0x10000) unlocked |= bit;
             }
-            recordCooldown(track.cooldowns, ability, n * TICKS_PER_SAMPLE, now, dt / TICKS_PER_SAMPLE);
             const field = ability.class.name === 'CCitadel_Werewolf_Transformation' ? 'm_bIsTransformed'
               : ability.class.name === 'CCitadel_Ability_Priest_WeaponSwap' ? 'm_bToggleState' : undefined;
             if (field) {
@@ -479,6 +485,7 @@ export const deademParser: ReplayParser = {
         if (windup?.getField('m_bInCastDelay')) moves |= WINDUP;
         if (channel?.getField('m_bChanneling')) moves |= CHANNEL;
         const clip = weapon?.getField<number>('m_iClip') ?? NaN;
+        track.stats.record(controller, n * TICKS_PER_SAMPLE, clip, weapon?.getField<number>('m_flAmmoFrac'));
         track.ammo.push(alive && Number.isInteger(clip) && clip >= 0 && clip <= 32767 ? clip : -1);
         if (alive && weapon?.getField('m_bInReload')) {
           moves |= RELOAD;
@@ -604,6 +611,12 @@ export const deademParser: ReplayParser = {
 
     parser.registerPostInterceptor(InterceptorStage.DEMO_PACKET, () => {
       while (clock.length * TICKS_PER_SAMPLE <= tick) sample();
+      // Purchases can arrive between movement samples.
+      if (tick % TICKS_PER_SAMPLE) {
+        for (const controller of demo.getEntitiesByClassName('CCitadelPlayerController')) {
+          trackByController.get(controller.index)?.stats.record(controller, tick);
+        }
+      }
     });
 
     let bytesRead = 0;
@@ -646,13 +659,16 @@ export const deademParser: ReplayParser = {
       const nextSlot = [0, 0];
       for (const [, hero] of portraits) hero.slot = nextSlot[hero.team]++;
 
+      const match = demo.getEntitiesByClassName('CCitadelGameRulesProxy')[0]?.getField<bigint>('m_pGameRules.m_unMatchID');
       return {
+        matchId: match && match > 0n ? match.toString() : undefined,
         tickRate: demo.server.tickRate,
         ticksPerSample: TICKS_PER_SAMPLE,
         sampleCount: clock.length,
         clock: new Float32Array(clock),
         heroes: tracks.map(({ lane, knownSlots, airJump, ...track }) => ({
           ...track,
+          stats: track.stats.finish(abilityNames),
           pos: new Float32Array(track.pos),
           ang: new Float32Array(track.ang),
           view: new Float32Array(track.view),

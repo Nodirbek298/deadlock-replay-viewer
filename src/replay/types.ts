@@ -23,6 +23,16 @@ export interface Zoom {
   bias: number;
 }
 
+export interface HeroStats {
+  tick: number;
+  /** Boons shown on the HUD, starting at zero. */
+  level: number;
+  regen?: number;
+  capacity?: number;
+  /** Carried items in inventory order, keyed by internal name. */
+  items: string[];
+}
+
 export interface HeroTrack {
   player: string;
   /** m_nHeroID; names the model file in public/game/heroes/. */
@@ -39,6 +49,7 @@ export interface HeroTrack {
   view?: Float32Array;
   zoom?: Zoom[];
   camera?: CameraTrack;
+  stats?: HeroStats[];
   /** Body yaw, forward speed, leftward speed and accumulated stride time per sample. */
   motion: Float32Array;
   /** Agreement between two native animation tracks, in 1/65536 cycles. Zero means unavailable. */
@@ -138,6 +149,7 @@ export interface Objective {
 
 /** Sample i describes the game at tick i * ticksPerSample. */
 export interface Replay {
+  matchId?: string;
   tickRate: number;
   ticksPerSample: number;
   sampleCount: number;

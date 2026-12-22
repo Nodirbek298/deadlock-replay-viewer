@@ -1,5 +1,30 @@
 import { formatClock } from './sample.ts';
-import type { Replay } from './types.ts';
+import { firstAtOrAfter } from './timeline.ts';
+import type { Fight } from './fights.ts';
+import type { Kill, Objective, Replay } from './types.ts';
+
+export type ReplayEvent =
+  | { tick: number; kill: Kill }
+  | { tick: number; fight: Fight }
+  | { tick: number; objective: Objective };
+
+export function replayEvents(replay: Replay, fights: Fight[], filter: string, hero: number) {
+  const events: ReplayEvent[] = [];
+  if (filter === 'kill' || filter === 'all') {
+    for (const kill of replay.kills) {
+      if (filter === 'all' || hero < 0 || kill.killer === hero || kill.victim === hero) events.push({ tick: kill.tick, kill });
+    }
+  }
+  if (filter === 'fight' || filter === 'all') {
+    for (const fight of fights) events.push({ tick: fight.startTick, fight });
+  }
+  if (filter === 'objective' || filter === 'all') {
+    for (const objective of replay.objectives) {
+      if (objective.destroyedTick !== null) events.push({ tick: objective.destroyedTick, objective });
+    }
+  }
+  return events.sort((a, b) => a.tick - b.tick);
+}
 
 export class Playback {
   readonly replay: Replay;
@@ -26,6 +51,11 @@ export class Playback {
     if (this.loopStart !== undefined && this.loopEnd !== undefined &&
         (this.tick < this.loopStart || this.tick > this.loopEnd)) this.clearLoop();
     if (this.tick === this.lastTick) this.playing = false;
+  }
+
+  seekEvent(events: ReplayEvent[], direction: -1 | 1) {
+    const index = direction < 0 ? firstAtOrAfter(events, this.tick) - 1 : firstAtOrAfter(events, this.tick, false);
+    if (events[index]) this.seek(events[index].tick);
   }
 
   step(direction: -1 | 1) {

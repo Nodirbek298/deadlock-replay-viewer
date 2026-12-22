@@ -3,7 +3,7 @@ import { openAsBlob } from 'node:fs';
 import * as THREE from 'three';
 import type { Entity } from '@deademx/deadlock';
 
-import { abilityIndex } from '../src/replay/ability.ts';
+import { abilityId, abilityIndex } from '../src/replay/ability.ts';
 import { deademParser, recordCooldown } from '../src/replay/deadem.ts';
 import { findFights } from '../src/replay/fights.ts';
 import { Playback } from '../src/replay/playback.ts';
@@ -35,6 +35,9 @@ import { checkShoulder } from './shoulderCheck.ts';
 import { checkMinimap } from './minimapCheck.ts';
 import { checkCamera } from './cameraCheck.ts';
 import { checkDashTrails } from './dashTrailsCheck.ts';
+import { switchPlayer } from '../src/replay/spectator.ts';
+import { checkTransport } from './transportCheck.ts';
+import { checkHeroStats } from './heroStatsCheck.ts';
 import { checkAirJumps } from './airJumpCheck.ts';
 import { checkDashTiming } from './dashTimingCheck.ts';
 import { checkModels, checkSeeks } from './poses.ts';
@@ -306,6 +309,15 @@ checkMinimap();
 checkCamera();
 checkDashTiming();
 checkAirJumps();
+checkHeroStats();
+checkTransport();
+const lineup = [{ ...hero, team: 0, slot: 1 }, { ...hero, team: 1, slot: 0 }, { ...hero, team: 0, slot: 0 }];
+assert.equal(switchPlayer(lineup, -1, 'next'), 2);
+assert.equal(switchPlayer(lineup, 2, 'previous'), 0);
+assert.equal(switchPlayer(lineup, 0, 'next'), 2);
+assert.equal(switchPlayer(lineup, 0, 'team'), 1, 'short roster falls back to its first player');
+assert.equal(switchPlayer(lineup, 1, 'team'), 2);
+assert.equal(switchPlayer(lineup, 1, 'next'), 1, 'a lone player stays selected');
 checkDashTrails();
 await checkTroopers();
 const timeline = heroTimeline({ ...synthetic, casts: events }, 0);
@@ -433,6 +445,14 @@ abilityFields.m_flChargeRechargeEnd = abilityFields.m_flCooldownEnd = 0;
 recordCooldown(timers, abilityEntity, 128, 52, 1 / 64);
 assert.equal(lastAtOrBefore(timers[123], 129)?.ready, 128, 'a reset cancels the timer');
 assert.equal(lastAtOrBefore(timers[123], 63)?.ready, 320, 'rewind restores the original deadline');
+
+const boostId = abilityId('citadel_ability_zipline_boost');
+assert.equal(boostId, 875395762);
+Object.assign(abilityFields, { m_nSubclassID: boostId, m_flCooldownStart: 48.1875, m_flCooldownEnd: 408.1875 });
+recordCooldown(timers, abilityEntity, 1036, 64.34375, 1 / 64);
+for (const [tick, seconds] of [[1037, 344], [2125, 327], [5152, 280], [1037, 344]]) {
+  assert.equal(Math.ceil((lastAtOrBefore(timers[boostId], tick)!.ready - tick) / 64), seconds);
+}
 
 const prefix = 'CBodyComponent.m_animationController.';
 const fields = new Map<string, unknown>([
@@ -650,6 +670,11 @@ assert.deepEqual(taken(8).map((r) => [r.kind, r.count, r.damage]), [
 ]);
 assert.equal(taken(9), taken(11), 'preserve last life until respawn');
 assert.deepEqual(taken(12), [], 'new life');
+assert.deepEqual(taken(8, 'previous'), [], 'first life has no preceding life');
+assert.equal(taken(12, 'previous')[0].damage, 12, 'previous life ends before respawn');
+assert.equal(taken(12, 'match').length, 4);
+assert.deepEqual(taken(8 + 30 * synthetic.tickRate, 'recent'), [], 'recent window expires');
+assert.equal(taken(7, 'recent')[0].damage, 12, 'recent window rewinds');
 assert.equal(taken(7)[0].damage, 12, 'rewind and aggregate same-tick hits');
 const damageAt = damageTimeline({ ...synthetic, heroes: [hero, hero], hits: [
   hit, { ...hit, tick: 4, damage: 7 }, { ...hit, tick: 8, damage: 40 },

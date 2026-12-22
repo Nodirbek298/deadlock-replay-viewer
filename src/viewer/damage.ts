@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 
-import { firstAtOrAfter, lastAtOrBefore } from '../replay/timeline.ts';
+import { firstAtOrAfter } from '../replay/timeline.ts';
 import type { Hit, IncomingDamage, Replay } from '../replay/types.ts';
 import { hitPosition } from './hits.ts';
 
@@ -8,19 +8,24 @@ export interface DamageSource extends IncomingDamage {
   count: number;
 }
 
+export type DamagePeriod = 'life' | 'previous' | 'recent' | 'match';
+
 export function damageTaken(replay: Replay, victim: number) {
   const hits = replay.incoming?.filter((hit) => hit.victim === victim) ?? [];
   const { health } = replay.heroes[victim];
-  const lives: { tick: number }[] = [];
+  const lives = health[0] ? [{ tick: 0 }] : [];
   for (let i = 1; i < health.length; i++) {
     if (!health[i - 1] && health[i]) lives.push({ tick: i * replay.ticksPerSample });
   }
   let previousStart = -1;
   let previousEnd = -1;
   let rows: DamageSource[] = [];
-  return (tick: number) => {
-    const start = firstAtOrAfter(hits, lastAtOrBefore(lives, tick)?.tick ?? 0);
-    const end = firstAtOrAfter(hits, tick, false);
+  return (tick: number, period: DamagePeriod = 'life') => {
+    const life = firstAtOrAfter(lives, tick, false) - 1;
+    const since = period === 'recent' ? tick - 30 * replay.tickRate : period === 'match' ? 0
+      : lives[period === 'previous' ? life - 1 : life]?.tick ?? 0;
+    const start = firstAtOrAfter(hits, since);
+    const end = period === 'previous' ? firstAtOrAfter(hits, lives[life]?.tick ?? 0) : firstAtOrAfter(hits, tick, false);
     if (start === previousStart && end === previousEnd) return rows;
     previousStart = start;
     previousEnd = end;

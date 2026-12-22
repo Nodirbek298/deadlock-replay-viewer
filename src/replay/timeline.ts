@@ -1,9 +1,10 @@
 import { sampleHero } from './sample.ts';
 import type { HeroState } from './sample.ts';
-import { CHANNEL, LIGHT_MELEE, MELEE, MELEE_LUNGE, MELEE_WINDUP, RELOAD, RELOAD_STEP, WINDUP } from './types.ts';
+import { CHANNEL, DASH, LIGHT_MELEE, MELEE, MELEE_LUNGE, MELEE_WINDUP, ON_GROUND, RELOAD, RELOAD_STEP, SLIDE, WINDUP, ZIPLINE } from './types.ts';
 import type { Replay, Shot, Unit } from './types.ts';
 
 const DEATH_SECONDS = 3;
+const yawDelta = (from: number, to: number) => ((to - from + 540) % 360) - 180;
 
 interface Melee {
   tick: number;
@@ -118,12 +119,31 @@ export function heroTimeline(replay: Replay, index: number) {
   const reloads: { tick: number; end: number; steps: number[] }[] = [];
   let nextMelee = 0;
   const dt = ticksPerSample / tickRate;
-  const { moves, health } = hero;
+  const { moves, health, motion, pos, ang, view } = hero;
+  const turns = new Map<number, number>();
+  // Dash and slide can rotate the pawn by half a turn in one sample while the camera barely moves.
+  const spreadTurn = (i: number) => {
+    const delta = yawDelta(motion[i * 4 - 4], motion[i * 4]);
+    if (Math.abs(delta) < 45 || Math.abs(yawDelta(ang[i * 2 - 1], ang[i * 2 + 1])) >= 10) return;
+    if (view && Math.abs(yawDelta(view[i * 3 - 2], view[i * 3 + 1])) >= 10) return;
+    for (let j = i - 3; j <= i + 2; j++) {
+      if (!health[j] || !(moves[j] & ON_GROUND) || (moves[j] & ZIPLINE)) return;
+      if (j === i - 3) continue;
+      if (j !== i && Math.sign(delta) * yawDelta(motion[j * 4 - 4], motion[j * 4]) >= 45) return;
+      const k = j * 3;
+      if (Math.hypot(pos[k] - pos[k - 3], pos[k + 1] - pos[k - 2], pos[k + 2] - pos[k - 1]) > 64) return;
+    }
+    for (const [k, weight] of [0.125, 0.375, -0.375, -0.125].entries()) {
+      const j = i - 2 + k;
+      turns.set(j, (turns.get(j) ?? 0) + delta * weight);
+    }
+  };
   for (let i = 0; i < moves.length; i++) {
     if (!health[i]) {
       if (health[i - 1]) deaths.push({ tick: i * ticksPerSample });
       continue;
     }
+    if ((moves[i] | moves[i - 1]) & (DASH | SLIDE)) spreadTurn(i);
     if ((moves[i] & RELOAD) && !(health[i - 1] && (moves[i - 1] & RELOAD))) {
       let end = i + 1;
       const steps = [i * ticksPerSample];
@@ -202,7 +222,12 @@ export function heroTimeline(replay: Replay, index: number) {
     }
     pose.seconds = pose.sample * ticksPerSample / tickRate;
     pose.pitch = state.pitch;
-    pose.turn = ((state.yaw - state.bodyYaw + 540) % 360) - 180;
+    if (state.health && turns.size) {
+      const a = Math.floor(pose.sample);
+      const t = pose.sample - a;
+      state.bodyYaw += (turns.get(a) ?? 0) * (1 - t) + (turns.get(a + 1) ?? 0) * t;
+    }
+    pose.turn = yawDelta(state.bodyYaw, state.yaw);
     const rocket = cast && lastAtOrBefore(cast.launches, tick);
     pose.sinceRocket = rocket ? (tick - rocket.tick) / tickRate : Infinity;
     pose.sinceShot = shot ? (tick - shot.tick) / tickRate : Infinity;

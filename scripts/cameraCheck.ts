@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
 
+import { sampleHero } from '../src/replay/sample.ts';
+import { DASH, ON_GROUND, SLIDE, ZIPLINE } from '../src/replay/types.ts';
 import { heroTimeline } from '../src/replay/timeline.ts';
 import { cameraAt, recordCamera, verticalFov } from '../src/replay/zoom.ts';
 import type { CameraTrack, HeroTrack, Replay } from '../src/replay/types.ts';
@@ -28,6 +30,42 @@ export function checkCamera() {
       [300 * anchor, 300 * anchor + 100, 300 * anchor + 200, 10 * anchor, 10 * anchor + 5, 12 * anchor]);
     assert.deepEqual([state.health, state.maxHealth, state.souls], [health[sample], 120 + sample, 50 * sample]);
     assert.equal(pose.sinceDeath, tick === 44 ? 0 : tick >= 8 && tick < 32 ? (tick - 8) / 8 : Infinity);
+  }
+
+  const moving = {
+    ...hero, health: new Uint16Array(n).fill(100), moves: new Uint16Array(n).fill(ON_GROUND),
+    pos: Float32Array.from({ length: n * 3 }, (_, i) => i * 2),
+    ang: new Float32Array(n * 2), motion: Float32Array.from({ length: n * 4 }, (_, i) => i % 4 ? 0 : i < 20 ? 130 : -130),
+  };
+  const turnReplay = { ...replay, heroes: [moving], ticksPerSample: 2, tickRate: 64 };
+  const raw = {} as typeof state;
+  for (const action of [DASH, SLIDE]) {
+    moving.moves[5] = ON_GROUND | action;
+    const turn = heroTimeline(turnReplay, 0);
+    for (const [tick, expected] of [[10, -167.5], [4, 130], [6, 142.5], [14, -130], [9, 180], [8, 167.5], [10, -167.5]]) {
+      turn.update(tick);
+      sampleHero(turnReplay, moving, tick, raw);
+      const { bodyYaw, ...rest } = turn.state;
+      assert.deepEqual({ ...rest, bodyYaw: raw.bodyYaw }, raw, 'rendered turns preserve position, aim and camera');
+      assert.equal(turn.pose.turn, ((raw.yaw - bodyYaw + 540) % 360) - 180);
+      assert.equal(bodyYaw, expected, 'smooth across the signed angle boundary on every seek');
+    }
+  }
+  for (const flag of [0, ZIPLINE]) {
+    moving.moves[4] = flag;
+    const turn = heroTimeline(turnReplay, 0);
+    turn.update(10);
+    assert.equal(turn.state.bodyYaw, -130, 'leave airborne and zipline transitions alone');
+  }
+
+  moving.moves[4] = ON_GROUND;
+  for (const [array, index, value] of [[moving.pos, 15, 500], [moving.health, 4, 0], [moving.ang, 11, 90]] as const) {
+    const saved = array[index];
+    array[index] = value;
+    const turn = heroTimeline(turnReplay, 0);
+    turn.update(10);
+    assert.equal(turn.state.bodyYaw, -130, 'do not blend teleports, respawns or active aim turns');
+    array[index] = saved;
   }
 
   const camera: CameraTrack = {};

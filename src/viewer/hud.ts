@@ -37,7 +37,7 @@ const el = <K extends keyof HTMLElementTagNameMap>(tag: K, className = '', text 
 
 /** The top bar, kill feed and followed hero's panel, drawn into `root`. */
 export function createHud(root: HTMLElement, replay: Replay, onSelect: (hero: number) => void,
-  onSpectate: (action: SpectatorAction) => void) {
+  onSpectate: (action: SpectatorAction) => void, requestDraw: () => void) {
   const state = {} as HeroState;
   const { heroes, tickRate, ticksPerSample, sampleCount } = replay;
 
@@ -257,6 +257,7 @@ export function createHud(root: HTMLElement, replay: Replay, onSelect: (hero: nu
   Promise.all([heroInfo, labelsReady]).then(([loadedInfo]) => {
     info = loadedInfo;
     if (shown >= 0) showHero(shown);
+    requestDraw();
   });
 
   return {

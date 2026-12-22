@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { Playback, replayEvents } from '../src/replay/playback.ts';
 import type { Fight } from '../src/replay/fights.ts';
 import type { Replay } from '../src/replay/types.ts';
+import { replayFrames } from '../src/viewer/frames.ts';
 
 export function checkTransport() {
   const replay = {
@@ -24,6 +25,27 @@ export function checkTransport() {
   assert.deepEqual(ticks('effect', 1), [98]);
   assert.deepEqual(ticks('effect', 2), [52]);
   assert.deepEqual(ticks('all', 0), [20, 40, 40, 52, 80, 98, 120, 130]);
+  const frames: FrameRequestCallback[] = [];
+  let playing = false;
+  const repaint = replayFrames((now) => {
+    if (now === 2) repaint();
+    return playing;
+  }, render => frames.push(render));
+  repaint();
+  repaint();
+  assert.equal(frames.length, 1, 'combine duplicate redraws');
+  frames.shift()!(1);
+  assert.equal(frames.length, 0, 'no idle redraws');
+  repaint();
+  frames.shift()!(2);
+  assert.equal(frames.length, 1, 'orbit damping can request another frame during a paused draw');
+  playing = true;
+  frames.shift()!(3);
+  assert.equal(frames.length, 1, 'playback continues');
+  playing = false;
+  frames.shift()!(4);
+  assert.equal(frames.length, 0, 'pause settles after the last frame');
+
   const player = new Playback(replay);
   const all = events('all');
   player.seekEvent(all, -1);

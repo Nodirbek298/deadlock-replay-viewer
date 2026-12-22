@@ -13,6 +13,7 @@ import type { SpectatorAction } from './replay/spectator.ts';
 import { createReplayAudio } from './viewer/audio.ts';
 import { createRecording } from './viewer/recording.ts';
 import { labelFor, labelsReady } from './viewer/labels.ts';
+import { replayFrames } from './viewer/frames.ts';
 import { createHud } from './viewer/hud.ts';
 import { createMinimap, minimapHeroAt } from './viewer/minimap.ts';
 import { createView, teamColor } from './viewer/scene.ts';
@@ -67,6 +68,7 @@ let drawMinimap: ReturnType<typeof createMinimap> | undefined;
 let drawHud: ReturnType<typeof createHud> | undefined;
 let selected = -1;
 let shoulder = true;
+const requestDraw = replayFrames(frame);
 
 const el = (tag: string, text = '') => Object.assign(document.createElement(tag), { textContent: text });
 
@@ -115,16 +117,17 @@ function start(replay: Replay) {
   // The canvas must be laid out before the minimap reads its size.
   document.body.dataset.state = 'ready';
   fights = findFights(replay);
-  view = createView(viewport, replay, fights, select);
+  view = createView(viewport, replay, fights, select, requestDraw);
   view.setMap(map);
   view.setShoulder(shoulder);
   cameraButton.hidden = true;
-  drawMinimap = createMinimap(minimap, replay, fights);
-  drawHud = createHud(hud, replay, select, spectate);
+  drawMinimap = createMinimap(minimap, replay, fights, requestDraw);
+  drawHud = createHud(hud, replay, select, spectate, requestDraw);
   $('match-id').textContent = replay.matchId ? 'Match ' + replay.matchId : '';
   buildMarkers();
   updateReview(playback);
   playback.toggle();
+  requestDraw();
 }
 
 loadMap().then((loaded) => {
@@ -208,6 +211,7 @@ function setShoulder(next: boolean) {
 }
 
 function setMapView(open: boolean) {
+  requestDraw();
   document.body.toggleAttribute('data-map', open);
   mapButton.textContent = open ? 'Close Map' : 'Map View';
   mapButton.setAttribute('aria-expanded', String(open));
@@ -253,8 +257,7 @@ function updateReview(player: Playback) {
 }
 
 function frame(now: number) {
-  requestAnimationFrame(frame);
-  if (!playback || !view || !drawMinimap) return;
+  if (!playback || !view || !drawMinimap) return false;
 
   const from = playback.tick;
   const rate = Number(speed.value);
@@ -262,16 +265,21 @@ function frame(now: number) {
   scrub.value = String(playback.reviewTick);
   playButton.classList.toggle('playing', playback.playing);
   scrub.style.setProperty('--progress', playback.tick / Math.max(1, playback.lastTick) * 100 + '%');
-  view.update(tick);
+  view.update(tick, playback.playing);
   if (recording) recording.update(playback, from, rate, volume.valueAsNumber / 100, audioStart.valueAsNumber);
   else if (volume.valueAsNumber) audio.update(playback, selected, from, view.listener);
-  if (document.body.hasAttribute('data-clean')) return;
-  updateReview(playback);
-  drawMinimap(tick, selected, map?.userData.snow?.image);
-  clock.textContent = `${playback.clockAt(tick)} / ${playback.clockAt(playback.lastTick)}`;
-  drawHud?.update(tick, selected);
+  if (!document.body.hasAttribute('data-clean')) {
+    updateReview(playback);
+    drawMinimap(tick, selected, map?.userData.snow?.image);
+    clock.textContent = `${playback.clockAt(tick)} / ${playback.clockAt(playback.lastTick)}`;
+    drawHud?.update(tick, selected);
+  }
+  return playback.playing;
 }
-requestAnimationFrame(frame);
+
+for (const event of ['click', 'input', 'change', 'toggle']) {
+  document.addEventListener(event, requestDraw, true);
+}
 
 const shortcuts = new Map<string, () => void>();
 function bind(id: string, code: string, action: () => void) {
@@ -385,7 +393,7 @@ document.addEventListener('visibilitychange', () => {
   if (document.hidden) {
     audio.reset();
     recording?.pause();
-  }
+  } else requestDraw();
 });
 
 playButton.addEventListener('click', () => playback?.toggle());
@@ -410,6 +418,7 @@ addEventListener('drop', (event) => {
 addEventListener('keydown', (event) => {
   if (!playback || event.ctrlKey || event.altKey || event.metaKey) return;
   if (event.target === audioStart) return;
+  requestDraw();
   const action = shortcuts.get(event.code);
   if (action) {
     event.preventDefault();

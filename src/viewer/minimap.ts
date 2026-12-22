@@ -64,12 +64,13 @@ export function minimapHeroAt(
 const laneColor = (team: number) => team === 0 ? '#f5bd5d' : team === 1 ? '#648cff' : teamColor(team);
 
 /** Returns a draw function for a top-down view with north (+Y) up. */
-export function createMinimap(canvas: HTMLCanvasElement, replay: Replay, fights: Fight[]) {
+export function createMinimap(canvas: HTMLCanvasElement, replay: Replay, fights: Fight[], requestDraw?: () => void) {
   let size = 0;
   let surface: MapHeight | undefined;
   const ctx = canvas.getContext('2d')!;
   const state = {} as HeroState;
   const icons = replay.heroes.map(({ heroId }) => heroImage(heroId, '', true));
+  if (requestDraw) for (const icon of icons) icon.onload = requestDraw;
 
   const px = (x: number) => mapX(x) * size;
   const py = (y: number) => mapY(y) * size;

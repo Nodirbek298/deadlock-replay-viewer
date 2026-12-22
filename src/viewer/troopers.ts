@@ -32,9 +32,12 @@ export function trooperDrop(parent: THREE.Object3D, trace: ReturnType<typeof cre
 }
 
 /** Lane troopers, each drawn while it lives and reused for later ones once it dies. */
-export function createTroopers(replay: Replay, parent: THREE.Object3D) {
+export function createTroopers(replay: Replay, parent: THREE.Object3D, requestDraw: () => void) {
   const factories: ((() => TrooperModel) | null)[] = [null, null];
-  Promise.all([trooperFactory(0), trooperFactory(1)]).then((loaded) => factories.splice(0, 2, ...loaded));
+  Promise.all([trooperFactory(0), trooperFactory(1)]).then((loaded) => {
+    factories.splice(0, 2, ...loaded);
+    requestDraw();
+  });
 
   const free: Trooper[][] = [[], []];
   const active = new Map<number, Trooper>();

@@ -90,7 +90,8 @@ const objectiveModelName = ({ kind, team }: Objective) => {
   return name.endsWith('_') ? name + (TEAM_SUFFIX[team] ?? TEAM_SUFFIX[0]) : name;
 };
 
-export function createView(container: HTMLElement, replay: Replay, fights: Fight[], onSelect: (hero: number) => void) {
+export function createView(container: HTMLElement, replay: Replay, fights: Fight[], onSelect: (hero: number) => void,
+  requestDraw: () => void) {
   const renderer = new THREE.WebGLRenderer();
   renderer.setPixelRatio(Math.min(devicePixelRatio, MAX_PIXEL_RATIO));
   renderer.toneMapping = THREE.ACESFilmicToneMapping;
@@ -161,6 +162,7 @@ export function createView(container: HTMLElement, replay: Replay, fights: Fight
 
   const controls = new OrbitControls(camera, renderer.domElement);
   controls.enableDamping = true;
+  controls.addEventListener('change', requestDraw);
   controls.minDistance = 200;
   controls.maxDistance = 60000;
   controls.maxPolarAngle = Math.PI / 2 - 0.02;
@@ -221,6 +223,7 @@ export function createView(container: HTMLElement, replay: Replay, fights: Fight
       block.visible = false;
       group.add(model.object);
       objectiveModels.set(group, model);
+      requestDraw();
     });
     return { group, ring };
   });
@@ -290,11 +293,12 @@ export function createView(container: HTMLElement, replay: Replay, fights: Fight
       capsule.visible = false;
       group.add(model.object);
       entry.model = model;
+      requestDraw();
     });
     return entry;
   });
 
-  const troopers = createTroopers(replay, world);
+  const troopers = createTroopers(replay, world, requestDraw);
   const frustum = new THREE.Frustum();
   const projection = new THREE.Matrix4();
   const spot = new THREE.Vector3();
@@ -345,6 +349,7 @@ export function createView(container: HTMLElement, replay: Replay, fights: Fight
     shots.setResolution(clientWidth, clientHeight);
     camera.aspect = clientWidth / clientHeight;
     camera.updateProjectionMatrix();
+    requestDraw();
   });
   resize.observe(container);
 
@@ -426,7 +431,9 @@ export function createView(container: HTMLElement, replay: Replay, fights: Fight
       return { x, y: -z, z: y, rightX: m[0], rightY: -m[2] };
     },
 
-    update(tick: number) {
+    update(tick: number, playing: boolean) {
+      const best = Math.min(devicePixelRatio, MAX_PIXEL_RATIO);
+      if (!playing && renderer.getPixelRatio() !== best) setResolution(best);
       const started = performance.now();
       const seconds = tick / replay.tickRate;
       const close = followed >= 0 && shoulder;
@@ -442,11 +449,11 @@ export function createView(container: HTMLElement, replay: Replay, fights: Fight
         group.rotation.z = THREE.MathUtils.degToRad(state.bodyYaw);
         vitals.update(state);
 
-        const shown = cast && tick - cast.tick < CAST_SECONDS * replay.tickRate ? cast.ability : '';
+        const shown = cast && tick - cast.tick < CAST_SECONDS * replay.tickRate ? labelFor(cast.ability) : '';
         if (shown !== entry.shownCast) {
           entry.shownCast = shown;
           entry.cast.hidden = !shown;
-          if (shown) entry.cast.textContent = labelFor(shown);
+          if (shown) entry.cast.textContent = shown;
         }
       }
 
@@ -517,10 +524,11 @@ export function createView(container: HTMLElement, replay: Replay, fights: Fight
       sun.target.position.copy(focus);
       sun.position.copy(sun.target.position).addScaledVector(sunDirection, 15000);
 
-      renderer.shadowMap.needsUpdate = frame++ % 2 === 0;
+      renderer.shadowMap.needsUpdate = !playing || frame++ % 2 === 0;
       composer.render();
       labelRenderer.render(labels, camera);
-      adaptResolution(started);
+      if (playing) adaptResolution(started);
+      else lastFrame = slowFrames = fastFrames = 0;
     },
 
     setOverlays(visible: boolean) {
@@ -555,6 +563,7 @@ export function createView(container: HTMLElement, replay: Replay, fights: Fight
 
     /** Shows a map in replay coordinates in place of the placeholder ground, or the placeholder for null. */
     setMap(map: THREE.Object3D | null) {
+      if (!disposed) requestDraw();
       if (currentMap) world.remove(currentMap);
       currentMap = map;
       streetLamps.value = map?.userData.lamps ?? null;
@@ -590,6 +599,7 @@ export function createView(container: HTMLElement, replay: Replay, fights: Fight
       disposed = true;
       this.setMap(null);
       resize.disconnect();
+      controls.removeEventListener('change', requestDraw);
       controls.dispose();
       composer.dispose();
       environment.dispose();

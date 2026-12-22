@@ -45,7 +45,7 @@ A 3D viewer for Deadlock `.dem` replay files that runs entirely in the browser. 
 | `H` | Hide the HUD and map overlays. Tap the view or press H to restore them. |
 | `Esc` | Close Review, restore the HUD or release the followed hero |
 | Click a timeline marker | Jump to three seconds before the event |
-| Event arrows | Seek to the next or previous matching event. Kill & Death follows the selected hero. All events includes every hero. |
+| Event arrows | Seek to the next or previous matching event. Kill & Death follows the selected hero. Effects finds recorded links and debuffs involving that hero. All events includes every hero. |
 
 The demos tested contain sound events without playable samples. To hear the original mix, attach your own recording of the match. The recording replaces generated effects until you remove it or open another replay. It follows playback speed, pauses, seeks and loops. Outside its recorded interval the viewer stays silent. The audio stays on your device and follows the perspective of the recording when you switch heroes.
 

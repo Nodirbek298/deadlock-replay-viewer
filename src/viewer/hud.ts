@@ -9,6 +9,7 @@ import type { Cooldown, ParticleLink, Replay } from '../replay/types.ts';
 import { damageTaken } from './damage.ts';
 import type { DamagePeriod, DamageSource } from './damage.ts';
 import { abilityImage, damageImage, heroImage } from './icons.ts';
+import { labelFor, labelsReady } from './labels.ts';
 import { teamColor } from './scene.ts';
 import { formatSouls } from './vitals.ts';
 
@@ -25,7 +26,6 @@ const json = <T>(url: string, fallback: T): Promise<T> =>
     .then((response) => (response.ok ? response.json() : fallback))
     .catch(() => fallback);
 const heroInfo = json<Record<string, HeroInfo>>('game/heroes.json', {});
-const abilityNames = json<Record<string, string>>('game/abilities.json', {});
 const BOOST = abilityId('citadel_ability_zipline_boost');
 
 const TEAM_NAMES = ['Hidden King', 'Archmother'];
@@ -210,8 +210,6 @@ export function createHud(root: HTMLElement, replay: Replay, onSelect: (hero: nu
   root.replaceChildren(top, feed, panel, incoming);
 
   let info: Record<string, HeroInfo> = {};
-  let names: Record<string, string> = {};
-  const labelFor = (key: string) => names[key] ?? key.replace(/^(citadel_)?(ability|upgrade)_/, '').replaceAll('_', ' ');
   let shown = -1;
   let lastTick = -1;
   let lastPeriod = '';
@@ -256,9 +254,8 @@ export function createHud(root: HTMLElement, replay: Replay, onSelect: (hero: nu
       indicators.push({ hits, row, timer });
     }
   };
-  Promise.all([heroInfo, abilityNames]).then(([loadedInfo, loadedNames]) => {
+  Promise.all([heroInfo, labelsReady]).then(([loadedInfo]) => {
     info = loadedInfo;
-    names = loadedNames;
     if (shown >= 0) showHero(shown);
   });
 

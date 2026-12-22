@@ -1,12 +1,13 @@
 import { formatClock } from './sample.ts';
 import { firstAtOrAfter } from './timeline.ts';
 import type { Fight } from './fights.ts';
-import type { Kill, Objective, Replay } from './types.ts';
+import type { Kill, Objective, ParticleLink, Replay } from './types.ts';
 
 export type ReplayEvent =
   | { tick: number; kill: Kill }
   | { tick: number; fight: Fight }
-  | { tick: number; objective: Objective };
+  | { tick: number; objective: Objective }
+  | { tick: number; effect: ParticleLink };
 
 export function replayEvents(replay: Replay, fights: Fight[], filter: string, hero: number) {
   const events: ReplayEvent[] = [];
@@ -21,6 +22,13 @@ export function replayEvents(replay: Replay, fights: Fight[], filter: string, he
   if (filter === 'objective' || filter === 'all') {
     for (const objective of replay.objectives) {
       if (objective.destroyedTick !== null) events.push({ tick: objective.destroyedTick, objective });
+    }
+  }
+  if (filter === 'effect' || filter === 'all') {
+    for (const effect of [...(replay.links ?? []), ...(replay.statuses ?? [])]) {
+      if (filter === 'all' || hero < 0 || effect.from === hero || effect.to === hero) {
+        events.push({ tick: effect.tick, effect });
+      }
     }
   }
   return events.sort((a, b) => a.tick - b.tick);

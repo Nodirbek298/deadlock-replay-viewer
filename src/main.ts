@@ -12,6 +12,7 @@ import { switchPlayer } from './replay/spectator.ts';
 import type { SpectatorAction } from './replay/spectator.ts';
 import { createReplayAudio } from './viewer/audio.ts';
 import { createRecording } from './viewer/recording.ts';
+import { labelFor, labelsReady } from './viewer/labels.ts';
 import { createHud } from './viewer/hud.ts';
 import { createMinimap, minimapHeroAt } from './viewer/minimap.ts';
 import { createView, teamColor } from './viewer/scene.ts';
@@ -131,6 +132,10 @@ loadMap().then((loaded) => {
   view?.setMap(map);
 });
 
+labelsReady.then(() => {
+  if (eventType.value === 'effect' || eventType.value === 'all') buildMarkers();
+});
+
 function buildMarkers() {
   const player = playback;
   if (!player) return;
@@ -138,7 +143,7 @@ function buildMarkers() {
   const lastTick = Math.max(1, player.lastTick);
   const describe = (index: number) => (heroes[index] ? `${heroes[index].hero} (${heroes[index].player})` : 'The map');
   events = replayEvents(player.replay, fights, eventType.value, selected);
-  const scope = selected >= 0 && eventType.value === 'kill' ? heroes[selected].hero : 'All heroes';
+  const scope = selected >= 0 && (eventType.value === 'kill' || eventType.value === 'effect') ? heroes[selected].hero : 'All heroes';
   eventType.title = `${scope} · ${events.length} events`;
   markers.replaceChildren(loop, ...events.map((event) => {
     const { tick } = event;
@@ -157,6 +162,13 @@ function buildMarkers() {
       const { killer, victim } = event.kill;
       button.className = 'kill';
       description = `${describe(killer)} killed ${describe(victim)}`;
+    } else if ('effect' in event) {
+      const { from, to, end, ability } = event.effect;
+      button.className = 'effect';
+      button.style.width = (100 * (end - tick) / lastTick) + '%';
+      button.style.background = teamColor(heroes[from].team);
+      description = labelFor(ability) + ' · ' + heroes[from].hero + ' → ' + heroes[to].hero +
+        ' · ' + ((end - tick) / tickRate).toFixed(2) + ' s';
     } else {
       const { team, kind } = event.objective;
       button.className = 'objective';
@@ -164,6 +176,7 @@ function buildMarkers() {
       description = `${TEAM_NAMES[team] ?? ''} ${kind} destroyed`.trim();
     }
     button.title = `${player.clockAt(tick)}  ${description}`;
+    button.setAttribute('aria-label', button.title);
     return button;
   }));
 }

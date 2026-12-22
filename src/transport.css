@@ -266,6 +266,18 @@
   height: 5px;
 }
 
+#markers .effect {
+  height: 4px;
+  bottom: 7px;
+  min-width: 3px;
+  opacity: 0.85;
+}
+
+#markers .effect:hover {
+  opacity: 1;
+  box-shadow: 0 0 0 2px var(--text);
+}
+
 #markers .objective {
   bottom: 2px;
   width: 7px;

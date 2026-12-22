@@ -18,6 +18,7 @@ import { heroTimeline } from '../replay/timeline.ts';
 import { createHeroModel, createObjectiveModel, grounded, HERO_ORDER, XRAY_ORDER } from './heroModel.ts';
 import type { HeroModel, ObjectiveModel } from './heroModel.ts';
 import { createDamageOverlay } from './damage.ts';
+import { labelFor } from './labels.ts';
 import { createHits } from './hits.ts';
 import { createDashTrails } from './dashTrails.ts';
 import { createShots } from './shots.ts';
@@ -73,11 +74,6 @@ const CHEST_HEIGHT = 110;
 const TROOPER_REACH = 150;
 // Straight pieces per zipline span.
 const CABLE_STEPS = 16;
-// Written by scripts/export-assets.mjs.
-const abilityNames: Promise<Record<string, string>> = fetch('game/abilities.json')
-  .then((response) => (response.ok ? response.json() : {}))
-  .catch(() => ({}));
-const fallbackName = (ability: string) => ability.replace(/^(citadel_ability_|ability_|upgrade_)/, '').replaceAll('_', ' ');
 
 const TEAM_SUFFIX = ['amber', 'sapphire'];
 // Files in public/game/objectives/; those ending in _ differ by team.
@@ -352,8 +348,6 @@ export function createView(container: HTMLElement, replay: Replay, fights: Fight
   });
   resize.observe(container);
 
-  let names: Record<string, string> = {};
-  abilityNames.then((loaded) => (names = loaded));
   const target = new THREE.Vector3();
   const offset = new THREE.Vector3();
   let followed = -1;
@@ -452,7 +446,7 @@ export function createView(container: HTMLElement, replay: Replay, fights: Fight
         if (shown !== entry.shownCast) {
           entry.shownCast = shown;
           entry.cast.hidden = !shown;
-          if (shown) entry.cast.textContent = names[shown] ?? fallbackName(shown);
+          if (shown) entry.cast.textContent = labelFor(shown);
         }
       }
 

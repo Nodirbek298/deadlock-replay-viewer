@@ -7,6 +7,8 @@ export function checkTransport() {
   const replay = {
     sampleCount: 101, ticksPerSample: 2, tickRate: 64,
     kills: [{ tick: 40, killer: 2, victim: 0 }, { tick: 80, killer: 1, victim: 2 }, { tick: 130, killer: -1, victim: 0 }],
+    links: [{ tick: 52, from: 0, to: 2, end: 64, ability: 'ability_life_drain' }],
+    statuses: [{ tick: 98, from: 1, to: 0, end: 129, ability: 'synth_affliction' }],
     objectives: [{ destroyedTick: 120 }, { destroyedTick: null }, { destroyedTick: 20 }],
   } as Replay;
   const fights = [{ startTick: 40 }] as Fight[];
@@ -17,7 +19,11 @@ export function checkTransport() {
   assert.deepEqual(ticks('kill', 2), [40, 80]);
   assert.deepEqual(ticks('fight'), [40]);
   assert.deepEqual(ticks('objective'), [20, 120]);
-  assert.deepEqual(ticks('all', 0), [20, 40, 40, 80, 120, 130]);
+  assert.deepEqual(ticks('effect'), [52, 98]);
+  assert.deepEqual(ticks('effect', 0), [52, 98], 'track both caster and target');
+  assert.deepEqual(ticks('effect', 1), [98]);
+  assert.deepEqual(ticks('effect', 2), [52]);
+  assert.deepEqual(ticks('all', 0), [20, 40, 40, 52, 80, 98, 120, 130]);
   const player = new Playback(replay);
   const all = events('all');
   player.seekEvent(all, -1);
@@ -26,9 +32,13 @@ export function checkTransport() {
   player.seekEvent(all, 1);
   assert.equal(player.tick, 40);
   player.seekEvent(all, 1);
-  assert.equal(player.tick, 80, 'skip simultaneous markers');
+  assert.equal(player.tick, 52, 'skip simultaneous markers');
   player.seekEvent(all, -1);
   assert.equal(player.tick, 40);
+  player.seekEvent(events('effect', 1), 1);
+  assert.equal(player.tick, 98);
+  player.seekEvent(events('effect', 0), -1);
+  assert.equal(player.tick, 52);
   assert.ok(!player.playing);
   player.toggle();
   player.seekEvent(events('kill', 0), 1);

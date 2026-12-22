@@ -28,7 +28,7 @@ import { createShots, matchImpacts } from '../src/viewer/shots.ts';
 import { checkFlights } from './flightCheck.ts';
 import { checkAudio } from './audioCheck.ts';
 import { checkRecording } from './recordingCheck.ts';
-import { checkCombatData } from './combatDataCheck.ts';
+import { checkCombatData, checkUltimate } from './combatDataCheck.ts';
 import { checkIcons } from './iconCheck.ts';
 import { checkHits } from './hitCheck.ts';
 import { checkParticles, checkLifetime } from './particleCheck.ts';
@@ -662,6 +662,7 @@ checkHits();
 checkLifetime();
 checkAudio();
 checkRecording();
+checkUltimate();
 await checkIcons();
 const hit = { tick: 2, attacker: 1, victim: 0, damage: 18 };
 const taken = damageTaken({ ...synthetic, heroes: [{ ...hero, health: Uint16Array.of(100, 50, 0, 100) }, hero], incoming: [

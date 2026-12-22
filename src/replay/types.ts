@@ -7,6 +7,14 @@ export interface Cooldown {
   duration: number;
 }
 
+export interface UltimateState extends Cooldown {
+  trained: boolean;
+  /** Remaining ticks while the game has suspended the cooldown. */
+  stopped?: number;
+  /** A temporary follow-up action occupies the ultimate slot. */
+  trigger?: boolean;
+}
+
 export type CameraTrack = Partial<Record<'back' | 'right' | 'up' | 'fov', [Zoom[], Zoom[]]>> & {
   lag?: { tick: number; context: number; until: number; speed: number; spring: number }[];
 };
@@ -80,6 +88,7 @@ export interface HeroTrack {
   signatures?: Signature[];
   /** Changes to signature cooldowns in replay ticks, keyed by ability subclass ID. */
   cooldowns?: Record<number, Cooldown[]>;
+  ultimate?: UltimateState[];
   /** Sample indices of confirmed midair launches, excluding wall jumps. */
   airJumps?: number[];
   /** Movement and combat flags per sample. */

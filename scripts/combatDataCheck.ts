@@ -1,10 +1,48 @@
 import assert from 'node:assert/strict';
+import type { Entity } from '@deademx/deadlock';
 
 import icons from '../src/viewer/iconAssets.json' with { type: 'json' };
 import { abilityId } from '../src/replay/ability.ts';
+import { recordUltimate } from '../src/replay/deadem.ts';
 import { sampleProjectile } from '../src/replay/sample.ts';
-import { lastAtOrBefore } from '../src/replay/timeline.ts';
-import type { Replay } from '../src/replay/types.ts';
+import { lastAtOrBefore, ultimateAt } from '../src/replay/timeline.ts';
+import type { Replay, UltimateState } from '../src/replay/types.ts';
+
+export function checkUltimate() {
+  const entity = (fields: Record<string, number | boolean>) =>
+    ({ class: { name: 'Ability' }, getField: (name: string) => fields[name] }) as unknown as Entity;
+  const controller = entity({
+    'm_PlayerDataGlobal.m_bUltimateTrained': true,
+    'm_PlayerDataGlobal.m_flUltimateCooldownStart': 10,
+    'm_PlayerDataGlobal.m_flUltimateCooldownEnd': 20,
+  });
+  const fields = { m_nUpgradeInfo: 0x10000, m_flCooldownStart: 10, m_flCooldownEnd: 20, m_flStoppedCooldownRemaining: 0 };
+  const ability = entity(fields);
+  const ultimate: UltimateState[] = [];
+  const at = (tick: number) => ultimateAt({ ultimate }, tick);
+  const record = (tick: number, now: number, pawn = true) =>
+    recordUltimate(ultimate, controller, pawn ? ability : undefined, tick, now, 1 / 64);
+
+  record(64, 10);
+  record(128, 11, false);
+  assert.equal(ultimate.length, 1, 'controller preserves the same cooldown during pawn loss');
+  fields.m_flStoppedCooldownRemaining = 8;
+  record(192, 12);
+  record(320, 14);
+  assert.equal(at(320)?.remaining, 512, 'suspended cooldown stays fixed');
+  fields.m_flStoppedCooldownRemaining = 0;
+  fields.m_flCooldownEnd = 23;
+  record(384, 15);
+  assert.equal(at(448)?.remaining, 448);
+  fields.m_flCooldownEnd = 0;
+  record(449, 16);
+  assert.equal(at(449)?.remaining, 0, 'cancellation clears the old timer');
+  fields.m_nUpgradeInfo = 0;
+  record(450, 16);
+  assert.equal(at(450)?.trained, false, 'a respec can lock the slot again');
+  assert.equal(at(128)?.remaining, 576, 'rewind restores the running timer');
+  assert.equal(at(63), undefined);
+}
 
 export function checkCombatData(replay: Replay) {
   const { unitHits, units, orbHits, soulAwards, soulOrbs, ticksPerSample: step, heroes } = replay;
@@ -83,6 +121,14 @@ export function checkCombatData(replay: Replay) {
     assert.ok(replay.incoming?.some((event) => event.kind === 'Patron' && event.npc === 'npc_boss_tier3'));
   }
   if (replay.matchId === '147726071') {
+    const pocket = heroes.find((hero) => hero.heroId === 50)!;
+    assert.equal(ultimateAt(pocket, 19944)?.trained, false);
+    assert.equal(ultimateAt(pocket, 19945)?.trained, true);
+    assert.equal(ultimateAt(pocket, 20386)?.remaining, 170 * 64);
+    assert.equal(ultimateAt(pocket, 48244)?.duration, 136 * 64);
+    const rem = heroes.find((hero) => hero.heroId === 79)!;
+    assert.ok(ultimateAt(rem, 76966)!.remaining > 0);
+    assert.equal(ultimateAt(rem, 76967)?.remaining, 0);
     const paige = heroes.findIndex((hero) => hero.heroId === 67);
     const life = replay.incoming!.filter((hit) => hit.victim === paige && hit.tick >= 8066 && hit.tick <= 47720);
     const totals = (hits: typeof life) => [hits.length, hits.reduce((sum, hit) => sum + hit.damage, 0)];
@@ -105,7 +151,21 @@ export function checkCombatData(replay: Replay) {
   }
   if (replay.matchId === '149213230') {
     checkSwitch(85, 1, 'ability_chessmaster_knightbuff_trigger', 9782, 10004);
+    const solomon = heroes.find((hero) => hero.heroId === 85)!;
+    checkSwitch(85, 3, 'ability_chessmaster_queen_trigger', 25690, 26508);
+    assert.equal(ultimateAt(solomon, 25690)?.remaining, 2 * 64);
+    assert.ok(ultimateAt(solomon, 26000)?.trigger);
+    assert.equal(ultimateAt(solomon, 26508)?.remaining, 240 * 64);
     const shiv = heroes.findIndex((hero) => hero.heroId === 19);
+    const at = (tick: number) => ultimateAt(heroes[shiv], tick);
+    assert.equal(at(26223)?.trained, false);
+    assert.equal(at(26224)?.trained, true);
+    assert.equal(at(37612)?.remaining, 145 * 64);
+    assert.equal(at(37638)?.remaining, 188.5 * 64);
+    assert.equal(heroes[shiv].health[38000 / step], 0);
+    assert.equal(at(38000)?.remaining, 49702 - 38000, 'cooldown continues during death');
+    assert.equal(at(49702)?.remaining, 0);
+    assert.equal(at(37611)?.remaining, 0, 'rewind before the cast');
     assert.equal(heroes[shiv].signatures?.[0].name, 'citadel_ability_shiv_dagger');
     const strikes = unitHits.filter((hit) => hit.attacker === shiv && hit.tick >= 5111 && hit.tick <= 5146);
     assert.deepEqual(strikes.map((hit) => [hit.tick, hit.damage]), [[5111, 63], [5146, 64]]);

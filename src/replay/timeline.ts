@@ -1,7 +1,7 @@
 import { sampleHero } from './sample.ts';
 import type { HeroState } from './sample.ts';
 import { CHANNEL, DASH, LIGHT_MELEE, MELEE, MELEE_LUNGE, MELEE_WINDUP, ON_GROUND, RELOAD, RELOAD_STEP, SLIDE, WINDUP, ZIPLINE } from './types.ts';
-import type { Replay, Shot, Unit } from './types.ts';
+import type { HeroTrack, Replay, Shot, Unit } from './types.ts';
 
 const DEATH_SECONDS = 3;
 const yawDelta = (from: number, to: number) => ((to - from + 540) % 360) - 180;
@@ -54,6 +54,14 @@ export function firstAtOrAfter(events: readonly { tick: number }[], tick: number
 
 export function lastAtOrBefore<T extends { tick: number }>(events: readonly T[], tick: number): T | undefined {
   return events[firstAtOrAfter(events, tick, false) - 1];
+}
+
+/** Cooldown values are in replay ticks. A dead hero's timer can still run. */
+export function ultimateAt(hero: Pick<HeroTrack, 'ultimate'>, tick: number) {
+  const state = hero.ultimate && lastAtOrBefore(hero.ultimate, tick);
+  if (!state) return undefined;
+  const remaining = state.trained ? state.stopped ?? Math.max(0, state.ready - tick) : 0;
+  return { trained: state.trained, remaining, duration: remaining > 0 ? state.duration : 0, trigger: !!state.trigger };
 }
 
 export function trooperFire(replay: Replay) {

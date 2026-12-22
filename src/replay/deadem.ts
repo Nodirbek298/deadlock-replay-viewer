@@ -10,7 +10,7 @@ import { clearCamera, recordCamera } from './zoom.ts';
 import { movementSound } from './soundEvents.ts';
 import { recordedStride } from './stride.ts';
 import { CHANNEL, DASH, DUCKED, LIGHT_MELEE, MANTLE, MELEE, MELEE_LUNGE, MELEE_WINDUP, ON_GROUND, PARRY, RELOAD, RELOAD_STEP, SLIDE, SPRINT, WINDUP, ZIPLINE } from './types.ts';
-import type { CameraTrack, Cast, Cooldown, Hit, IncomingDamage, Kill, MovementSound, Objective, OrbHit, Projectile, Replay, ReplayParser, Shot, Signature, SoulAward, SoulOrb, Team, Unit, UnitHit, Zipline } from './types.ts';
+import type { CameraTrack, Cast, Cooldown, Hit, IncomingDamage, Kill, MovementSound, Objective, OrbHit, Projectile, Replay, ReplayParser, Shot, Signature, SoulAward, SoulOrb, Team, UltimateState, Unit, UnitHit, Zipline } from './types.ts';
 
 // 32 samples per second at the 64-tick server rate; the viewer interpolates between them.
 const TICKS_PER_SAMPLE = 2;
@@ -139,9 +139,7 @@ const EF_NODRAW = 32;
 
 const toTeam = (teamNum: number | undefined): Team => (teamNum === 2 ? 0 : teamNum === 3 ? 1 : -1);
 
-export function recordCooldown(timers: Record<number, Cooldown[]>, ability: Entity, tick: number, now: number, interval: number) {
-  const id = ability.getField<number>('m_nSubclassID');
-  if (!id || !(interval > 0)) return;
+function abilityCooldown(ability: Entity) {
   let end = ability.getField<number>('m_flCooldownEnd');
   let start = ability.getField<number>('m_flCooldownStart');
   if (end === undefined || start === undefined) return;
@@ -151,6 +149,15 @@ export function recordCooldown(timers: Record<number, Cooldown[]>, ability: Enti
     end = recharge;
   }
   if (!Number.isFinite(end) || !Number.isFinite(start)) return;
+  return { start, end };
+}
+
+export function recordCooldown(timers: Record<number, Cooldown[]>, ability: Entity, tick: number, now: number, interval: number) {
+  const id = ability.getField<number>('m_nSubclassID');
+  if (!id || !(interval > 0)) return;
+  const window = abilityCooldown(ability);
+  if (!window) return;
+  const { start, end } = window;
   const previous = timers[id]?.at(-1);
   if (end <= now || end <= start) {
     if (previous && previous.ready > tick) timers[id].push({ tick, ready: tick, duration: 0 });
@@ -160,6 +167,36 @@ export function recordCooldown(timers: Record<number, Cooldown[]>, ability: Enti
   const duration = (end - start) / interval;
   if (previous?.ready === ready && previous.duration === duration) return;
   (timers[id] ??= []).push({ tick, ready, duration });
+}
+
+export function recordUltimate(history: UltimateState[], controller: Entity, ability: Entity | undefined,
+  tick: number, now: number, interval: number) {
+  if (!(interval > 0) || !Number.isFinite(now)) return;
+  // Controller updates lag the live slot by several ticks, but survive a missing pawn.
+  const rank = ability?.getField<number>('m_nUpgradeInfo');
+  const trained = rank === undefined ? controller.getField<boolean>('m_PlayerDataGlobal.m_bUltimateTrained') : !!(rank & 0x10000);
+  if (trained === undefined) return;
+  const previous = history.at(-1);
+  if (!trained) {
+    if (!previous || previous.trained) history.push({ tick, trained, ready: tick, duration: 0 });
+    return;
+  }
+  const window = ability && abilityCooldown(ability);
+  const start = window?.start ?? controller.getField<number>('m_PlayerDataGlobal.m_flUltimateCooldownStart');
+  const end = window?.end ?? controller.getField<number>('m_PlayerDataGlobal.m_flUltimateCooldownEnd');
+  if (start === undefined || end === undefined || !Number.isFinite(start) || !Number.isFinite(end)) return;
+  const pause = ability?.getField<number>('m_flStoppedCooldownRemaining')
+    ?? controller.getField<number>('m_PlayerDataGlobal.m_flUltimateStoppedCooldownRemaining') ?? 0;
+  const stopped = pause > 0 && Number.isFinite(pause) ? pause / interval : undefined;
+  const trigger = ability?.class.name === 'CCitadelBaseTriggerAbility';
+  const active = end > now && end > start;
+  const ready = active ? tick + (end - now) / interval : tick;
+  const duration = active || stopped ? Math.max(stopped ?? 0, (end - start) / interval) : 0;
+  if (previous?.trained && !!previous.trigger === trigger && previous.stopped === stopped) {
+    if (!active && !stopped && previous.ready <= tick) return;
+    if (previous.duration === duration && (stopped || previous.ready === ready)) return;
+  }
+  history.push({ tick, trained, ready, duration, stopped, trigger });
 }
 
 interface TrackBuilder {
@@ -191,6 +228,7 @@ interface TrackBuilder {
   meshGroups: { tick: number; mask: bigint }[];
   alternateForm: { tick: number; active: boolean }[];
   cooldowns: Record<number, Cooldown[]>;
+  ultimate: UltimateState[];
 }
 
 function recordSignature(track: TrackBuilder, index: number, ability: Entity, tick: number) {
@@ -234,6 +272,7 @@ export const deademParser: ReplayParser = {
         'CCitadelPlayerController',
         'CCitadelPlayerPawn',
         'CCitadelZipLineNode',
+        'CCitadelBaseTriggerAbility',
         ...Object.keys(MOVEMENT),
         'CNPC_Trooper',
         ...SOUL_CLASSES,
@@ -442,7 +481,8 @@ export const deademParser: ReplayParser = {
 
       movements.clear();
       riders.clear();
-      const now = (demo.serverTick ?? 0) * (demo.server?.tickInterval ?? 0);
+      const interval = demo.server?.tickInterval ?? 0;
+      const now = (demo.serverTick ?? 0) * interval;
       let hasSlide = false;
       let hasSprint = false;
       for (const name in MOVEMENT) {
@@ -491,12 +531,16 @@ export const deademParser: ReplayParser = {
             meshGroups: [],
             alternateForm: [],
             cooldowns: {},
+            ultimate: [],
           };
           trackByController.set(controller.index, track);
           tracks.push(track);
         }
         const pawn = demo.getEntityByHandle(controller.getField<number>('m_hHeroPawn')!);
-        if (!pawn) continue;
+        if (!pawn) {
+          recordUltimate(track.ultimate, controller, undefined, tick, now, interval);
+          continue;
+        }
         const mask = pawn.getField<bigint>('CBodyComponent.m_skeletonInstance.m_modelState.m_MeshGroupMask');
         if (typeof mask === 'bigint' && mask !== track.meshGroups.at(-1)?.mask) {
           track.meshGroups.push({ tick: n * TICKS_PER_SAMPLE, mask });
@@ -541,6 +585,7 @@ export const deademParser: ReplayParser = {
         const findWeapon = weapon?.getField('m_iClip') === undefined && !weapon?.getField('m_bInReload');
         // A trigger or transformation can temporarily replace a learned ability.
         let unlocked = track.unlocked.at(-1) ?? 0;
+        let ultimate: Entity | undefined;
         for (const handle of pawn.getField<number[]>('m_CCitadelAbilityComponent.m_vecAbilities') ?? []) {
           const ability = demo.getEntityByHandle(handle);
           if (!ability) continue;
@@ -548,6 +593,7 @@ export const deademParser: ReplayParser = {
             && track.airJump(ability, n)) track.airJumps.push(n);
           const slot = ability.getField<number>('m_eAbilitySlot');
           if (slot === 42 && findWeapon) weapon = ability;
+          if (slot === 6) ultimate = ability;
           const signature = slot !== undefined && slot >= 0 && slot <= 7;
           if (signature || (slot === 30 && ability.class.name === 'CCitadel_Ability_ZipLine_Boost')) {
             recordCooldown(track.cooldowns, ability, n * TICKS_PER_SAMPLE, now, dt / TICKS_PER_SAMPLE);
@@ -572,6 +618,7 @@ export const deademParser: ReplayParser = {
             }
           }
         }
+        recordUltimate(track.ultimate, controller, ultimate, tick, now, interval);
         track.unlocked.push(unlocked);
         if (windup?.getField('m_bInCastDelay')) moves |= WINDUP;
         if (channel?.getField('m_bChanneling')) moves |= CHANNEL;
@@ -750,22 +797,27 @@ export const deademParser: ReplayParser = {
 
     parser.registerPostInterceptor(InterceptorStage.DEMO_PACKET, () => {
       while (clock.length * TICKS_PER_SAMPLE <= tick) sample();
-      // Purchases and slot changes can arrive between movement samples.
+      // Purchases, slot changes and cooldown resets can arrive between movement samples.
       if (tick % TICKS_PER_SAMPLE) {
+        const interval = demo.server?.tickInterval ?? 0;
+        const now = (demo.serverTick ?? 0) * interval;
         for (const controller of demo.getEntitiesByClassName('CCitadelPlayerController')) {
           const track = trackByController.get(controller.index);
           if (!track) continue;
           track.stats.record(controller, tick);
           const pawn = demo.getEntityByHandle(controller.getField<number>('m_hHeroPawn')!);
           let seen = 0;
+          let ultimate: Entity | undefined;
           for (const handle of pawn?.getField<number[]>('m_CCitadelAbilityComponent.m_vecAbilities') ?? []) {
             const ability = demo.getEntityByHandle(handle);
             const slot = ability?.getField<number>('m_eAbilitySlot');
             if (!ability || slot === undefined || slot < 0 || slot > 7 || slot % 2) continue;
             recordSignature(track, slot / 2, ability, tick);
+            if (slot === 6) ultimate = ability;
             seen |= 1 << (slot / 2);
             if (seen === 15) break;
           }
+          recordUltimate(track.ultimate, controller, ultimate, tick, now, interval);
         }
       }
     });

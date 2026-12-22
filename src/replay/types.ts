@@ -146,6 +146,9 @@ export interface Hit {
 export type ObjectiveKind = 'Guardian' | 'Walker' | 'Base Guardian' | 'Shrine' | 'Patron' | 'Mid Boss';
 
 export interface UnitTarget {
+  handle?: number;
+  /** Exclusive end of this lifetime, including dormancy and despawn. */
+  until?: number;
   kind: ObjectiveKind | 'Trooper' | 'Neutral' | 'Sinner’s Sacrifice' | 'Sentry' | 'Chess Piece' | 'Slide Trap';
   team: Team;
   npc?: string;
@@ -236,6 +239,7 @@ export interface Cast {
 }
 
 export interface Objective {
+  npc?: string;
   kind: ObjectiveKind;
   team: Team;
   x: number;
@@ -260,6 +264,8 @@ export interface Replay {
   /** In order of tick. */
   hits: Hit[];
   unitHits?: UnitHit[];
+  /** Neutral camps, sentries and vaults, in spawn order. */
+  neutrals?: UnitTarget[];
   orbHits?: OrbHit[];
   soulAwards?: SoulAward[];
   soulOrbs?: SoulOrb[];

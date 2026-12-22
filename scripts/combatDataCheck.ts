@@ -68,16 +68,39 @@ export function checkCombatData(replay: Replay) {
     assert.ok(target);
     return (tick: number) => lastAtOrBefore(target.states, tick)?.health;
   };
+  const neutralTargets = new Set(replay.neutrals);
+  const deployments = new Map<number, number>();
+  for (const { handle, states, until } of neutralTargets) {
+    assert.ok(handle !== undefined && states.length > 0);
+    assert.ok(states[0].tick >= (deployments.get(handle) ?? 0), 'reused NPCs have separate lifetimes');
+    deployments.set(handle, until ?? Infinity);
+    for (const [i, state] of states.entries()) {
+      assert.ok(!i || states[i - 1].tick < state.tick);
+      assert.ok([state.x, state.y, state.z].every(Number.isFinite));
+      assert.ok(state.maxHealth > 1);
+      assert.equal(state.health > 0, state.tick !== until);
+    }
+    if (until !== undefined) assert.equal(states.at(-1)?.tick, until);
+  }
   if (replay.matchId === '149213230') {
     const neutral = hpAt(9751911, 9800);
-    assert.deepEqual([9799, 9800, 9863, 9800].map(neutral), [undefined, 85, 85, 85]);
-    assert.equal(hpAt(9751911, 9897)(9897), 23);
+    assert.deepEqual([7682, 7683, 9799, 9800, 9863, 9897, 10000, 15638, 9800].map(neutral),
+      [undefined, 147, 147, 85, 85, 23, 0, 0, 85]);
+    const moving = replay.neutrals!.find((unit) => unit.handle === 1428838)!;
+    assert.equal(moving.npc, 'neutral_specimen_weak');
+    const before = lastAtOrBefore(moving.states, 9936)!;
+    assert.equal(before.health, 147);
+    assert.ok(before.y > moving.states[0].y + 100, 'camp moves before the first hit at 10000');
     assert.equal(hpAt(13814524, 4167)(4167), 5313);
     assert.deepEqual(categories.map(unitDamage), [125127, 8587, 12236, 9828, 2364, 9196, 0, 11739, 3745, 0, 10, 0]);
   }
   if (replay.matchId === '147726071') {
     const sentry = hpAt(1084574, 2963);
-    assert.deepEqual([2963, 2990, 3019, 2963].map(sentry), [49, 15, 0, 49]);
+    assert.deepEqual([2861, 2862, 2956, 2963, 2990, 3019, 2963].map(sentry), [undefined, 100, 82, 49, 15, 0, 49]);
+    const vault = hpAt(14962023, 40075);
+    assert.deepEqual([30722, 40075, 40581, 40663, 40664].map(vault), [500, 400, 1, 1, 0]);
+    assert.deepEqual(replay.neutrals!.filter((unit) => unit.handle === 104).map((unit) => [unit.states[0].tick, unit.until]),
+      [[19222, 20899], [38820, 43035], [61304, 65312], [83233, undefined]]);
     const walker = hpAt(15206125, 34359);
     assert.deepEqual([34359, 34366, 34372, 34374].map(walker), [5985, 5991, 5998, 5983]);
     assert.equal(hpAt(14535812, 73352)(73352), 12150);
@@ -92,6 +115,11 @@ export function checkCombatData(replay: Replay) {
     assert.ok(i === 0 || unitHits[i - 1].tick <= hit.tick);
     assert.ok(heroes[hit.attacker] && hit.damage > 0 && hit.target);
     if (hit.target.kind === 'Trooper') assert.ok(handles.has(hit.handle));
+    if (['Neutral', 'Sentry', 'Sinner’s Sacrifice'].includes(hit.target.kind)) {
+      assert.ok(neutralTargets.has(hit.target), 'unit damage shares the complete NPC track');
+      assert.equal(hit.target.handle, hit.handle);
+      assert.equal(lastAtOrBefore(hit.target.states, hit.tick)?.tick, hit.tick, 'health after damage is exact');
+    }
     assert.ok([hit.x, hit.y, hit.z].every(Number.isFinite));
     if (hit.impact) {
       assert.ok(hit.impact.weapon && !hit.melee);
@@ -131,6 +159,9 @@ export function checkCombatData(replay: Replay) {
     assert.equal(at(start - 1).id, skill.id);
   }
   if (replay.matchId === '147726071' || replay.matchId === '149213230') {
+    for (const objective of replay.objectives) {
+      if (objective.kind === 'Patron') assert.equal(objective.npc, objective.team === 0 ? 'npc_boss_tier3' : 'alt_npc_boss_tier3');
+    }
     for (const hero of heroes) {
       for (const sample of hero.stats ?? []) {
         for (const item of sample.items) assert.ok(Object.hasOwn(icons, item), item);

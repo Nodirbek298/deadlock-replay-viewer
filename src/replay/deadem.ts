@@ -108,12 +108,17 @@ const OBJECTIVE_KINDS: Record<string, ObjectiveKind> = {
   CNPC_MidBoss: 'Mid Boss',
 };
 
-const UNIT_KINDS: Record<string, UnitTarget['kind']> = {
-  ...OBJECTIVE_KINDS,
-  CNPC_Trooper: 'Trooper',
+const NEUTRAL_KINDS: Record<string, UnitTarget['kind']> = {
   CNPC_TrooperNeutral: 'Neutral',
   CNPC_Neutral_SinnersSacrifice: 'Sinner’s Sacrifice',
   CNPC_ShieldedSentry: 'Sentry',
+};
+const NEUTRAL_CLASSES = Object.keys(NEUTRAL_KINDS);
+
+const UNIT_KINDS: Record<string, UnitTarget['kind']> = {
+  ...OBJECTIVE_KINDS,
+  ...NEUTRAL_KINDS,
+  CNPC_Trooper: 'Trooper',
   CNPC_ChessPiece: 'Chess Piece',
   CCitadel_Priest_SlideTrap: 'Slide Trap',
 };
@@ -144,6 +149,7 @@ const NPC_KINDS: Partial<Record<number, IncomingDamage['kind']>> = {
   31: 'Patron',
 };
 const NPC_ICONS = abilityIndex(Object.keys(unitIcons));
+const npcIcon = (unit: Entity) => NPC_ICONS.get(unit.getField<number>('m_nSubclassID') ?? 0);
 const MEDIC_SUBCLASS = abilityId('trooper_medic');
 const SINNERS_SUBCLASS = abilityId('neutral_sinners_sacrifice');
 const SOUL_CLASSES = ['CItemXP', 'CCitadel_Pickup_AssignedCurrencies', 'CCitadel_Pickup_Gold', 'CCitadel_Pickup_SoulBag'];
@@ -329,7 +335,8 @@ export const deademParser: ReplayParser = {
     const incoming: IncomingDamage[] = [];
     const incomingIds: number[] = [];
     const unitHits: UnitHit[] = [];
-    const damaged = new Map<number, { target: UnitTarget; until: number }>();
+    const neutrals: UnitTarget[] = [];
+    const liveTargets = new Map<number, { target: UnitTarget; lastHit: number }>();
     const orbHits: OrbHit[] = [];
     const soulAwards: SoulAward[] = [];
     const soulOrbs: SoulOrb[] = [];
@@ -351,6 +358,20 @@ export const deademParser: ReplayParser = {
 
     let projectileClasses: string[] = [];
     const position = (entity: Entity) => [coord(entity, 0), coord(entity, 1), coord(entity, 2)];
+
+    const trackTarget = (unit: Entity, bounds = unit.getField<ArrayLike<number>>('m_Collision.m_vecMaxs')) => {
+      const existing = liveTargets.get(unit.handle);
+      if (existing) return existing;
+      const kind = UNIT_KINDS[unit.class.name];
+      const team = toTeam(unit.getField('m_iTeamNum'));
+      const npc = npcIcon(unit);
+      const height = bounds && Number.isFinite(bounds[2]) && bounds[2] > 0 ? bounds[2] : 80;
+      const target: UnitTarget = { kind, team, npc, height, states: [] };
+      if (Object.hasOwn(NEUTRAL_KINDS, unit.class.name)) target.handle = unit.handle;
+      const active = { target, lastHit: -1 };
+      liveTargets.set(unit.handle, active);
+      return active;
+    };
 
     const sampleUnits = (n: number) => {
       const seen = new Set<number>();
@@ -710,6 +731,7 @@ export const deademParser: ReplayParser = {
           if (liveObjectives.has(entity.index) || !(entity.getField<number>('m_iHealth')! > 0)) continue;
           const objective: Objective = {
             kind: OBJECTIVE_KINDS[className],
+            npc: npcIcon(entity),
             team: toTeam(entity.getField('m_iTeamNum')),
             x: coord(entity, 0),
             y: coord(entity, 1),
@@ -791,9 +813,11 @@ export const deademParser: ReplayParser = {
           const [x, y, z] = position(unit);
           const kind = UNIT_KINDS[unit.class.name];
           const bounds = unit.getField<ArrayLike<number>>('m_Collision.m_vecMaxs');
-          const height = bounds && Number.isFinite(bounds[2]) && bounds[2] > 0 ? bounds[2] : 80;
           const located = [x, y, z].every(Number.isFinite);
           if (!located && !(kind === 'Slide Trap' && localOrigin)) return;
+          const active = trackTarget(unit, bounds);
+          active.lastHit = tick;
+          const { height } = active.target;
           // Area effects can report the caster or explosion instead of a contact on the target.
           if (located && localOrigin) {
             const reach = bounds ? Math.max(128, Math.hypot(bounds[0], bounds[1]) + 32) : 128;
@@ -801,14 +825,6 @@ export const deademParser: ReplayParser = {
             if (Math.hypot(localOrigin.x - x, localOrigin.y - y) > reach ||
                 localOrigin.z - z < bottom - 64 || localOrigin.z - z > height + 64) localOrigin = undefined;
           }
-          let active = damaged.get(unit.handle);
-          if (!active) {
-            const team = toTeam(unit.getField('m_iTeamNum'));
-            const npc = NPC_ICONS.get(unit.getField<number>('m_nSubclassID') ?? 0);
-            active = { target: { kind, team, npc, height, states: [] }, until: 0 };
-            damaged.set(unit.handle, active);
-          }
-          active.until = tick + (demo.server?.tickRate ?? 64);
           hit = { tick, attacker, handle: unit.handle, target: active.target, damage,
             x: localOrigin?.x ?? x, y: localOrigin?.y ?? y, z: localOrigin?.z ?? z + height / 2 };
           unitHits.push(hit);
@@ -859,10 +875,16 @@ export const deademParser: ReplayParser = {
 
     parser.registerPostInterceptor(InterceptorStage.DEMO_PACKET, () => {
       while (clock.length * TICKS_PER_SAMPLE <= tick) sample();
+      for (const name of NEUTRAL_CLASSES) {
+        for (const unit of demo.getEntitiesByClassNameIterator(name)) {
+          if (unit.active && !liveTargets.has(unit.handle)) trackTarget(unit);
+        }
+      }
       // Damage messages precede the health correction, including on odd ticks.
-      for (const [handle, { until, target }] of damaged) {
-        if (tick >= until) {
-          damaged.delete(handle);
+      for (const [handle, { target, lastHit }] of liveTargets) {
+        const persistent = target.handle !== undefined;
+        if (!persistent && tick - lastHit >= (demo.server?.tickRate ?? 64)) {
+          liveTargets.delete(handle);
           continue;
         }
         const unit = demo.getEntityByHandle(handle);
@@ -871,14 +893,19 @@ export const deademParser: ReplayParser = {
         const maxHealth = unit?.getField<number>('m_iMaxHealth') ?? 0;
         if (!unit?.active || unit.getField('m_lifeState') || health <= 0 || maxHealth <= 1) {
           if (prev) target.states.push({ ...prev, tick, health: 0 });
-          damaged.delete(handle);
+          if (persistent) target.until = tick;
+          liveTargets.delete(handle);
           continue;
         }
-        const changed = !prev || prev.health !== health || prev.maxHealth !== maxHealth;
-        if (!changed && (target.kind !== 'Neutral' || tick % TICKS_PER_SAMPLE)) continue;
-        const [x, y, z] = position(unit);
-        if (![x, y, z].every(Number.isFinite)) continue;
-        if (changed || x !== prev.x || y !== prev.y || z !== prev.z) target.states.push({ tick, health, maxHealth, x, y, z });
+        const changed = !prev || prev.health !== health || prev.maxHealth !== maxHealth || (persistent && tick === lastHit);
+        if (!changed && (!persistent || tick % (UNIT_STRIDE * TICKS_PER_SAMPLE))) continue;
+        const x = coord(unit, 0), y = coord(unit, 1), z = coord(unit, 2);
+        if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(z)) continue;
+        if (!prev && persistent) neutrals.push(target);
+        if (changed || x !== prev.x || y !== prev.y || z !== prev.z) {
+          if (prev?.tick === tick) target.states.pop();
+          target.states.push({ tick, health, maxHealth, x, y, z });
+        }
       }
       // Purchases, slot changes and cooldown resets can arrive between movement samples.
       if (tick % TICKS_PER_SAMPLE) {
@@ -991,6 +1018,7 @@ export const deademParser: ReplayParser = {
         kills,
         hits,
         unitHits,
+        neutrals,
         orbHits,
         soulAwards,
         soulOrbs,

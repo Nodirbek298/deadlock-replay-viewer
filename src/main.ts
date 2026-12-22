@@ -381,7 +381,7 @@ function frame(now: number) {
   else if (volume.valueAsNumber) audio.update(playback, selected, from, view.listener);
   if (!document.body.hasAttribute('data-clean')) {
     updateReview(playback);
-    drawMinimap(tick, selected, map?.userData.snow?.image);
+    drawMinimap(tick, selected, map?.userData.snow?.image, document.body.hasAttribute('data-map'));
     clock.textContent = `${playback.clockAt(tick)} / ${playback.clockAt(playback.lastTick)}`;
     drawHud?.update(tick, selected);
   }

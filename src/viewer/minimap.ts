@@ -2,7 +2,8 @@ import type { Fight } from '../replay/fights.ts';
 import { isStanding, sampleHero, sampleUnit } from '../replay/sample.ts';
 import type { HeroState, UnitState } from '../replay/sample.ts';
 import type { Replay, Unit } from '../replay/types.ts';
-import { heroImage } from './icons.ts';
+import { lastAtOrBefore } from '../replay/timeline.ts';
+import { heroImage, unitImages } from './icons.ts';
 import { MAP_EXTENT, teamColor } from './scene.ts';
 
 interface MapHeight {
@@ -69,6 +70,7 @@ export function createMinimap(canvas: HTMLCanvasElement, replay: Replay, fights:
   let surface: MapHeight | undefined;
   const ctx = canvas.getContext('2d')!;
   const state = {} as HeroState;
+  const iconFor = unitImages(requestDraw);
   const icons = replay.heroes.map(({ heroId }) => heroImage(heroId, '', true));
   if (requestDraw) for (const icon of icons) icon.onload = requestDraw;
 
@@ -112,7 +114,17 @@ export function createMinimap(canvas: HTMLCanvasElement, replay: Replay, fights:
     }
   }
 
-  return (tick: number, selected: number, heights?: MapHeight) => {
+  function badge(icon: HTMLImageElement, x: number, y: number, r: number, color: string) {
+    ctx.fillStyle = '#100f0c';
+    ctx.beginPath();
+    ctx.arc(x, y, r, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.drawImage(icon, x - r, y - r, r * 2, r * 2);
+    ctx.strokeStyle = color;
+    ctx.stroke();
+  }
+
+  return (tick: number, selected: number, heights?: MapHeight, expanded = false) => {
     const width = canvas.clientWidth;
     if (!width) return;
     const pixels = Math.round(width * Math.max(1.5, Math.min(devicePixelRatio, 3)));
@@ -136,6 +148,22 @@ export function createMinimap(canvas: HTMLCanvasElement, replay: Replay, fights:
       ctx.fill();
       ctx.stroke();
     }
+    if (expanded) {
+      const camps: { x: number; y: number }[] = [];
+      const r = Math.max(6, size * 0.014);
+      for (const target of replay.neutrals ?? []) {
+        if (tick >= (target.until ?? Infinity)) continue;
+        const state = lastAtOrBefore(target.states, tick);
+        if (!state?.health) continue;
+        const x = px(state.x);
+        const y = py(state.y);
+        if (camps.some((camp) => (camp.x - x) ** 2 + (camp.y - y) ** 2 < (2 * r + 1) ** 2)) continue;
+        const icon = iconFor(target);
+        if (!icon?.naturalWidth) continue;
+        camps.push({ x, y });
+        badge(icon, x, y, r, target.team < 0 ? '#b6ad92' : laneColor(target.team));
+      }
+    }
     ctx.lineWidth = 1.5;
     for (const objective of replay.objectives) {
       if (!isStanding(objective, tick)) continue;
@@ -143,9 +171,15 @@ export function createMinimap(canvas: HTMLCanvasElement, replay: Replay, fights:
       const x = px(objective.x);
       const y = py(objective.y);
       const r = (kind === 'Walker' || kind === 'Patron' ? 6.5 : kind === 'Base Guardian' ? 3 : 4) * size / 240;
+      const icon = iconFor(objective);
+      if (icon?.naturalWidth && (expanded || r >= 5)) {
+        badge(icon, x, y, Math.max(7, r * 1.2), laneColor(team));
+        continue;
+      }
       ctx.save();
       ctx.translate(x, y);
       ctx.rotate(Math.PI / 4);
+      ctx.strokeStyle = '#0b0d11';
       ctx.fillStyle = laneColor(team);
       ctx.beginPath();
       ctx.rect(-r, -r, r * 2, r * 2);

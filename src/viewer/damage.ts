@@ -3,9 +3,9 @@ import * as THREE from 'three';
 import { sampleUnit } from '../replay/sample.ts';
 import type { UnitState } from '../replay/sample.ts';
 import { firstAtOrAfter, lastAtOrBefore } from '../replay/timeline.ts';
-import type { Hit, IncomingDamage, OrbHit, Replay, UnitHit, UnitTarget } from '../replay/types.ts';
+import type { Hit, IncomingDamage, OrbHit, Replay, UnitHit } from '../replay/types.ts';
 import { hitPosition } from './hits.ts';
-import { abilityImage, damageImage } from './icons.ts';
+import { unitImages } from './icons.ts';
 import { stackNameplates, type Nameplate } from './vitals.ts';
 
 export interface DamageSource extends IncomingDamage {
@@ -112,18 +112,7 @@ export function createDamageOverlay(replay: Replay, ctx: CanvasRenderingContext2
   const bars: (Nameplate & {
     length: number; team: number; fraction: number; age: number; text: string; icon?: HTMLImageElement;
   })[] = [];
-  const icons = new Map<string, HTMLImageElement>();
-  function iconFor({ kind, npc }: UnitTarget) {
-    if (!requestDraw || kind === 'Shrine' || kind === 'Chess Piece' || kind === 'Slide Trap') return;
-    const key = npc ?? kind;
-    let icon = icons.get(key);
-    if (!icon) {
-      icon = kind === 'Sentry' ? abilityImage('citadel_ability_shieldedsentry', '') : damageImage(kind, npc);
-      icon.onload = requestDraw;
-      icons.set(key, icon);
-    }
-    return icon;
-  }
+  const iconFor = unitImages(requestDraw);
 
   function healthBar({ handle, target }: UnitHit, tick: number, age: number, width: number, height: number) {
     if (marked.has(handle)) return;
@@ -146,7 +135,7 @@ export function createDamageOverlay(replay: Replay, ctx: CanvasRenderingContext2
     if (!health || !maximum || maximum <= 1 || team === undefined) return;
     world.localToWorld(screen).project(camera);
     if (Math.abs(screen.z) > 1 || Math.abs(screen.x) > 1 || screen.y < -1) return;
-    const icon = lane ? undefined : iconFor(target);
+    const icon = lane || !requestDraw ? undefined : iconFor(target);
     const text = lane ? '' : target.kind + ' ' + health;
     const length = lane ? 32 : Math.ceil(Math.max(86, ctx.measureText(text).width));
     const half = (length + (icon ? 29 : 0)) / 2;

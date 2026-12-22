@@ -1,4 +1,4 @@
-import type { IncomingDamage } from '../replay/types.ts';
+import type { IncomingDamage, UnitTarget } from '../replay/types.ts';
 import unitIcons from '../replay/unitIcons.json' with { type: 'json' };
 import assets from './iconAssets.json' with { type: 'json' };
 
@@ -36,4 +36,19 @@ const damageTypes: Record<IncomingDamage['kind'], string> = {
 
 export function damageImage(kind: IncomingDamage['kind'], key?: string) {
   return image((key && resource(key)) || damageTypes[kind], '');
+}
+
+export function unitImages(requestDraw?: () => void) {
+  const icons = new Map<string, HTMLImageElement>();
+  return ({ kind, npc }: Pick<UnitTarget, 'kind' | 'npc'>) => {
+    if (kind === 'Shrine' || kind === 'Chess Piece' || kind === 'Slide Trap') return;
+    const key = npc ?? kind;
+    let icon = icons.get(key);
+    if (!icon) {
+      icon = kind === 'Sentry' ? abilityImage('citadel_ability_shieldedsentry', '') : damageImage(kind, npc);
+      if (requestDraw) icon.onload = requestDraw;
+      icons.set(key, icon);
+    }
+    return icon;
+  };
 }

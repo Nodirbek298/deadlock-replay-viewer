@@ -16,12 +16,12 @@ A 3D viewer for Deadlock `.dem` replay files that runs entirely in the browser. 
 - Shot tracers, curved projectile trails and impact rings. Trails restart at recorded jumps across the map. Muzzle flashes follow animated weapon attachments where available and use the recorded firing position otherwise.
 - Impact marks, live beams and floating damage totals. The hero camera shows the followed hero’s damage, critical hits and recorded health changes on recently hit troopers, objectives, neutral creeps, sentries and Sinner’s Sacrifice.
 - Airborne souls, ground drops, pickups and denies. The hero camera shows each player’s own share of a payout.
-- Audio from a local recording or synthesized effects. The synthesized mix includes directional gunfire, hits, casts, soul gains, rolls, air dashes and parries.
+- Audio from a local recording or synthesized effects. The synthesized mix includes directional gunfire, trooper swings, hits, casts, soul strikes, payouts, denies, rolls, air dashes and parries.
 - Fights found from where heroes take damage, circled on the map and minimap and marked on the timeline
 - Team portraits, health, souls, respawn timers and a kill feed. The followed hero's panel shows ammunition, reloads and ability cooldowns. The HUD uses item, hero, ability and damage artwork from the local game export.
 - Free orbit camera with hero follow. At close range, foreground scenery fades away around the followed hero so walls do not force a camera jump.
 - Timeline with play/pause, scrubbing, 0.25× to 8× speed, tick stepping, section loops, and markers for fights, kills, effects and destroyed objectives
-- Minimap with hero icons, zipline routes, active lane troopers and standing objectives
+- Minimap with hero icons, zipline routes, active lane troopers and standing objectives. The expanded map adds nearby groups of neutral creeps, Sinner’s Sacrifice and sentries for their recorded lifetimes.
 
 ## Controls
 

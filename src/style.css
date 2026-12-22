@@ -984,6 +984,10 @@ body:not([data-state='ready'][data-camera='shoulder']) #crosshair {
   background: #513819;
 }
 
+body[data-map] #minimap, body[data-map] #map-view {
+  z-index: 3;
+}
+
 body[data-map] #minimap {
   --map-size: min(92vw, calc(100vh - var(--transport-height) - 110px), 900px);
   top: calc(50% - var(--transport-height) / 2 + 28px);

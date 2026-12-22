@@ -60,6 +60,29 @@ export function checkCombatData(replay: Replay) {
       }
     }
   }
+  const unitDamage = (kind: string) => unitHits.reduce((sum, hit) => sum + (hit.target?.kind === kind ? hit.damage : 0), 0);
+  const categories = ['Trooper', 'Guardian', 'Walker', 'Base Guardian', 'Shrine', 'Patron', 'Mid Boss',
+    'Neutral', 'Sinner’s Sacrifice', 'Sentry', 'Chess Piece', 'Slide Trap'];
+  const hpAt = (handle: number, at: number) => {
+    const target = unitHits.find((hit) => hit.handle === handle && hit.tick === at)?.target;
+    assert.ok(target);
+    return (tick: number) => lastAtOrBefore(target.states, tick)?.health;
+  };
+  if (replay.matchId === '149213230') {
+    const neutral = hpAt(9751911, 9800);
+    assert.deepEqual([9799, 9800, 9863, 9800].map(neutral), [undefined, 85, 85, 85]);
+    assert.equal(hpAt(9751911, 9897)(9897), 23);
+    assert.equal(hpAt(13814524, 4167)(4167), 5313);
+    assert.deepEqual(categories.map(unitDamage), [125127, 8587, 12236, 9828, 2364, 9196, 0, 11739, 3745, 0, 10, 0]);
+  }
+  if (replay.matchId === '147726071') {
+    const sentry = hpAt(1084574, 2963);
+    assert.deepEqual([2963, 2990, 3019, 2963].map(sentry), [49, 15, 0, 49]);
+    const walker = hpAt(15206125, 34359);
+    assert.deepEqual([34359, 34366, 34372, 34374].map(walker), [5985, 5991, 5998, 5983]);
+    assert.equal(hpAt(14535812, 73352)(73352), 12150);
+    assert.deepEqual(categories.map(unitDamage), [333866, 25823, 27659, 14711, 12470, 15526, 12594, 152712, 14529, 17778, 0, 41]);
+  }
   const handles = new Set(units.map((unit) => unit.handle));
   for (const unit of units) {
     assert.equal(unit.health?.length, unit.pos.length / 4);
@@ -67,7 +90,8 @@ export function checkCombatData(replay: Replay) {
   }
   for (const [i, hit] of unitHits.entries()) {
     assert.ok(i === 0 || unitHits[i - 1].tick <= hit.tick);
-    assert.ok(heroes[hit.attacker] && hit.damage > 0 && handles.has(hit.handle));
+    assert.ok(heroes[hit.attacker] && hit.damage > 0 && hit.target);
+    if (hit.target.kind === 'Trooper') assert.ok(handles.has(hit.handle));
     assert.ok([hit.x, hit.y, hit.z].every(Number.isFinite));
     if (hit.impact) {
       assert.ok(hit.impact.weapon && !hit.melee);
@@ -200,5 +224,5 @@ export function checkCombatData(replay: Replay) {
       assert.equal(sampleProjectile(replay, orb, tick, []), null, 'the pickup has disappeared by the award tick');
     }
   }
-  console.log(`  ${unitHits.length} trooper hits, ${soulOrbs.length} soul tracks, ${soulAwards.length} awards`);
+  console.log(`  ${unitHits.length} unit hits, ${soulOrbs.length} soul tracks, ${soulAwards.length} awards`);
 }

@@ -10,7 +10,7 @@ import { clearCamera, recordCamera } from './zoom.ts';
 import { movementSound } from './soundEvents.ts';
 import { recordedStride } from './stride.ts';
 import { CHANNEL, DASH, DUCKED, LIGHT_MELEE, MANTLE, MELEE, MELEE_LUNGE, MELEE_WINDUP, ON_GROUND, PARRY, RELOAD, RELOAD_STEP, SLIDE, SPRINT, WINDUP, ZIPLINE } from './types.ts';
-import type { CameraTrack, Cast, Cooldown, Hit, IncomingDamage, Kill, MovementSound, Objective, OrbHit, Projectile, Replay, ReplayParser, Shot, Signature, SoulAward, SoulOrb, Team, UltimateState, Unit, UnitHit, Zipline } from './types.ts';
+import type { CameraTrack, Cast, Cooldown, Hit, IncomingDamage, Kill, MovementSound, Objective, ObjectiveKind, OrbHit, Projectile, Replay, ReplayParser, Shot, Signature, SoulAward, SoulOrb, Team, UltimateState, Unit, UnitHit, UnitTarget, Zipline } from './types.ts';
 
 // 32 samples per second at the 64-tick server rate; the viewer interpolates between them.
 const TICKS_PER_SAMPLE = 2;
@@ -99,13 +99,23 @@ const BEAMS = new Map<number, Hit['beam']>([
   [abilityId('citadel_ability_bebop_laser_beam'), 'laser'],
 ]);
 
-const OBJECTIVE_KINDS: Record<string, string> = {
+const OBJECTIVE_KINDS: Record<string, ObjectiveKind> = {
   CNPC_TrooperBoss: 'Guardian',
   CNPC_Boss_Tier2: 'Walker',
   CNPC_BarrackBoss: 'Base Guardian',
   CCitadel_Destroyable_Building: 'Shrine',
   CNPC_Boss_Tier3: 'Patron',
   CNPC_MidBoss: 'Mid Boss',
+};
+
+const UNIT_KINDS: Record<string, UnitTarget['kind']> = {
+  ...OBJECTIVE_KINDS,
+  CNPC_Trooper: 'Trooper',
+  CNPC_TrooperNeutral: 'Neutral',
+  CNPC_Neutral_SinnersSacrifice: 'Sinner’s Sacrifice',
+  CNPC_ShieldedSentry: 'Sentry',
+  CNPC_ChessPiece: 'Chess Piece',
+  CCitadel_Priest_SlideTrap: 'Slide Trap',
 };
 
 const ORIGIN = 'CBodyComponent.m_skeletonInstance.m_vecOrigin';
@@ -283,9 +293,8 @@ export const deademParser: ReplayParser = {
         'CCitadelZipLineNode',
         'CCitadelBaseTriggerAbility',
         ...Object.keys(MOVEMENT),
-        'CNPC_Trooper',
         ...SOUL_CLASSES,
-        ...Object.keys(OBJECTIVE_KINDS),
+        ...Object.keys(UNIT_KINDS),
       ],
     });
     // Each hero has different weapon, ability and projectile classes.
@@ -306,6 +315,7 @@ export const deademParser: ReplayParser = {
     const incoming: IncomingDamage[] = [];
     const incomingIds: number[] = [];
     const unitHits: UnitHit[] = [];
+    const damaged = new Map<number, { target: UnitTarget; until: number }>();
     const orbHits: OrbHit[] = [];
     const soulAwards: SoulAward[] = [];
     const soulOrbs: SoulOrb[] = [];
@@ -749,13 +759,13 @@ export const deademParser: ReplayParser = {
           orbHits.push({ tick, attacker, handle: unit.handle, impact });
           return;
         }
-        if (!(damage > 0) || (victim < 0 && unit?.class.name !== 'CNPC_Trooper')) return;
-        // An ability can deal damage on the same sample as a bullet.
+        if (!(damage > 0) || (victim < 0 && (!unit || !Object.hasOwn(UNIT_KINDS, unit.class.name)))) return;
+        // An ability can deal damage on the same tick as a bullet.
         const target = unit ? `u${unit.handle}` : victim;
         const key = `${attacker}:${target}:${citadelType}:${abilityId}`;
         const previous = lastHit.get(key);
         const crit = messagePacket.data.critDamage > 0;
-        if (previous && Math.floor(previous.tick / TICKS_PER_SAMPLE) === Math.floor(tick / TICKS_PER_SAMPLE)) {
+        if (previous?.tick === tick) {
           previous.damage += damage;
           if (crit) previous.crit = true;
           return;
@@ -763,10 +773,28 @@ export const deademParser: ReplayParser = {
         let hit: Hit | UnitHit;
         if (unit) {
           const [x, y, z] = position(unit);
-          if (![x, y, z].every(Number.isFinite)) return;
-          // Area effects can report the caster or explosion as the origin.
-          if (localOrigin && Math.hypot(localOrigin.x - x, localOrigin.y - y, localOrigin.z - z) > 128) localOrigin = undefined;
-          hit = { tick, attacker, handle: unit.handle, damage, x: localOrigin?.x ?? x, y: localOrigin?.y ?? y, z: localOrigin?.z ?? z + 40 };
+          const kind = UNIT_KINDS[unit.class.name];
+          const bounds = unit.getField<ArrayLike<number>>('m_Collision.m_vecMaxs');
+          const height = bounds && Number.isFinite(bounds[2]) && bounds[2] > 0 ? bounds[2] : 80;
+          const located = [x, y, z].every(Number.isFinite);
+          if (!located && !(kind === 'Slide Trap' && localOrigin)) return;
+          // Area effects can report the caster or explosion instead of a contact on the target.
+          if (located && localOrigin) {
+            const reach = bounds ? Math.max(128, Math.hypot(bounds[0], bounds[1]) + 32) : 128;
+            const bottom = unit.getField<ArrayLike<number>>('m_Collision.m_vecMins')?.[2] ?? 0;
+            if (Math.hypot(localOrigin.x - x, localOrigin.y - y) > reach ||
+                localOrigin.z - z < bottom - 64 || localOrigin.z - z > height + 64) localOrigin = undefined;
+          }
+          let active = damaged.get(unit.handle);
+          if (!active) {
+            const team = toTeam(unit.getField('m_iTeamNum'));
+            const npc = NPC_ICONS.get(unit.getField<number>('m_nSubclassID') ?? 0);
+            active = { target: { kind, team, npc, height, states: [] }, until: 0 };
+            damaged.set(unit.handle, active);
+          }
+          active.until = tick + (demo.server?.tickRate ?? 64);
+          hit = { tick, attacker, handle: unit.handle, target: active.target, damage,
+            x: localOrigin?.x ?? x, y: localOrigin?.y ?? y, z: localOrigin?.z ?? z + height / 2 };
           unitHits.push(hit);
         } else {
           hit = { tick, attacker, victim, damage };
@@ -812,6 +840,27 @@ export const deademParser: ReplayParser = {
 
     parser.registerPostInterceptor(InterceptorStage.DEMO_PACKET, () => {
       while (clock.length * TICKS_PER_SAMPLE <= tick) sample();
+      // Damage messages precede the health correction, including on odd ticks.
+      for (const [handle, { until, target }] of damaged) {
+        if (tick >= until) {
+          damaged.delete(handle);
+          continue;
+        }
+        const unit = demo.getEntityByHandle(handle);
+        const prev = target.states.at(-1);
+        const health = unit?.getField<number>('m_iHealth') ?? 0;
+        const maxHealth = unit?.getField<number>('m_iMaxHealth') ?? 0;
+        if (!unit?.active || unit.getField('m_lifeState') || health <= 0 || maxHealth <= 1) {
+          if (prev) target.states.push({ ...prev, tick, health: 0 });
+          damaged.delete(handle);
+          continue;
+        }
+        const changed = !prev || prev.health !== health || prev.maxHealth !== maxHealth;
+        if (!changed && (target.kind !== 'Neutral' || tick % TICKS_PER_SAMPLE)) continue;
+        const [x, y, z] = position(unit);
+        if (![x, y, z].every(Number.isFinite)) continue;
+        if (changed || x !== prev.x || y !== prev.y || z !== prev.z) target.states.push({ tick, health, maxHealth, x, y, z });
+      }
       // Purchases, slot changes and cooldown resets can arrive between movement samples.
       if (tick % TICKS_PER_SAMPLE) {
         const interval = demo.server?.tickInterval ?? 0;

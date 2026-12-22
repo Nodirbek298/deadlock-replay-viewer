@@ -124,7 +124,7 @@ export interface Kill {
   killer: number;
 }
 
-/** Damage one hero dealt another within one sample. */
+/** Damage one hero dealt another on one tick. */
 export interface Hit {
   tick: number;
   /** Indices into Replay.heroes. */
@@ -137,8 +137,19 @@ export interface Hit {
   impact?: { weapon: number; x: number; y: number; z: number };
 }
 
-/** Damage from a hero to a lane trooper, grouped by attack within one sample. */
+export type ObjectiveKind = 'Guardian' | 'Walker' | 'Base Guardian' | 'Shrine' | 'Patron' | 'Mid Boss';
+
+export interface UnitTarget {
+  kind: ObjectiveKind | 'Trooper' | 'Neutral' | 'Sinner’s Sacrifice' | 'Sentry' | 'Chess Piece' | 'Slide Trap';
+  team: Team;
+  npc?: string;
+  height: number;
+  states: { tick: number; health: number; maxHealth: number; x: number; y: number; z: number }[];
+}
+
+/** Damage from a hero to a non-hero unit, grouped by attack on one tick. */
 export interface UnitHit {
+  target?: UnitTarget;
   tick: number;
   /** Index into Replay.heroes. */
   attacker: number;
@@ -211,7 +222,7 @@ export interface Cast {
 }
 
 export interface Objective {
-  kind: string;
+  kind: ObjectiveKind;
   team: Team;
   x: number;
   y: number;

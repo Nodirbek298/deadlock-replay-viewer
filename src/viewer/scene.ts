@@ -19,6 +19,7 @@ import { createHeroModel, createObjectiveModel, grounded, HERO_ORDER, XRAY_ORDER
 import type { HeroModel, ObjectiveModel } from './heroModel.ts';
 import { damageTimeline } from './damage.ts';
 import { createHits, hitPosition } from './hits.ts';
+import { createDashTrails } from './dashTrails.ts';
 import { createShots } from './shots.ts';
 import { createTroopers } from './troopers.ts';
 import { createVitals } from './vitals.ts';
@@ -307,6 +308,7 @@ export function createView(container: HTMLElement, replay: Replay, fights: Fight
   const seen = new THREE.Sphere();
   const hits = createHits(replay, world, heroes, teamColor);
   const shots = createShots(replay, world, teamColor, heroes);
+  const updateDashTrails = createDashTrails(replay, world, heroes);
 
   let lastFrame = 0;
   let slowFrames = 0;
@@ -507,6 +509,7 @@ export function createView(container: HTMLElement, replay: Replay, fights: Fight
 
       hits.update(tick, CHEST_HEIGHT * scale);
       shots.update(tick);
+      updateDashTrails(tick);
       if (overlays) drawDamage(tick);
       replay.objectives.forEach((objective, index) => {
         objectives[index].group.visible = isStanding(objective, tick);

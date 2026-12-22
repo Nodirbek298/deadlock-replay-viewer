@@ -9,10 +9,10 @@
     <div id="viewport"></div>
 
     <main id="drop">
-      <h1>Deadlock Replay Viewer</h1>
+      <h1>Deadlock <span>Replay Viewer</span></h1>
       <p id="status" role="status">Drop a <code>.dem</code> replay anywhere on this page.</p>
       <label class="button">
-        Choose a file
+        Open Replay
         <input id="file" type="file" accept=".dem" />
       </label>
       <progress id="progress" max="100" value="0"></progress>
@@ -24,23 +24,59 @@
 
     <div id="hud"></div>
     <div id="crosshair" aria-hidden="true"></div>
-    <canvas id="minimap" aria-label="Minimap"></canvas>
+    <canvas id="minimap" aria-label="Minimap. Select a hero to follow."></canvas>
+    <button id="map-view" aria-controls="minimap" aria-keyshortcuts="M" aria-expanded="false">Map View</button>
 
-    <footer id="timeline">
-      <button id="play" aria-label="Play or pause"></button>
-      <output id="clock"></output>
-      <div id="track">
-        <div id="markers"><div id="loop" hidden></div></div>
-        <input id="scrub" type="range" min="0" step="1" value="0" aria-label="Seek" />
+    <footer id="timeline" aria-label="Replay controls">
+      <div class="speed-controls">
+        <button id="slower" title="Decrease speed" aria-label="Decrease speed">−</button>
+        <select id="speed" aria-label="Playback speed">
+          <option value="0.25">0.25×</option>
+          <option value="0.5">0.5×</option>
+          <option value="1" selected>1×</option>
+          <option value="2">2×</option>
+          <option value="4">4×</option>
+          <option value="8">8×</option>
+        </select>
+        <button id="faster" title="Increase speed" aria-label="Increase speed">+</button>
       </div>
-      <select id="speed" aria-label="Playback speed">
-        <option value="0.25">0.25×</option>
-        <option value="0.5">0.5×</option>
-        <option value="1" selected>1×</option>
-        <option value="2">2×</option>
-        <option value="4">4×</option>
-        <option value="8">8×</option>
-      </select>
+      <div class="play-controls">
+        <button id="rewind" aria-label="Back five seconds" title="Back five seconds (←)">
+          <svg viewBox="0 0 16 16"><path d="M15 2v12L8 8v6L1 8l7-6v6Z"/></svg>
+        </button>
+        <button id="step-back" aria-label="Previous tick" title="Previous tick (,)">
+          <svg viewBox="0 0 16 16"><path d="M2 2h3v12H2zm11 0v12L5 8Z"/></svg>
+        </button>
+        <button id="play" aria-label="Play or pause" aria-keyshortcuts="Space" title="Play or pause (Space)"></button>
+        <button id="step-ahead" aria-label="Next tick" title="Next tick (.)">
+          <svg viewBox="0 0 16 16"><path d="M14 2h-3v12h3zM3 2v12l8-6Z"/></svg>
+        </button>
+        <button id="forward" aria-label="Forward five seconds" title="Forward five seconds (→)">
+          <svg viewBox="0 0 16 16"><path d="M1 2v12l7-6v6l7-6-7-6v6Z"/></svg>
+        </button>
+      </div>
+      <div class="event-controls">
+        <button id="prev-event" aria-label="Previous event" title="Previous event">
+          <svg viewBox="0 0 16 16"><path d="M2 2h3v12H2zm11 0v12L5 8Z"/></svg>
+        </button>
+        <select id="event-type" aria-label="Timeline events">
+          <option value="kill">Kill &amp; Death</option>
+          <option value="fight">Fights</option>
+          <option value="objective">Objectives</option>
+          <option value="all">All events</option>
+        </select>
+        <button id="next-event" aria-label="Next event" title="Next event">
+          <svg viewBox="0 0 16 16"><path d="M14 2h-3v12h3zM3 2v12l8-6Z"/></svg>
+        </button>
+      </div>
+      <div id="track">
+        <input id="scrub" type="range" min="0" step="1" value="0" aria-label="Seek" />
+        <div id="markers"><div id="loop" hidden></div></div>
+      </div>
+      <div class="replay-time">
+        <output id="clock" aria-live="off"></output>
+        <small id="match-id"></small>
+      </div>
       <button id="camera" class="button" title="Switch camera (C)" hidden></button>
       <button id="review" popovertarget="tools">Review</button>
       <div id="tools" popover>
@@ -54,7 +90,7 @@
         <button id="clean" aria-keyshortcuts="H">Hide HUD <kbd>H</kbd></button>
         <small>Tap the view or press H to restore the HUD.</small>
       </div>
-      <label class="button" for="file">Open…</label>
+      <button id="open">Open…</button>
     </footer>
 
     <script type="module" src="/src/main.ts"></script>

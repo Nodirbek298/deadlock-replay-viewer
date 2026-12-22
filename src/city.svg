@@ -1,0 +1,51 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1600 900" fill="#142527">
+  <defs>
+    <linearGradient id="sky" x2=".2" y2="1">
+      <stop stop-color="#193138"/><stop offset=".54" stop-color="#797762"/><stop offset=".8" stop-color="#e4a362"/><stop offset="1" stop-color="#503827"/>
+    </linearGradient>
+    <radialGradient id="dusk"><stop stop-color="#ffd8a0"/><stop offset=".33" stop-color="#cb8e55" stop-opacity=".63"/><stop offset="1" stop-color="#bb7150" stop-opacity="0"/></radialGradient>
+    <linearGradient id="fade" x2="0" y2="1"><stop stop-color="#0a1617" stop-opacity="0"/><stop offset="1" stop-color="#080f11"/></linearGradient>
+    <pattern id="windows" width="24" height="42" patternUnits="userSpaceOnUse"><path d="M4 2h6v22H4zM14 2h5v22h-5z" fill="#ffca82" opacity=".45"/></pattern>
+    <g id="block">
+      <path d="M0 500V60h11V40h10V20h45v18h19v23h17v439"/>
+      <path d="M5 90h92v345H5z" fill="url(#windows)" opacity=".48"/>
+      <path d="M0 72h102M0 310h102" stroke="#d4a667" opacity=".4" stroke-width="4"/>
+    </g>
+    <g id="tower">
+      <path d="M0 640V280h11v-85h14v-74h11v-19h6V76h6V35l6-35 6 35v41h6v26h6v19h11v74h14v85h11v360"/>
+      <path d="M22 251h64v275H22z" fill="url(#windows)" opacity=".46"/>
+      <path d="M35 196v-58m13 68V106m12 100V106m13 90v-58M8 305v215m92-215v215" stroke="#dfb573" stroke-width="3" opacity=".62"/>
+    </g>
+    <g id="bridge">
+      <path fill-rule="evenodd" d="M0 0h390v300H0zm29 300V164A166 128 0 0 1 361 164v136z"/>
+      <path d="M0 -22h390M0 -13h390M0 16h390M23 218v-54a172 134 0 0 1 344 0v54" stroke="#ba915a" stroke-width="3" opacity=".65" fill="none"/>
+      <path d="M15 -26v-64q0-12 10-12h22m-6 0 8-8 8 8" stroke="#101a1c" stroke-width="5" fill="none"/>
+      <path d="M43 -101h15l-3 11h-9z" fill="#f6ca80"/>
+    </g>
+  </defs>
+  <path fill="url(#sky)" d="M0 0h1600v900H0z"/>
+  <circle cx="1190" cy="385" r="570" fill="url(#dusk)"/>
+  <g fill="none" stroke="#e6c28b" opacity=".55"><circle cx="1190" cy="385" r="225"/><circle cx="1190" cy="385" r="233"/><circle cx="1190" cy="385" r="332"/></g>
+  <circle cx="1190" cy="385" r="194" fill="#ffdb93"/>
+  <g opacity=".36" fill="#b49368"><path d="M707 354h516l-20 5-230 9-21 7H719zM1126 278h466v25h-210l-87-13h-100zM915 437h463v8H956z"/></g>
+  <g fill="#6b5944" opacity=".6">
+    <use href="#block" x="730" y="452"/><use href="#tower" x="816" y="296"/><use href="#block" x="961" y="414"/>
+    <use href="#tower" x="1130" y="335"/><use href="#block" x="1224" y="420"/><use href="#block" x="1338" y="335"/>
+  </g>
+  <g fill="#3a4037">
+    <use href="#block" x="671" y="483"/><use href="#block" x="758" y="398"/><use href="#block" x="865" y="497"/>
+    <use href="#tower" transform="translate(955 135) scale(1.26)"/><use href="#block" x="1092" y="480"/>
+    <use href="#block" x="1188" y="506"/><use href="#tower" transform="translate(1290 185) scale(1.1)"/><use href="#block" x="1378" y="427"/>
+  </g>
+  <path d="M0 604h580V451h62v-65h65v221h99v-53h71v132H0zM1172 765V605h63V558h37v-75h56v75h70V330h108v401z"/>
+  <use href="#block" transform="translate(735 498) scale(1.55)"/><use href="#block" x="989" y="553"/>
+  <use href="#block" transform="translate(1430 209) scale(1.8)"/>
+  <g stroke="#101b1b" fill="none">
+    <path d="M465 30Q996 710 1700 165M460 47Q996 730 1700 181" stroke-width="3"/>
+    <path d="M493 150q569 791 1230 227" stroke-width="5"/>
+  </g>
+  <g fill="#101b1b" transform="translate(530 715) rotate(-4)">
+    <use href="#bridge"/><use href="#bridge" x="390"/><use href="#bridge" x="780"/>
+  </g>
+  <path fill="url(#fade)" d="M0 595h1600v305H0z"/>
+</svg>

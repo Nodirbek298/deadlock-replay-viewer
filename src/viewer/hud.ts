@@ -2,12 +2,14 @@ import { abilityId } from '../replay/ability.ts';
 import { formatClock, sampleHero } from '../replay/sample.ts';
 import type { HeroState } from '../replay/sample.ts';
 import { firstAtOrAfter, lastAtOrBefore } from '../replay/timeline.ts';
-import { RELOAD } from '../replay/types.ts';
+import { teamOrder } from '../replay/spectator.ts';
+import type { SpectatorAction } from '../replay/spectator.ts';
+import { RELOAD, ZIPLINE } from '../replay/types.ts';
 import type { Cooldown, Replay } from '../replay/types.ts';
 import { damageTaken } from './damage.ts';
-import type { DamageSource } from './damage.ts';
+import type { DamagePeriod, DamageSource } from './damage.ts';
 import { teamColor } from './scene.ts';
-import { formatSouls } from './vitals.ts';
+import { formatSouls, heroIcon } from './vitals.ts';
 
 interface HeroInfo {
   /** Signature abilities, in slot order. */
@@ -23,7 +25,7 @@ const json = <T>(url: string, fallback: T): Promise<T> =>
     .catch(() => fallback);
 const heroInfo = json<Record<string, HeroInfo>>('game/heroes.json', {});
 const abilityNames = json<Record<string, string>>('game/abilities.json', {});
-export const heroIcon = (heroId: number) => `game/icons/heroes/${heroId}.webp`;
+const BOOST = abilityId('citadel_ability_zipline_boost');
 
 const TEAM_NAMES = ['Hidden King', 'Archmother'];
 const FEED_SECONDS = 8;
@@ -42,7 +44,8 @@ function image(src: string, alt: string) {
 }
 
 /** The top bar, kill feed and followed hero's panel, drawn into `root`. */
-export function createHud(root: HTMLElement, replay: Replay, onSelect: (hero: number) => void) {
+export function createHud(root: HTMLElement, replay: Replay, onSelect: (hero: number) => void,
+  onSpectate: (action: SpectatorAction) => void) {
   const state = {} as HeroState;
   const { heroes, tickRate, ticksPerSample, sampleCount } = replay;
 
@@ -59,14 +62,14 @@ export function createHud(root: HTMLElement, replay: Replay, onSelect: (hero: nu
 
   const portraits = heroes.map((hero, index) => {
     const button = el('button', 'portrait');
-    button.style.setProperty('--team', teamColor(hero.team));
+    button.setAttribute('aria-label', 'Watch ' + hero.hero);
     button.title = `${hero.hero} (${hero.player})`;
     const hp = el('i', 'hp');
     const fill = hp.appendChild(el('i'));
     const timer = el('span', 'respawn');
     const worth = el('span', 'net-worth');
     const face = el('span', 'portrait-face');
-    face.append(image(`game/icons/heroes/${hero.heroId}_top.webp`, hero.hero), timer, hp);
+    face.append(image(heroIcon(hero.heroId), hero.hero), timer, hp);
     button.append(face, worth);
     button.addEventListener('click', () => onSelect(index));
     return { button, fill, timer, worth, hero };
@@ -74,19 +77,22 @@ export function createHud(root: HTMLElement, replay: Replay, onSelect: (hero: nu
   const teamSouls = [0, 1].map(() => el('output', 'team-souls'));
   const clock = el('output', 'match-clock');
   const score = el('div', 'score');
+  score.setAttribute('aria-live', 'off');
   score.append(clock);
   const sides = [0, 1].map((team) => {
     const side = el('div', `side team-${team}`);
     side.style.setProperty('--team', teamColor(team));
+    side.setAttribute('aria-label', TEAM_NAMES[team]);
     const title = el('div', 'team');
     title.style.setProperty('--team', teamColor(team));
     title.title = TEAM_NAMES[team];
-    title.append(teamSouls[team], el('span', '', TEAM_NAMES[team]));
+    title.setAttribute('aria-label', TEAM_NAMES[team]);
+    const crest = el('i', 'crest');
+    crest.setAttribute('aria-hidden', 'true');
+    title.append(teamSouls[team], crest);
     score.append(title);
     const row = el('div', 'portraits');
-    row.append(...portraits.filter(({ hero }) => hero.team === team)
-      .sort((a, b) => (a.hero.slot ?? 0) - (b.hero.slot ?? 0))
-      .map(({ button }) => button));
+    row.append(...teamOrder(heroes, team).map((index) => portraits[index].button));
     side.append(row);
     return side;
   });
@@ -94,12 +100,29 @@ export function createHud(root: HTMLElement, replay: Replay, onSelect: (hero: nu
   top.append(sides[0], score, sides[1]);
 
   const incoming = el('details', 'incoming');
-  const total = el('b');
-  const summary = el('summary', '', 'Incoming damage');
-  summary.append(total);
+  const summary = el('summary');
+  const avatar = el('span', 'damage-hero');
+  summary.append(avatar, el('strong', '', 'Incoming Damage'), el('span', 'disclosure'));
+  const scope = el('select');
+  scope.setAttribute('aria-label', 'Damage period');
+  for (const [value, label] of [['life', 'Current Life'], ['previous', 'Previous Life'], ['recent', 'Last 30 Seconds'], ['match', 'Match']]) {
+    scope.add(new Option(label, value));
+  }
   const sources = el('ol');
-  incoming.append(summary, el('small', '', 'Current life'), sources);
-  incoming.open = window.innerWidth >= 1000 && window.innerHeight >= 660;
+  sources.setAttribute('aria-label', 'Damage by source');
+  const totals = el('div', 'damage-total');
+  const total = el('b');
+  const more = el('button', '', 'Show More');
+  more.setAttribute('aria-expanded', 'false');
+  more.onclick = () => {
+    const expanded = incoming.classList.toggle('expanded');
+    more.setAttribute('aria-expanded', String(expanded));
+    more.textContent = expanded ? 'Show Less' : 'Show More';
+  };
+  totals.append(el('span', '', 'Total Damage'), total, more);
+  incoming.append(summary, scope, sources, totals);
+  const spacious = matchMedia('(min-width: 900px) and (min-height: 520px)');
+  let wide = incoming.open = spacious.matches;
   incoming.hidden = true;
   let damageAt: ReturnType<typeof damageTaken> | undefined;
   let previousRows: DamageSource[] | undefined;
@@ -108,47 +131,108 @@ export function createHud(root: HTMLElement, replay: Replay, onSelect: (hero: nu
   let feedKey = '';
 
   const panel = el('section', 'hero-panel');
+  panel.setAttribute('aria-label', 'Followed hero');
   panel.hidden = true;
   const card = el('div', 'card');
   const name = el('b');
   const player = el('span');
   const bar = el('div', 'bar');
-  const barFill = bar.appendChild(el('i'));
+  const meter = bar.appendChild(el('div', 'health-meter'));
+  const barFill = meter.appendChild(el('i'));
+  const regen = bar.appendChild(el('em', 'regen'));
   const barText = bar.appendChild(el('span'));
   const health = barText.appendChild(el('b'));
   const maximum = barText.appendChild(el('small'));
   const souls = el('output', 'souls');
   const ammo = el('output', 'ammo');
+  const rounds = el('b');
+  const capacity = el('small');
+  ammo.append(rounds, capacity);
+  const boost = el('output', 'boost');
+  const boostSeconds = el('b');
+  const boostInfo = el('span');
+  boost.append(boostSeconds, boostInfo);
   const resources = el('div', 'resources');
-  resources.append(souls, ammo);
-  const slots = [0, 1, 2, 3].map(() => {
+  const level = el('output', 'level');
+  level.title = 'Level';
+  const inventory = el('div', 'inventory');
+  inventory.setAttribute('role', 'list');
+  inventory.setAttribute('aria-label', 'Equipped items');
+  const readouts = el('div', 'readouts');
+  const gauges = ['Magazine capacity', 'Health regeneration per second', 'Maximum health'].map((label) => {
+    const gauge = el('output');
+    gauge.title = label;
+    gauge.setAttribute('aria-label', label);
+    readouts.append(gauge);
+    return gauge;
+  });
+  resources.append(level, souls, ammo, boost);
+  let lastItems: string[] | undefined;
+  const slots = [0, 1, 2, 3].map((i) => {
     const slot = el('div', 'ability');
     const cooldown = el('span', 'cooldown');
-    return { slot, cooldown, label: '', timers: [] as Cooldown[] };
+    const key = el('kbd', '', String(i + 1));
+    return { slot, cooldown, key, label: '', timers: [] as Cooldown[] };
   });
   const abilities = el('div', 'abilities');
   abilities.append(...slots.map(({ slot }) => slot));
   const who = el('div', 'who');
   who.append(name, player);
   const stats = el('div', 'stats');
-  stats.append(who, bar, resources);
-  panel.append(card, stats, abilities);
+  const watching = el('div', 'watching');
+  watching.append(card, who);
+  const controls = el('nav', 'spectator');
+  controls.setAttribute('aria-label', 'Spectator controls');
+  for (const [action, label, key] of [
+    ['next', 'Next Player', ']'], ['previous', 'Previous Player', '['], ['camera', 'Change Camera', 'C'],
+    ['team', 'Change Team', 'T'], ['hide', 'Hide HUD', 'H'],
+  ] as const) {
+    const button = el('button');
+    button.append(el('kbd', '', key), label);
+    button.setAttribute('aria-keyshortcuts', key);
+    if (action === 'next') button.title = 'Left click in shoulder view or press ]';
+    if (action === 'previous') button.title = 'Right click in shoulder view or press [';
+    button.onclick = () => onSpectate(action);
+    controls.append(button);
+  }
+  const timers = el('details', 'timers');
+  timers.open = true;
+  timers.append(el('summary', '', 'Opening Timers'));
+  const spawns = [
+    [120, 'Small Camps'], [180, 'Crates & Statues'], [180, 'Healing Snacks'], [300, 'Bridge Buffs'], [300, 'Tunnel Crates'],
+  ] as const;
+  const countdowns = spawns.map(([at, label]) => {
+    const row = el('div');
+    const time = el('time');
+    row.append(time, label);
+    timers.append(row);
+    return { at, row, time };
+  });
+  let previousSecond: number | undefined;
+  stats.append(readouts, bar, resources, inventory);
+  panel.append(watching, controls, stats, abilities, timers);
   root.replaceChildren(top, feed, panel, incoming);
 
   let info: Record<string, HeroInfo> = {};
   let names: Record<string, string> = {};
   let shown = -1;
+  let lastTick = -1;
+  let lastPeriod = '';
   const showHero = (index: number) => {
     shown = index;
+    lastTick = -1;
     panel.hidden = index < 0;
+    root.classList.toggle('following', index >= 0);
+    lastItems = undefined;
     incoming.hidden = index < 0 || !replay.incoming;
     damageAt = incoming.hidden ? undefined : damageTaken(replay, index);
     previousRows = undefined;
     if (index < 0) return;
     const hero = heroes[index];
-    panel.style.setProperty('--team', teamColor(hero.team));
+    root.style.setProperty('--team', teamColor(hero.team));
+    avatar.replaceChildren(image(heroIcon(hero.heroId), ''));
     souls.title = hero.balance ? 'Spendable souls' : 'Net worth';
-    card.replaceChildren(image(`game/icons/heroes/${hero.heroId}_top.webp`, hero.hero));
+    card.replaceChildren(image(heroIcon(hero.heroId), hero.hero));
     name.textContent = hero.hero;
     player.textContent = hero.player;
     const { abilities: slotted = [], cooldowns = [] } = info[hero.heroId] ?? {};
@@ -157,7 +241,7 @@ export function createHud(root: HTMLElement, replay: Replay, onSelect: (hero: nu
       slot.slot.hidden = !ability;
       if (!ability) return;
       slot.label = names[ability] ?? ability;
-      slot.slot.replaceChildren(image(`game/icons/abilities/${ability}.webp`, names[ability] ?? ability), slot.cooldown);
+      slot.slot.replaceChildren(image(`game/icons/abilities/${ability}.webp`, names[ability] ?? ability), slot.cooldown, slot.key);
       const duration = (cooldowns[i] ?? 0) * tickRate;
       slot.timers = hero.cooldowns?.[abilityId(ability)] ?? replay.casts
         .filter((cast) => cast.hero === index && cast.ability === ability)
@@ -172,6 +256,10 @@ export function createHud(root: HTMLElement, replay: Replay, onSelect: (hero: nu
 
   return {
     update(tick: number, selected: number) {
+      tick = Math.floor(tick);
+      if (tick === lastTick && selected === shown && scope.value === lastPeriod && spacious.matches === wide) return;
+      lastTick = tick;
+      lastPeriod = scope.value;
       const sample = Math.min(Math.floor(tick / ticksPerSample), sampleCount - 1);
       clock.textContent = formatClock(replay.clock[sample]);
       const totals = [0, 0];
@@ -184,11 +272,16 @@ export function createHud(root: HTMLElement, replay: Replay, onSelect: (hero: nu
         const dead = !state.health;
         button.classList.toggle('dead', dead);
         button.classList.toggle('selected', index === selected);
-        fill.style.width = `${(100 * state.health) / Math.max(state.maxHealth, state.health, 1)}%`;
+        if (button.ariaPressed !== String(index === selected)) button.ariaPressed = String(index === selected);
+        fill.style.height = `${(100 * state.health) / Math.max(state.maxHealth, state.health, 1)}%`;
         const back = respawns[index][sample];
         timer.textContent = dead && back >= 0 ? String(Math.ceil((back * ticksPerSample - tick) / tickRate)) : '';
       });
-      teamSouls.forEach((output, team) => (output.textContent = formatSouls(totals[team])));
+      teamSouls.forEach((output, team) => {
+        const value = totals[team];
+        output.textContent = value < 1000 ? String(value) : Math.floor(value / 1000) + 'k';
+        output.title = TEAM_NAMES[team] + ' · ' + value + ' souls';
+      });
 
       const first = firstAtOrAfter(replay.kills, tick, false);
       let from = first;
@@ -211,21 +304,39 @@ export function createHud(root: HTMLElement, replay: Replay, onSelect: (hero: nu
 
       if (selected !== shown) showHero(selected);
       if (selected < 0) return;
-      const rows = damageAt?.(tick);
+      if (spacious.matches !== wide) wide = incoming.open = spacious.matches;
+      const second = Math.floor(replay.clock[sample]);
+      if (previousSecond !== second) {
+        previousSecond = second;
+        timers.hidden = second < 0 || second >= spawns[spawns.length - 1][0];
+        for (const { at, row, time } of countdowns) {
+          row.hidden = at <= second;
+          time.textContent = formatClock(at - second);
+        }
+      }
+      const rows = damageAt?.(tick, scope.value as DamagePeriod);
       if (rows && rows !== previousRows) {
         previousRows = rows;
-        total.textContent = String(rows.reduce((sum, row) => sum + row.damage, 0));
+        const sum = rows.reduce((amount, row) => amount + row.damage, 0);
+        total.textContent = String(sum);
+        more.disabled = !rows.length;
         sources.replaceChildren(...rows.map(({ attacker, damage, count, kind, ability }) => {
           const row = el('li');
           const source = heroes[attacker];
           const label = (ability && names[ability]) || kind;
           if (source) row.append(image(heroIcon(source.heroId), source.hero));
-          else row.append(el('i'));
-          const meter = el('span', '', label);
+          else row.append(el('i', kind === 'Trooper' || kind === 'Medic trooper' ? 'trooper' : ''));
+          const meter = el('span', 'damage-meter');
+          const type = el('i', kind === 'Gun damage' ? 'bullet' : kind === 'Ability' ? 'magic' : '');
+          meter.append(type, el('span', '', label));
+          if (count > 1) meter.append(el('small', '', '×' + count));
           meter.style.setProperty('--amount', `${100 * damage / rows[0].damage}%`);
           meter.style.setProperty('--source', kind === 'Ability' ? '#9354a3' : '#af7422');
           row.title = `${source ? source.hero + ' · ' : ''}${label} ×${count}`;
-          row.append(meter, el('small', '', `×${count}`), el('b', '', String(damage)));
+          row.append(meter, el('b', '', String(damage)));
+          const detail = el('div', 'source-detail');
+          detail.textContent = (source?.hero ?? kind) + ' · ' + count + (count === 1 ? ' hit' : ' hits') + ' · ' + Math.round(100 * damage / sum) + '%';
+          row.append(detail);
           return row;
         }));
       }
@@ -238,7 +349,54 @@ export function createHud(root: HTMLElement, replay: Replay, onSelect: (hero: nu
       const clip = hero.ammo?.[sample] ?? -1;
       const transformed = hero.heroId === 80 && lastAtOrBefore(hero.alternateForm ?? [], tick)?.active;
       ammo.hidden = !state.health || clip < 0 || !!transformed;
-      ammo.textContent = ammo.hidden ? '' : hero.moves[sample] & RELOAD ? `Reloading · ${clip}` : `${clip} ammo`;
+      const speedBoost = lastAtOrBefore(hero.cooldowns?.[BOOST] ?? [], tick);
+      const remaining = speedBoost ? Math.max(0, speedBoost.ready - tick) : 0;
+      boost.hidden = !speedBoost || !state.health;
+      if (speedBoost) {
+        const seconds = Math.ceil(remaining / tickRate);
+        boost.classList.toggle('ready', seconds === 0);
+        boostSeconds.textContent = seconds ? String(seconds) : '✓';
+        boost.style.setProperty('--left', String(remaining ? Math.min(1, remaining / speedBoost.duration) : 0));
+        boostInfo.hidden = !(hero.moves[sample] & ZIPLINE);
+        boostInfo.textContent = seconds ? 'Zipline Speed Boost ' + seconds + 's' : 'Zipline Speed Boost ready';
+        boost.setAttribute('aria-label', boostInfo.textContent);
+        boost.title = boostInfo.textContent;
+      }
+      const current = lastAtOrBefore(hero.stats ?? [], tick);
+      const limit = current?.capacity && Math.max(clip, current.capacity);
+      const reloading = !!(hero.moves[sample] & RELOAD);
+      ammo.classList.toggle('reloading', reloading);
+      rounds.textContent = String(clip);
+      capacity.textContent = limit ? ' / ' + limit : '';
+      ammo.style.setProperty('--rounds', String(limit ? Math.min(1, clip / limit) : 1));
+      ammo.setAttribute('aria-label', (reloading ? 'Reloading, ' : '') + clip + ' rounds' + (limit ? ' of ' + limit : ''));
+      regen.hidden = current?.regen === undefined;
+      regen.textContent = current?.regen?.toFixed(1) ?? '';
+      level.hidden = !current;
+      level.textContent = String(current?.level ?? '');
+      gauges[0].hidden = !limit;
+      gauges[0].textContent = String(limit ?? '');
+      gauges[1].hidden = regen.hidden;
+      gauges[1].textContent = regen.textContent;
+      gauges[2].textContent = String(state.maxHealth);
+      inventory.hidden = !current;
+      if (current && current.items !== lastItems) {
+        lastItems = current.items;
+        const cells = Array.from({ length: Math.max(12, current.items.length) }, (_, i) => {
+          const item = current.items[i];
+          const cell = el('span');
+          if (!item) return cell;
+          const title = names[item] ?? item.replace(/^upgrade_/, '').replaceAll('_', ' ');
+          cell.title = title;
+          cell.tabIndex = 0;
+          cell.setAttribute('role', 'listitem');
+          cell.setAttribute('aria-label', title);
+          cell.className = item === 'upgrade_endurance' ? 'item regen-item' : 'item';
+          cell.textContent = item === 'upgrade_endurance' ? '+' : title.split(' ').slice(0, 2).map((part) => part[0]).join('');
+          return cell;
+        });
+        inventory.replaceChildren(...cells);
+      }
       for (const [i, slot] of slots.entries()) {
         const locked = hero.unlocked !== undefined && !(hero.unlocked[sample] & (1 << i));
         slot.slot.classList.toggle('locked', locked);

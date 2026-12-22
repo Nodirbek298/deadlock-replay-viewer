@@ -279,7 +279,7 @@ export function createView(container: HTMLElement, replay: Replay, fights: Fight
     name.textContent = hero.hero;
     const player = document.createElement('span');
     player.textContent = hero.player;
-    const vitals = createVitals();
+    const vitals = createVitals(hero.heroId);
     const cast = document.createElement('em');
     cast.className = 'cast';
     cast.hidden = true;
@@ -406,6 +406,7 @@ export function createView(container: HTMLElement, replay: Replay, fights: Fight
   function setViewScale() {
     const close = followed >= 0 && shoulder;
     heroes.forEach((hero, index) => {
+      hero.xrayMaterial.opacity = close ? 0.11 : 0.45;
       hero.xrayMaterial.visible = overlays && (!close || index !== followed);
     });
     hiddenCables.visible = overlays && !close;

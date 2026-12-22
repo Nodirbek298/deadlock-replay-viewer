@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 
-import type { Replay } from '../src/replay/types.ts';
-import { createMinimap } from '../src/viewer/minimap.ts';
+import type { HeroTrack, Replay } from '../src/replay/types.ts';
+import { createMinimap, minimapHeroAt } from '../src/viewer/minimap.ts';
 
 export function checkMinimap() {
   const unit = { handle: 1, team: 0, start: 15, pos: Int16Array.of(0, 0, 0, 0, 400, 200, 0, 0) };
@@ -14,25 +14,85 @@ export function checkMinimap() {
   const routes: number[][] = [];
   const dots: number[][] = [];
   let towers = 0;
+  let diamonds = 0;
+  let terrain: Uint8ClampedArray | undefined;
+  const portraits: string[] = [];
+  const arcs: number[] = [];
+  const arrows: number[][] = [];
+  class Portrait {
+    src = '';
+    complete = true;
+    naturalWidth = 128;
+  }
   const context = {
-    scale() {}, setTransform() {}, moveTo() {}, beginPath() {}, stroke() {}, fill() {}, drawImage() {}, fillRect() {},
-    clearRect() { dots.length = towers = 0; },
+    scale() {}, setTransform() {}, save() {}, restore() {}, clip() {}, translate() {}, lineTo() {},
+    beginPath() {}, stroke() {}, fill() {}, fillRect() {},
+    moveTo(x: number, y: number) { arrows.push([x, y]); },
+    drawImage(image: unknown) { if (image instanceof Portrait) portraits.push(image.src); },
+    createImageData(width: number, height: number) { return { data: new Uint8ClampedArray(width * height * 4) }; },
+    putImageData(image: ImageData) { terrain = image.data; },
+    rotate(angle: number) { if (angle === Math.PI / 4) diamonds++; },
+    clearRect() { dots.length = towers = diamonds = portraits.length = arcs.length = arrows.length = 0; },
     bezierCurveTo(...points: number[]) { routes.push(points.map(Math.round)); },
-    arc(x: number, y: number) { dots.push([Math.round(x), Math.round(y)]); },
+    arc(x: number, y: number, r: number, start: number, end: number) {
+      if (r === 2) dots.push([Math.round(x), Math.round(y)]);
+      if (start === -Math.PI / 2) arcs.push(end - start);
+    },
     rect() { towers++; },
   };
-  const canvas = { clientWidth: 220, getContext: () => context } as unknown as HTMLCanvasElement;
-  Object.assign(globalThis, { devicePixelRatio: 2, document: { createElement: () => canvas } });
+  let width = 220;
+  const canvas = { get clientWidth() { return width; }, getContext: () => context } as unknown as HTMLCanvasElement;
+  Object.assign(globalThis, { devicePixelRatio: 2, Image: Portrait, document: { createElement: () => ({ getContext: () => context }) } });
   try {
     const draw = createMinimap(canvas, replay, []);
     for (const [tick, count, objectives] of [[59, 0, 0], [62, 2, 1], [64, 2, 1], [66, 1, 1], [67, 1, 0], [68, 0, 0], [62, 2, 1]]) {
       draw(tick, -1);
       assert.equal(dots.length, count, `troopers at tick ${tick}`);
       assert.equal(towers, objectives, `objectives at tick ${tick}`);
+      assert.equal(diamonds, objectives);
       if (tick === 62) assert.deepEqual(dots[0], [112, 109]);
     }
     assert.deepEqual(routes, [[121, 88, 132, 77, 143, 66]], 'cache the projected cable across seeks');
+    assert.equal(canvas.width, 440);
+    width = 320;
+    draw(62, -1);
+    assert.equal(canvas.width, 640);
+    assert.deepEqual(routes.at(-1), [176, 128, 192, 112, 208, 96]);
+    Object.assign(globalThis, { devicePixelRatio: 3 });
+    draw(62, -1);
+    assert.equal(canvas.width, 960);
+    const heights = { width: 4, height: 4, data: Float32Array.of(
+      1800, 1800, 1800, 1800, 1800, 1800, 1800, 1800, 200, 200, 200, 1800, 200, 200, 200, 1800,
+    ) };
+    draw(62, -1, heights);
+    assert.ok(terrain && terrain[1] > terrain[9] && terrain[5] > terrain[1], 'streets face north and building edges stand out');
+    const layer = terrain;
+    draw(65, -1, heights);
+    assert.equal(terrain, layer);
+    const tracks = [[2200, 50, 0], [2640, 100, 100], [3080, 0, 0]];
+    const heroes: HeroTrack[] = tracks.map(([x, health, nextHealth], index) => ({
+      heroId: index + 1, player: '', hero: '', team: 1, ang: new Float32Array(4),
+      pos: Float32Array.of(x, 4400, 0, x + 220, 4400, 0),
+      view: Float32Array.of(0, 90, 70, 0, 90, 70), motion: new Float32Array(8), moves: Uint16Array.of(1, 1),
+      health: Uint16Array.of(health, nextHealth),
+      maxHealth: Uint16Array.of(100, 100), souls: new Uint32Array(2),
+    }));
+    const match = { ...replay, sampleCount: 2, heroes };
+    createMinimap(canvas, match, [])(0, 0);
+    assert.deepEqual(portraits, ['game/icons/heroes/2.webp', 'game/icons/heroes/1.webp']);
+    assert.deepEqual(arcs, [2 * Math.PI, Math.PI]);
+    assert.ok(arrows[0][1] < width * 0.3, 'north-facing arrows point up');
+    assert.equal(minimapHeroAt(null, 0, 0.6, 0.3, 0.04), -1);
+    assert.equal(minimapHeroAt(match, 0, 1, 0, 1), -1, 'outside the circular map');
+    assert.equal(minimapHeroAt(match, 0, 0.6, 0.7, 0.04), -1, 'north is up');
+    assert.equal(minimapHeroAt(match, 0, 0.64, 0.3, 0.01), -1, 'ignore a dead hero');
+    assert.equal(minimapHeroAt(match, 0, 0.618, 0.3, 0.04), 1, 'pick the closer of overlapping portraits');
+    assert.equal(minimapHeroAt(match, 0, 0.55, 0.3, 0.04), -1, 'outside click tolerance');
+    assert.equal(minimapHeroAt(match, 1, 0.625, 0.3, 0.001), 1, 'interpolated position');
+    assert.equal(minimapHeroAt(match, 2, 0.6, 0.3, 0.01), -1, 'hero died');
+    assert.equal(minimapHeroAt(match, 0, 0.6, 0.3, 0.01), 0, 'rewind restores the hero');
   } finally {
+    Reflect.deleteProperty(globalThis, 'Image');
     Reflect.deleteProperty(globalThis, 'document');
     Reflect.deleteProperty(globalThis, 'devicePixelRatio');
   }

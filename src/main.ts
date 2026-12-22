@@ -1,14 +1,17 @@
 import './style.css';
+import './transport.css';
 
 import { findFights } from './replay/fights.ts';
 import type { Fight } from './replay/fights.ts';
-import { Playback } from './replay/playback.ts';
+import { Playback, replayEvents } from './replay/playback.ts';
 import type { Object3D } from 'three';
 
 import type { Replay, WorkerMessage } from './replay/types.ts';
 import { loadMap } from './viewer/map.ts';
+import { switchPlayer } from './replay/spectator.ts';
+import type { SpectatorAction } from './replay/spectator.ts';
 import { createHud } from './viewer/hud.ts';
-import { createMinimap } from './viewer/minimap.ts';
+import { createMinimap, minimapHeroAt } from './viewer/minimap.ts';
 import { createView, teamColor } from './viewer/scene.ts';
 
 const TEAM_NAMES = ['Amber', 'Sapphire'];
@@ -22,11 +25,17 @@ const progress = $<HTMLProgressElement>('progress');
 const fileInput = $<HTMLInputElement>('file');
 const hud = $('hud');
 const minimap = $<HTMLCanvasElement>('minimap');
+const mapButton = $('map-view');
 const playButton = $('play');
 const clock = $('clock');
 const markers = $('markers');
 const scrub = $<HTMLInputElement>('scrub');
 const speed = $<HTMLSelectElement>('speed');
+const slower = $<HTMLButtonElement>('slower');
+const faster = $<HTMLButtonElement>('faster');
+const eventType = $<HTMLSelectElement>('event-type');
+const prevEvent = $<HTMLButtonElement>('prev-event');
+const nextEvent = $<HTMLButtonElement>('next-event');
 const cameraButton = $('camera');
 const tools = $('tools');
 const review = $('review');
@@ -37,6 +46,8 @@ const range = $('range');
 const markOut = $<HTMLButtonElement>('mark-out');
 const clearLoop = $<HTMLButtonElement>('clear-loop');
 
+let fights: Fight[] = [];
+let events: ReturnType<typeof replayEvents> = [];
 let worker: Worker | undefined;
 let playback: Playback | undefined;
 let view: ReturnType<typeof createView> | undefined;
@@ -59,7 +70,11 @@ function load(file: File) {
   view?.dispose();
   view = playback = drawHud = drawMinimap = undefined;
   hud.replaceChildren();
+  hud.classList.remove('following');
+  hud.style.removeProperty('--team');
   markers.replaceChildren();
+  fights = [];
+  events = [];
   tap = undefined;
   worker = new Worker(new URL('./replay/worker.ts', import.meta.url), { type: 'module' });
   const fail = (message: string) => {
@@ -87,14 +102,15 @@ function start(replay: Replay) {
   scrub.max = String(playback.lastTick);
   // The canvas must be laid out before the minimap reads its size.
   document.body.dataset.state = 'ready';
-  const fights = findFights(replay);
+  fights = findFights(replay);
   view = createView(viewport, replay, fights, select);
   view.setMap(map);
   view.setShoulder(shoulder);
   cameraButton.hidden = true;
   drawMinimap = createMinimap(minimap, replay, fights);
-  drawHud = createHud(hud, replay, select);
-  buildMarkers(playback, fights);
+  drawHud = createHud(hud, replay, select, spectate);
+  $('match-id').textContent = replay.matchId ? 'Match ' + replay.matchId : '';
+  buildMarkers();
   updateReview(playback);
   playback.toggle();
 }
@@ -104,54 +120,60 @@ loadMap().then((loaded) => {
   view?.setMap(map);
 });
 
-function buildMarkers(player: Playback, fights: Fight[]) {
-  const { heroes, kills, objectives, tickRate } = player.replay;
+function buildMarkers() {
+  const player = playback;
+  if (!player) return;
+  const { heroes, tickRate } = player.replay;
   const lastTick = Math.max(1, player.lastTick);
-  const marker = (at: number, className: string, scoringTeam: number, text: string) => {
-    const button = el('button');
-    button.className = className;
-    button.tabIndex = -1;
-    button.title = `${player.clockAt(at)}  ${text}`;
-    button.style.left = `${(100 * at) / lastTick}%`;
-    button.style.background = teamColor(scoringTeam);
-    button.addEventListener('click', () => player.seek(at - MARKER_LEAD_SECONDS * tickRate));
-    return button;
-  };
   const describe = (index: number) => (heroes[index] ? `${heroes[index].hero} (${heroes[index].player})` : 'The map');
-
-  markers.replaceChildren(
-    loop,
-    ...fights.map((fight) => {
-      const button = marker(
-        fight.startTick,
-        'fight',
-        fight.damage[0] < fight.damage[1] ? 0 : 1,
-        `Fight: ${fight.heroes.length} heroes, ${fight.kills.length} kills`,
-      );
-      button.style.width = `${(100 * (fight.endTick - fight.startTick)) / lastTick}%`;
-      return button;
-    }),
-    ...kills.map((kill) =>
-      marker(kill.tick, 'kill', 1 - heroes[kill.victim].team, `${describe(kill.killer)} killed ${describe(kill.victim)}`),
-    ),
-    ...objectives
-      .filter((objective) => objective.destroyedTick !== null)
-      .map((objective) =>
-        marker(
-          objective.destroyedTick!,
-          'objective',
-          objective.team < 0 ? -1 : 1 - objective.team,
-          `${TEAM_NAMES[objective.team] ?? ''} ${objective.kind} destroyed`.trim(),
-        ),
-      ),
-  );
+  events = replayEvents(player.replay, fights, eventType.value, selected);
+  const scope = selected >= 0 && eventType.value === 'kill' ? heroes[selected].hero : 'All heroes';
+  eventType.title = `${scope} · ${events.length} events`;
+  markers.replaceChildren(loop, ...events.map((event) => {
+    const { tick } = event;
+    const button = el('button');
+    button.tabIndex = -1;
+    button.style.left = `${(100 * tick) / lastTick}%`;
+    button.addEventListener('click', () => player.seek(tick - MARKER_LEAD_SECONDS * tickRate));
+    let description: string;
+    if ('fight' in event) {
+      const { fight } = event;
+      button.className = 'fight';
+      button.style.background = teamColor(fight.damage[0] < fight.damage[1] ? 0 : 1);
+      button.style.width = `${100 * (fight.endTick - tick) / lastTick}%`;
+      description = `Fight: ${fight.heroes.length} heroes, ${fight.kills.length} kills`;
+    } else if ('kill' in event) {
+      const { killer, victim } = event.kill;
+      button.className = 'kill';
+      description = `${describe(killer)} killed ${describe(victim)}`;
+    } else {
+      const { team, kind } = event.objective;
+      button.className = 'objective';
+      button.style.background = teamColor(team < 0 ? -1 : 1 - team);
+      description = `${TEAM_NAMES[team] ?? ''} ${kind} destroyed`.trim();
+    }
+    button.title = `${player.clockAt(tick)}  ${description}`;
+    return button;
+  }));
 }
 
 function select(index: number) {
+  setMapView(false);
   selected = index === selected ? -1 : index;
   view?.follow(selected);
+  buildMarkers();
   cameraButton.hidden = selected < 0;
   document.body.dataset.camera = selected >= 0 && shoulder ? 'shoulder' : 'orbit';
+}
+
+function spectate(action: SpectatorAction) {
+  if (!playback) return;
+  if (action === 'camera') setShoulder(!shoulder);
+  else if (action === 'hide') setClean(true);
+  else {
+    const next = switchPlayer(playback.replay.heroes, selected, action);
+    if (next !== selected) select(next);
+  }
 }
 
 function setShoulder(next: boolean) {
@@ -161,7 +183,24 @@ function setShoulder(next: boolean) {
   document.body.dataset.camera = selected >= 0 && shoulder ? 'shoulder' : 'orbit';
 }
 
+function setMapView(open: boolean) {
+  document.body.toggleAttribute('data-map', open);
+  mapButton.textContent = open ? 'Close Map' : 'Map View';
+  mapButton.setAttribute('aria-expanded', String(open));
+}
+
+minimap.addEventListener('click', (event) => {
+  if (!playback) return;
+  const { left, top, width } = minimap.getBoundingClientRect();
+  const index = minimapHeroAt(playback.replay, playback.tick, (event.clientX - left) / width,
+    (event.clientY - top) / width, Math.max(0.04, 9 / width));
+  if (index < 0) setMapView(!document.body.hasAttribute('data-map'));
+  else if (index !== selected) select(index);
+  else setMapView(false);
+});
+
 function setClean(clean: boolean) {
+  setMapView(false);
   if (tools.matches(':popover-open')) tools.hidePopover();
   document.body.toggleAttribute('data-clean', clean);
   view?.setOverlays(!clean);
@@ -169,6 +208,8 @@ function setClean(clean: boolean) {
 
 function updateReview(player: Playback) {
   const { reviewTick, loopStart, loopEnd, lastTick } = player;
+  prevEvent.disabled = !events.length || player.tick <= events[0].tick;
+  nextEvent.disabled = !events.length || player.tick >= events[events.length - 1].tick;
   const label = loopStart === undefined ? 'Review' : loopEnd === undefined ? 'Loop…' : 'Loop';
   if (review.textContent !== label) review.textContent = label;
   loop.hidden = loopStart === undefined;
@@ -193,12 +234,12 @@ function frame(now: number) {
 
   const tick = playback.advance(now, Number(speed.value));
   scrub.value = String(playback.reviewTick);
-  const symbol = playback.playing ? '❚❚' : '▶';
-  if (playButton.textContent !== symbol) playButton.textContent = symbol;
+  playButton.classList.toggle('playing', playback.playing);
+  scrub.style.setProperty('--progress', playback.tick / Math.max(1, playback.lastTick) * 100 + '%');
   view.update(tick);
   if (document.body.hasAttribute('data-clean')) return;
   updateReview(playback);
-  drawMinimap(tick, selected);
+  drawMinimap(tick, selected, map?.userData.snow?.image);
   clock.textContent = `${playback.clockAt(tick)} / ${playback.clockAt(playback.lastTick)}`;
   drawHud?.update(tick, selected);
 }
@@ -210,6 +251,7 @@ function bind(id: string, code: string, action: () => void) {
   shortcuts.set(code, action);
 }
 
+bind('map-view', 'KeyM', () => setMapView(!document.body.hasAttribute('data-map')));
 bind('prev', 'Comma', () => playback?.step(-1));
 bind('next', 'Period', () => playback?.step(1));
 bind('mark-in', 'KeyI', () => playback?.markIn());
@@ -217,16 +259,52 @@ bind('mark-out', 'KeyO', () => playback?.markOut());
 bind('clear-loop', 'KeyL', () => playback?.clearLoop());
 bind('clean', 'KeyH', () => setClean(!document.body.hasAttribute('data-clean')));
 
+shortcuts.set('BracketRight', () => spectate('next'));
+shortcuts.set('BracketLeft', () => spectate('previous'));
+shortcuts.set('KeyT', () => spectate('team'));
+
 let tap: PointerEvent | undefined;
 viewport.addEventListener('pointerdown', (event) => {
-  if (document.body.hasAttribute('data-clean') && event.isPrimary && event.button === 0) tap = event;
+  if (!event.isPrimary || !(event.target instanceof HTMLCanvasElement)) return;
+  const dismiss = document.body.matches('[data-clean], [data-map]');
+  if (dismiss ? event.button === 0 : selected >= 0 && shoulder && (event.button === 0 || event.button === 2)) tap = event;
 });
 viewport.addEventListener('pointerup', (event) => {
   if (tap?.pointerId === event.pointerId && Math.hypot(tap.clientX - event.clientX, tap.clientY - event.clientY) < 5) {
-    setClean(false);
+    if (document.body.hasAttribute('data-clean')) setClean(false);
+    else if (document.body.hasAttribute('data-map')) setMapView(false);
+    else if (selected >= 0 && shoulder) spectate(tap.button === 0 ? 'next' : 'previous');
   }
   tap = undefined;
 });
+
+function changeSpeed(delta: number) {
+  const last = speed.options.length - 1;
+  speed.selectedIndex = Math.max(0, Math.min(last, speed.selectedIndex + delta));
+  slower.disabled = speed.selectedIndex === 0;
+  faster.disabled = speed.selectedIndex === last;
+}
+
+function jump(direction: -1 | 1) {
+  if (playback) playback.seek(playback.tick + direction * ARROW_SEEK_SECONDS * playback.replay.tickRate);
+}
+
+changeSpeed(0);
+slower.addEventListener('click', () => changeSpeed(-1));
+faster.addEventListener('click', () => changeSpeed(1));
+speed.addEventListener('change', () => changeSpeed(0));
+eventType.addEventListener('change', buildMarkers);
+prevEvent.addEventListener('click', () => playback?.seekEvent(events, -1));
+nextEvent.addEventListener('click', () => playback?.seekEvent(events, 1));
+$('step-back').addEventListener('click', () => playback?.step(-1));
+$('step-ahead').addEventListener('click', () => playback?.step(1));
+$('rewind').addEventListener('click', () => jump(-1));
+$('forward').addEventListener('click', () => jump(1));
+$('open').addEventListener('click', () => fileInput.click());
+viewport.addEventListener('contextmenu', (event) => {
+  if (selected >= 0 && shoulder && event.target instanceof HTMLCanvasElement) event.preventDefault();
+});
+viewport.addEventListener('pointercancel', () => { tap = undefined; });
 
 playButton.addEventListener('click', () => playback?.toggle());
 cameraButton.addEventListener('click', () => setShoulder(!shoulder));
@@ -252,6 +330,8 @@ addEventListener('keydown', (event) => {
     if (!event.repeat || event.code === 'Comma' || event.code === 'Period') action();
   } else if (event.code === 'Escape' && document.body.hasAttribute('data-clean')) {
     setClean(false);
+  } else if (event.code === 'Escape' && document.body.hasAttribute('data-map') && !tools.matches(':popover-open')) {
+    setMapView(false);
   } else if (event.target instanceof HTMLSelectElement) {
     return;
   } else if (event.code === 'Space') {
@@ -261,7 +341,7 @@ addEventListener('keydown', (event) => {
     playback.toggle();
   } else if (event.code === 'ArrowLeft' || event.code === 'ArrowRight') {
     event.preventDefault();
-    playback.seek(playback.tick + (event.code === 'ArrowLeft' ? -1 : 1) * ARROW_SEEK_SECONDS * playback.replay.tickRate);
+    jump(event.code === 'ArrowLeft' ? -1 : 1);
   } else if (event.code === 'KeyC' && selected >= 0) {
     setShoulder(!shoulder);
   } else if (event.code === 'Escape' && selected >= 0 && !tools.matches(':popover-open')) {

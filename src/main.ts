@@ -140,6 +140,84 @@ labelsReady.then(() => {
   if (eventType.value === 'effect' || eventType.value === 'all') buildMarkers();
 });
 
+const choices = $('timeline').appendChild(el('section'));
+choices.id = 'event-choices';
+choices.popover = 'auto';
+choices.setAttribute('aria-label', 'Nearby events');
+
+function chooseMarker(nearby: number[], x: number, tick: number) {
+  const player = playback!;
+  const seek = el('button', 'Seek to ' + player.clockAt(tick));
+  seek.onclick = () => player.seek(tick);
+  const header = el('header');
+  header.append(seek, el('button', 'Close'));
+  const buttons = markers.querySelectorAll('button');
+  const rows = nearby.map((index) => {
+    const event = events[index];
+    const time = el('time', player.clockAt(event.tick));
+    time.append(el('small', '#' + event.tick));
+    const row = el('button');
+    row.append(time, buttons[index].dataset.description!);
+    row.onclick = () => player.seekMarker(event);
+    return row;
+  });
+  const distance = (i: number) => Math.abs(events[i].tick - tick);
+  const nearest = nearby.reduce((a, b) => distance(a) <= distance(b) ? a : b);
+  const anchor = rows[nearby.indexOf(nearest)];
+  anchor.className = 'nearest';
+  choices.replaceChildren(header, ...rows);
+  choices.style.setProperty('--at', x + 'px');
+  choices.showPopover();
+  choices.scrollTop = anchor.offsetTop - choices.clientHeight / 2;
+}
+
+choices.addEventListener('click', (event) => {
+  if (event.target instanceof Element && event.target.closest('button')) choices.hidePopover();
+});
+choices.addEventListener('beforetoggle', (event) => {
+  if (event.newState === 'closed') choices.replaceChildren();
+});
+
+const track = $('track');
+let press: { x: number; y: number; drag: boolean; nearby: number[] } | undefined;
+track.addEventListener('touchstart', (event) => {
+  press = undefined;
+  if (!playback || event.touches.length !== 1) return;
+  if (choices.matches(':popover-open')) choices.hidePopover();
+  const { clientX: x, clientY: y } = event.touches[0];
+  const nearby: number[] = [];
+  markers.querySelectorAll('button').forEach((marker, index) => {
+    const rect = marker.getBoundingClientRect();
+    if (rect.left <= x + 10 && rect.right >= x - 10) nearby.push(index);
+  });
+  if (event.target === scrub && nearby.length < 2) return;
+  event.preventDefault();
+  press = { x, y, drag: false, nearby };
+}, { passive: false });
+
+function touchTrack(event: TouchEvent) {
+  if (!playback || !press) return;
+  const { clientX, clientY } = event.changedTouches[0];
+  if (Math.abs(clientX - press.x) >= 6) press.drag = true;
+  const { left, width } = markers.getBoundingClientRect();
+  const tick = Math.round((clientX - left) / width * playback.lastTick);
+  if (press.drag) {
+    playback.seek(tick);
+    requestDraw();
+  } else if (event.type === 'touchend' && Math.abs(clientY - press.y) < 10) {
+    if (press.nearby.length > 1) chooseMarker(press.nearby, press.x, tick);
+    else if (press.nearby.length) {
+      playback.seekMarker(events[press.nearby[0]]);
+      requestDraw();
+    }
+  }
+  if (event.type === 'touchend') press = undefined;
+}
+
+track.addEventListener('touchmove', touchTrack);
+track.addEventListener('touchend', touchTrack);
+track.addEventListener('touchcancel', () => { press = undefined; });
+
 function arrangeMarkers() {
   const limits = { effect: 8, kill: 8, fight: 3, objective: 1 };
   const lanes = Object.entries(limits).flatMap(([type, limit]) => {
@@ -167,6 +245,8 @@ function arrangeMarkers() {
 new ResizeObserver(arrangeMarkers).observe(markers);
 
 function buildMarkers() {
+  press = undefined;
+  if (choices.matches(':popover-open')) choices.hidePopover();
   const player = playback;
   if (!player) return;
   const { heroes, tickRate } = player.replay;
@@ -206,6 +286,7 @@ function buildMarkers() {
       button.style.background = teamColor(team < 0 ? -1 : 1 - team);
       description = `${TEAM_NAMES[team] ?? ''} ${kind} destroyed`.trim();
     }
+    button.dataset.description = description;
     button.title = `${player.clockAt(tick)}  ${description}`;
     button.setAttribute('aria-label', button.title);
     return button;
@@ -240,6 +321,7 @@ function setShoulder(next: boolean) {
 }
 
 function setMapView(open: boolean) {
+  if (choices.matches(':popover-open')) choices.hidePopover();
   requestDraw();
   document.body.toggleAttribute('data-map', open);
   mapButton.textContent = open ? 'Close Map' : 'Map View';
@@ -447,6 +529,7 @@ addEventListener('drop', (event) => {
 addEventListener('keydown', (event) => {
   if (!playback || event.ctrlKey || event.altKey || event.metaKey) return;
   if (event.target === audioStart) return;
+  if (choices.matches(':popover-open') && (event.code === 'Escape' || event.code === 'Space')) return;
   requestDraw();
   const action = shortcuts.get(event.code);
   if (action) {

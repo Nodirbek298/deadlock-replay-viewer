@@ -159,7 +159,7 @@ function garment(model: THREE.Object3D, mesh: THREE.SkinnedMesh, panel: Seam[]) 
   });
 
   type Point = typeof points[number];
-  const edges: { a: Point; b: Point; max: number; share: number }[] = [];
+  const edges: { a: Point; b: Point; length: number; share: number }[] = [];
   if (segments.length) {
     const byVertex = new Map<number, Point>();
     for (const p of points) for (const i of p.vertices) byVertex.set(i, p);
@@ -167,13 +167,13 @@ function garment(model: THREE.Object3D, mesh: THREE.SkinnedMesh, panel: Seam[]) 
       for (const j of panel[i].adjacent) {
         const b = byVertex.get(j);
         if (!b || a.vertices[0] >= b.vertices[0] || !(a.fade + b.fade)) continue;
-        edges.push({ a, b, max: 1.25 * a.bind.distanceTo(b.bind), share: a.fade / (a.fade + b.fade) });
+        edges.push({ a, b, length: a.bind.distanceTo(b.bind), share: a.fade / (a.fade + b.fade) });
       }
     }
   }
 
   // Resolve the short edges last to keep the fine folds from taking all the stretch.
-  edges.sort((a, b) => b.max - a.max);
+  edges.sort((a, b) => b.length - a.length);
   const nearby = segments.length ? points.map(() => [] as typeof segments) : [];
   const patches = segments.length ? points.map(({ bind }) => {
     const patch = [];
@@ -209,6 +209,24 @@ function garment(model: THREE.Object3D, mesh: THREE.SkinnedMesh, panel: Seam[]) 
   const point = new THREE.Vector3();
   const normal = new THREE.Vector3();
   const away = new THREE.Vector3();
+
+  function contactRadius({ innerUpper, innerLower, slit }: typeof segments[number], t: number) {
+    const radius = THREE.MathUtils.lerp(innerUpper, innerLower, t);
+    return slit ? radius * THREE.MathUtils.smoothstep(t, 0.08, 0.26) : radius;
+  }
+
+  // A final tension correction can pull fabric back inside either leg.
+  function pull({ posed }: Point, amount: number) {
+    if (!amount) return;
+    posed.addScaledVector(away, amount);
+    for (const leg of segments) {
+      const t = leg.line.closestPointToPointParameter(posed, true);
+      const radius = contactRadius(leg, t);
+      const distance = leg.line.at(t, normal).sub(posed).length();
+      if (distance < radius) posed.addScaledVector(normal, (distance - radius) / Math.max(distance, 0.01));
+    }
+  }
+
   let onFloor = false;
   return (slide: number) => {
     if (!segments.length && !slide && !onFloor) return;
@@ -262,10 +280,10 @@ function garment(model: THREE.Object3D, mesh: THREE.SkinnedMesh, panel: Seam[]) 
       for (let i = 0; i < points.length; i++) {
         const { posed, fade } = points[i];
         if (!fade) continue;
-        for (const { line, upper, lower, innerUpper, innerLower, slit } of nearby[i]) {
+        for (const leg of nearby[i]) {
+          const { line, upper, lower } = leg;
           const t = line.closestPointToPointParameter(posed, true);
-          let radius = contact ? THREE.MathUtils.lerp(innerUpper, innerLower, t) : THREE.MathUtils.lerp(upper, lower, t);
-          if (contact && slit) radius *= THREE.MathUtils.smoothstep(t, 0.08, 0.26);
+          const radius = contact ? contactRadius(leg, t) : THREE.MathUtils.lerp(upper, lower, t);
           const d = line.at(t, away).sub(posed).length();
           if (d >= radius) continue;
           if (contact) {
@@ -276,14 +294,20 @@ function garment(model: THREE.Object3D, mesh: THREE.SkinnedMesh, panel: Seam[]) 
           }
         }
       }
-      if (contact) continue;
-      for (const { a, b, max, share } of edges) {
+      if (contact && pass < 6) continue;
+      for (const { a, b, length, share } of edges) {
         away.subVectors(a.posed, b.posed);
         const d = away.length();
+        const max = length * (contact ? 1.5 : 1.25);
         if (d <= max) continue;
         away.multiplyScalar(1 - max / d);
-        a.posed.addScaledVector(away, -share);
-        b.posed.addScaledVector(away, 1 - share);
+        if (contact) {
+          pull(a, -share);
+          pull(b, 1 - share);
+        } else {
+          a.posed.addScaledVector(away, -share);
+          b.posed.addScaledVector(away, 1 - share);
+        }
       }
     }
     for (const { vertices, rest, skin, posed, fade } of points) {

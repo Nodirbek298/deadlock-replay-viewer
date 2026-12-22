@@ -2,8 +2,11 @@ import assert from 'node:assert/strict';
 import * as THREE from 'three';
 import type { GLTF } from 'three/addons/loaders/GLTFLoader.js';
 
+import { heroAnimator } from '../src/animation/animator.ts';
 import { bindCloth, createClothCollision } from '../src/animation/cloth.ts';
 import { prepareClip } from '../src/animation/clips.ts';
+import { ZIPLINE } from '../src/replay/types.ts';
+import type { HeroTrack } from '../src/replay/types.ts';
 
 export function checkCloth(gltf: GLTF) {
   const { scene, animations } = gltf;
@@ -38,7 +41,7 @@ export function checkCloth(gltf: GLTF) {
   }));
   const cloth = new Set(panel);
   const triangles = dress.geometry.index!.array;
-  const edges = [];
+  const edges: { start: THREE.Vector3; end: THREE.Vector3; length: number }[] = [];
   const vertices = new Map<number, THREE.Vector3>();
   function vertex(i: number) {
     if (!vertices.has(i)) vertices.set(i, dress.getVertexPosition(i, new THREE.Vector3()));
@@ -53,36 +56,55 @@ export function checkCloth(gltf: GLTF) {
     const length = start.distanceTo(end);
     if (length > 1e-5) edges.push({ start, end, length });
   }
-  for (const name of ['zipline', 'slide', 'sprint', 'run_n', 'run_ne', 'run_e', 'run_se', 'run_s', 'run_sw', 'run_w', 'run_nw']) {
+  const checkFrame = (label: string, slide: number, airborne: boolean) => {
+    scene.updateMatrixWorld(true);
+    collide(slide);
+    for (const [index, rest] of waist) {
+      pinned.fromBufferAttribute(dress.geometry.attributes.position, index);
+      assert.ok(pinned.equals(rest), 'cloth solver moved the fixed waist during ' + label);
+    }
+    for (const [i, pos] of vertices) dress.getVertexPosition(i, pos).applyMatrix4(dress.matrixWorld);
+    let stretched = 0;
+    for (const { start, end, length } of edges) if (start.distanceTo(end) > 2 * length) stretched++;
+    if (airborne) assert.equal(stretched, 0, `${label} stretched a cloth edge past twice its rest length`);
+    else assert.ok(stretched < 0.02 * edges.length, `${label} stretched over 2% of cloth edges`);
+    let inside = 0;
+    for (const { hip, knee, ankle, thigh, shin } of legs) {
+      hip.getWorldPosition(thigh.start);
+      knee.getWorldPosition(thigh.end);
+      shin.start.copy(thigh.end);
+      ankle.getWorldPosition(shin.end);
+      for (const vertex of panel) {
+        const point = vertices.get(vertex)!;
+        const t = thigh.closestPointToPointParameter(point, true);
+        if (t >= 0.3 && point.distanceTo(thigh.at(t, nearest)) < 0.12) inside++;
+        if (point.distanceTo(shin.closestPointToPoint(point, true, nearest)) < 0.083) inside++;
+      }
+    }
+    assert.equal(inside, 0, `${label}: ${inside} cloth samples inside legs`);
+    return stretched;
+  };
+
+  for (const name of ['air', 'zipline', 'slide', 'sprint', 'run_n', 'run_ne', 'run_e', 'run_se', 'run_s', 'run_sw', 'run_w', 'run_nw']) {
     const clip = prepareClip(animations.find((c) => c.name === name)!);
     mixer.clipAction(clip).play();
-    let inside = 0;
     let stretched = 0;
     for (let i = 0; i < 60; i++) {
       mixer.setTime(i * clip.duration / 60);
-      scene.updateMatrixWorld(true);
-      collide(name === 'slide' ? 1 : 0);
-      for (const [index, rest] of waist) {
-        pinned.fromBufferAttribute(dress.geometry.attributes.position, index);
-        assert.ok(pinned.equals(rest), 'cloth solver moved the fixed waist during ' + name);
-      }
-      for (const [i, pos] of vertices) dress.getVertexPosition(i, pos);
-      for (const { start, end, length } of edges) if (start.distanceTo(end) > 2 * length) stretched++;
-      for (const { hip, knee, ankle, thigh, shin } of legs) {
-        hip.getWorldPosition(thigh.start);
-        knee.getWorldPosition(thigh.end);
-        shin.start.copy(thigh.end);
-        ankle.getWorldPosition(shin.end);
-        for (const vertex of panel) {
-          const point = vertices.get(vertex)!;
-          const t = thigh.closestPointToPointParameter(point, true);
-          if (t >= 0.3 && point.distanceTo(thigh.at(t, nearest)) < 0.12) inside++;
-          if (point.distanceTo(shin.closestPointToPoint(point, true, nearest)) < 0.083) inside++;
-        }
-      }
+      stretched += checkFrame(`${name} frame ${i}`, name === 'slide' ? 1 : 0, name === 'air' || name === 'zipline');
     }
     mixer.stopAllAction();
-    assert.equal(inside, 0, `${name}: ${inside} cloth samples inside legs`);
     assert.ok(stretched < 0.01 * edges.length * 60, `${name}: over 1% of cloth edges stretched past twice their rest length`);
+  }
+
+  // The opening ride in 149213230 ends at tick 1346, followed by a drop.
+  const moves = new Uint16Array(720).fill(ZIPLINE, 2, 673);
+  const hero = { heroId: 4, ziplineOffset: [34, 4, 128], moves, health: new Uint16Array(moves.length).fill(100),
+    motion: new Float32Array(moves.length * 4) } as HeroTrack;
+  const animate = heroAnimator(scene, animations, hero, 1 / 32);
+  for (const tick of [4, 8, 12, 1340, 1346, 1347, 1348, 1349, 1350, 1351, 1352, 1353, 1354, 1355, 1356, 1384, 1350]) {
+    const { slide } = animate({ sample: tick / 2, seconds: tick / 64, pitch: 0, turn: 0, sinceShot: Infinity,
+      sinceCast: Infinity, sinceDeath: Infinity, ability: '' }, 1.6);
+    checkFrame(`zipline transition at tick ${tick}`, slide, true);
   }
 }

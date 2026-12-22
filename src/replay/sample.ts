@@ -108,7 +108,7 @@ export function projectileTrailStart(replay: Replay, projectile: Projectile, tic
 }
 
 /** A projectile's position at a fractional tick, or null outside its flight. */
-export function sampleProjectile(replay: Replay, projectile: Projectile, tick: number, out: number[]): number[] | null {
+export function sampleProjectile(replay: Replay, projectile: Pick<Projectile, 'start' | 'pos'>, tick: number, out: number[]): number[] | null {
   const s = tick / replay.ticksPerSample - projectile.start;
   const last = projectile.pos.length / 3 - 1;
   if (s < 0 || s > last) return null;

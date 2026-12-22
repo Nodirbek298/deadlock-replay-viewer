@@ -70,6 +70,7 @@ export interface HeroTrack {
   /** Changes to the visible equipment and body parts. */
   meshGroups?: { tick: number; mask: bigint }[];
   alternateForm?: { tick: number; active: boolean }[];
+  signatures?: { id: number; name?: string }[];
   /** Changes to signature cooldowns in replay ticks, keyed by ability subclass ID. */
   cooldowns?: Record<number, Cooldown[]>;
   /** Sample indices of confirmed midair launches, excluding wall jumps. */
@@ -112,9 +113,57 @@ export interface Hit {
   attacker: number;
   victim: number;
   damage: number;
+  crit?: boolean;
   melee?: boolean;
   beam?: 'tether' | 'drain' | 'lightning' | 'laser';
   impact?: { weapon: number; x: number; y: number; z: number };
+}
+
+/** Damage from a hero to a lane trooper, grouped by attack within one sample. */
+export interface UnitHit {
+  tick: number;
+  /** Index into Replay.heroes. */
+  attacker: number;
+  handle: number;
+  damage: number;
+  x: number;
+  y: number;
+  z: number;
+  crit?: boolean;
+  melee?: boolean;
+  impact?: Hit['impact'];
+}
+
+/** A bullet struck an airborne soul without dealing damage. */
+export interface OrbHit {
+  tick: number;
+  attacker: number;
+  handle: number;
+  impact: NonNullable<Hit['impact']>;
+}
+
+/** A recorded soul gain at its source, one event per recipient. */
+export interface SoulAward {
+  tick: number;
+  hero: number;
+  handle: number;
+  amount: number;
+  x: number;
+  y: number;
+  z: number;
+  pickup?: 'orb' | 'ground';
+  denied?: boolean;
+}
+
+export interface SoulOrb {
+  handle: number;
+  /** Team eligible to secure the orb, or -1 for neutral drops. */
+  team: Team;
+  ground: boolean;
+  /** First sample index, followed by one x, y, z per replay sample. */
+  start: number;
+  pos: Float32Array;
+  vacuum?: { tick: number; hero: number };
 }
 
 export interface IncomingDamage {
@@ -159,6 +208,10 @@ export interface Replay {
   kills: Kill[];
   /** In order of tick. */
   hits: Hit[];
+  unitHits?: UnitHit[];
+  orbHits?: OrbHit[];
+  soulAwards?: SoulAward[];
+  soulOrbs?: SoulOrb[];
   /** Individual damage packets to heroes, including NPCs and self damage, in tick order. */
   incoming?: IncomingDamage[];
   /** Ability and item uses, in order of tick. */
@@ -198,6 +251,9 @@ export interface Unit {
   team: Team;
   /** Index of its first sample; units are sampled every Replay.unitStride samples. */
   start: number;
+  /** One health value per unit sample, ending before death. */
+  health?: Uint16Array;
+  maxHealth?: number;
   /** x, y, z, yaw in degrees, per sample. */
   pos: Int16Array;
 }

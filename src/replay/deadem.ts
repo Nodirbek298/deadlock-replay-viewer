@@ -7,7 +7,7 @@ import { heroStats } from './heroStats.ts';
 import { clearCamera, recordCamera } from './zoom.ts';
 import { recordedStride } from './stride.ts';
 import { CHANNEL, DASH, DUCKED, LIGHT_MELEE, MANTLE, MELEE, MELEE_LUNGE, MELEE_WINDUP, ON_GROUND, PARRY, RELOAD, RELOAD_STEP, SLIDE, SPRINT, WINDUP, ZIPLINE } from './types.ts';
-import type { CameraTrack, Cast, Cooldown, Hit, IncomingDamage, Kill, Objective, Projectile, Replay, ReplayParser, Shot, Team, Unit, Zipline } from './types.ts';
+import type { CameraTrack, Cast, Cooldown, Hit, IncomingDamage, Kill, Objective, OrbHit, Projectile, Replay, ReplayParser, Shot, SoulAward, SoulOrb, Team, Unit, UnitHit, Zipline } from './types.ts';
 
 // 32 samples per second at the 64-tick server rate; the viewer interpolates between them.
 const TICKS_PER_SAMPLE = 2;
@@ -118,6 +118,10 @@ const FL_DUCKING = 2;
 
 const TROOPER_CLASS = 4;
 const MEDIC_SUBCLASS = 1003135509;
+const SOUL_CLASSES = ['CItemXP', 'CCitadel_Pickup_AssignedCurrencies', 'CCitadel_Pickup_Gold', 'CCitadel_Pickup_SoulBag'];
+const NEUTRAL_ORB_SUBCLASS = 7345281;
+const SOUL_DENY_SOURCE = 23;
+const EF_NODRAW = 32;
 
 const toTeam = (teamNum: number | undefined): Team => (teamNum === 2 ? 0 : teamNum === 3 ? 1 : -1);
 
@@ -164,6 +168,7 @@ interface TrackBuilder {
   balance?: number[];
   unlocked: number[];
   knownSlots: number;
+  signatureIds: number[];
   ammo: number[];
   moves: number[];
   airJump: ReturnType<typeof airJumpDetector>;
@@ -176,6 +181,7 @@ interface TrackBuilder {
 
 interface UnitBuilder {
   unit: Unit;
+  health: number[];
   pos: number[];
 }
 
@@ -192,6 +198,7 @@ export const deademParser: ReplayParser = {
         MessagePacketType.CITADEL_USER_MESSAGE_HERO_KILLED,
         MessagePacketType.CITADEL_USER_MESSAGE_BOSS_KILLED,
         MessagePacketType.CITADEL_USER_MESSAGE_DAMAGE,
+        MessagePacketType.CITADEL_USER_MESSAGE_CURRENCY_CHANGED,
         MessagePacketType.CITADEL_USER_MESSAGE_IMPORTANT_ABILITY_USED,
         MessagePacketType.CITADEL_USER_MESSAGE_CAMERA_CONTROLLER,
         MessagePacketType.GE_FIRE_BULLETS,
@@ -203,6 +210,7 @@ export const deademParser: ReplayParser = {
         'CCitadelZipLineNode',
         ...Object.keys(MOVEMENT),
         'CNPC_Trooper',
+        ...SOUL_CLASSES,
         ...Object.keys(OBJECTIVE_KINDS),
       ],
     });
@@ -222,8 +230,13 @@ export const deademParser: ReplayParser = {
     const hits: Hit[] = [];
     const incoming: IncomingDamage[] = [];
     const incomingIds: number[] = [];
-    const meleeDamage = new Map<Hit, number>();
-    const lastHit = new Map<string, Hit>();
+    const unitHits: UnitHit[] = [];
+    const orbHits: OrbHit[] = [];
+    const soulAwards: SoulAward[] = [];
+    const soulOrbs: SoulOrb[] = [];
+    const liveOrbs = new Map<number, { orb: SoulOrb; launch?: number; pos: number[] }>();
+    const meleeDamage = new Map<Hit | UnitHit, number>();
+    const lastHit = new Map<string, Hit | UnitHit>();
     const casts: Cast[] = [];
     const objectives: Objective[] = [];
     const ziplines: Zipline[] = [];
@@ -259,16 +272,20 @@ export const deademParser: ReplayParser = {
           live = undefined;
         }
         if (!live) {
-          live = { unit: { handle: entity.handle, team: toTeam(entity.getField('m_iTeamNum')), start: n, pos: new Int16Array() }, pos: [] };
+          const maxHealth = entity.getField<number>('m_iMaxHealth');
+          const team = toTeam(entity.getField('m_iTeamNum'));
+          live = { unit: { handle: entity.handle, team, maxHealth, start: n, pos: new Int16Array() }, pos: [], health: [] };
           liveUnits.set(entity.index, live);
           units.push(live.unit);
         }
+        live.health.push(health);
         live.pos.push(x, y, z, entity.getField<number[]>(ROTATION)?.[1] ?? 0);
         seen.add(entity.index);
       }
       for (const [index, live] of liveUnits) if (!seen.has(index)) endUnit(index, live);
     };
     const endUnit = (index: number, live: UnitBuilder) => {
+      live.unit.health = Uint16Array.from(live.health);
       live.unit.pos = Int16Array.from(live.pos);
       liveUnits.delete(index);
     };
@@ -346,6 +363,44 @@ export const deademParser: ReplayParser = {
       return controller ? tracks.indexOf(trackByController.get(controller.index)!) : -1;
     };
 
+    const sampleSoulOrbs = (n: number) => {
+      const seen = new Set<number>();
+      for (const name of SOUL_CLASSES) {
+        const ground = name !== 'CItemXP';
+        for (const entity of demo.getEntitiesByClassName(name)) {
+          if (!entity.active || entity.getField('m_bActive') === false || ((entity.getField<number>('m_fEffects') ?? 0) & EF_NODRAW)) continue;
+          const point = position(entity);
+          if (!point.every(Number.isFinite)) continue;
+          const handle = entity.handle;
+          const launch = entity.getField<number>(ground ? 'm_ubInterpolationFrame' : 'm_nLaunchNum');
+          let live = liveOrbs.get(handle);
+          if (!live || live.launch !== launch) {
+            if (live) live.orb.pos = Float32Array.from(live.pos);
+            // Airborne orbs belong to the fallen unit. Ground drops belong to the collecting team.
+            let team = toTeam(entity.getField('m_iTeamNum'));
+            if (entity.getField('m_nSubclassID') === NEUTRAL_ORB_SUBCLASS) team = -1;
+            else if (!ground && team >= 0) team = 1 - team;
+            const orb: SoulOrb = { handle, team, ground, start: n, pos: new Float32Array() };
+            live = { orb, launch, pos: [] };
+            liveOrbs.set(handle, live);
+            soulOrbs.push(orb);
+          }
+          if (ground && !live.orb.vacuum) {
+            const target = entity.getField<number>('m_hVacuumTarget');
+            const hero = target === undefined ? -1 : heroOfPawn(demo.getEntityByHandle(target)?.index);
+            if (hero >= 0) live.orb.vacuum = { tick: n * TICKS_PER_SAMPLE, hero };
+          }
+          live.pos.push(...point);
+          seen.add(handle);
+        }
+      }
+      for (const [handle, live] of liveOrbs) {
+        if (seen.has(handle)) continue;
+        live.orb.pos = Float32Array.from(live.pos);
+        liveOrbs.delete(handle);
+      }
+    };
+
     const movements = new Map<number, number>();
     const riders = new Map<number, Entity>();
     const loading = new Map<TrackBuilder, { handle: number; clip: number; start: number }>();
@@ -396,6 +451,7 @@ export const deademParser: ReplayParser = {
             souls: new Array(n).fill(0),
             unlocked: new Array(n).fill(0),
             knownSlots: 0,
+            signatureIds: [],
             ammo: new Array(n).fill(-1),
             moves: new Array(n).fill(0),
             airJump: airJumpDetector(),
@@ -468,6 +524,10 @@ export const deademParser: ReplayParser = {
             const rank = ability.getField<number>('m_nUpgradeInfo');
             if (rank !== undefined && slot % 2 === 0) {
               const bit = 1 << (slot / 2);
+              if (!track.signatureIds[slot / 2]) {
+                const id = ability.getField<number>('m_nSubclassID');
+                if (id) track.signatureIds[slot / 2] = id;
+              }
               track.knownSlots |= bit;
               if (rank & 0x10000) unlocked |= bit;
             }
@@ -521,6 +581,7 @@ export const deademParser: ReplayParser = {
 
       if (n % UNIT_STRIDE === 0) sampleUnits(n / UNIT_STRIDE);
       sampleProjectiles(n);
+      sampleSoulOrbs(n);
 
       if (!ziplines.length) readZiplines();
 
@@ -554,6 +615,19 @@ export const deademParser: ReplayParser = {
         const { entindexVictim, entindexScorer, entindexAttacker } = messagePacket.data;
         const victim = heroOfPawn(entindexVictim);
         if (victim >= 0) kills.push({ tick, victim, killer: heroOfPawn(entindexScorer ?? entindexAttacker) });
+      } else if (messagePacket.is(MessagePacketType.CITADEL_USER_MESSAGE_CURRENCY_CHANGED)) {
+        const { userid, currencyType, currencySource, delta, victim, victimPos } = messagePacket.data;
+        if (currencyType !== 0 || !(delta > 0) || !victim || !victimPos) return;
+        const { x, y, z } = victimPos;
+        if (![x, y, z].every(Number.isFinite)) return;
+        // The message uses a zero-based player slot. Controller entities start at 1.
+        const hero = tracks.indexOf(trackByController.get(userid + 1)!);
+        if (hero < 0) return;
+        const award: SoulAward = { tick, hero, handle: victim, amount: delta, x, y, z };
+        const source = demo.getEntityByHandle(victim)?.class.name;
+        if (source && SOUL_CLASSES.includes(source)) award.pickup = source === 'CItemXP' ? 'orb' : 'ground';
+        if (currencySource === SOUL_DENY_SOURCE) award.denied = true;
+        soulAwards.push(award);
       } else if (messagePacket.is(MessagePacketType.CITADEL_USER_MESSAGE_DAMAGE)) {
         const { entindexAttacker, entindexVictim, damage, abilityId, citadelType, origin } = messagePacket.data;
         const attacker = heroOfPawn(entindexAttacker);
@@ -564,23 +638,44 @@ export const deademParser: ReplayParser = {
           incoming.push({ tick, victim, attacker, damage, kind });
           incomingIds.push(abilityId ?? 0);
         }
-        if (attacker < 0 || victim < 0 || attacker === victim || !damage) return;
+        if (attacker < 0 || attacker === victim) return;
+        const unit = victim < 0 ? demo.getEntity(entindexVictim) : undefined;
+        let localOrigin = origin && [origin.x, origin.y, origin.z].every(Number.isFinite) ? origin : undefined;
+        const impact = citadelType === 1 && abilityId && localOrigin
+          ? { weapon: abilityId, x: localOrigin.x, y: localOrigin.y, z: localOrigin.z } : undefined;
+        if (unit?.class.name === 'CItemXP' && impact) {
+          orbHits.push({ tick, attacker, handle: unit.handle, impact });
+          return;
+        }
+        if (!(damage > 0) || (victim < 0 && unit?.class.name !== 'CNPC_Trooper')) return;
         // An ability can deal damage on the same sample as a bullet.
-        const key = `${attacker}:${victim}:${citadelType}:${abilityId}`;
+        const target = unit ? `u${unit.handle}` : victim;
+        const key = `${attacker}:${target}:${citadelType}:${abilityId}`;
         const previous = lastHit.get(key);
+        const crit = messagePacket.data.critDamage > 0;
         if (previous && Math.floor(previous.tick / TICKS_PER_SAMPLE) === Math.floor(tick / TICKS_PER_SAMPLE)) {
           previous.damage += damage;
+          if (crit) previous.crit = true;
+          return;
+        }
+        let hit: Hit | UnitHit;
+        if (unit) {
+          const [x, y, z] = position(unit);
+          if (![x, y, z].every(Number.isFinite)) return;
+          // Area effects can report the caster or explosion as the origin.
+          if (localOrigin && Math.hypot(localOrigin.x - x, localOrigin.y - y, localOrigin.z - z) > 128) localOrigin = undefined;
+          hit = { tick, attacker, handle: unit.handle, damage, x: localOrigin?.x ?? x, y: localOrigin?.y ?? y, z: localOrigin?.z ?? z + 40 };
+          unitHits.push(hit);
         } else {
-          const hit: Hit = { tick, attacker, victim, damage };
-          if (citadelType === 1 && abilityId && origin && [origin.x, origin.y, origin.z].every(Number.isFinite)) {
-            hit.impact = { weapon: abilityId, x: origin.x, y: origin.y, z: origin.z };
-          }
-          if (citadelType === 3) meleeDamage.set(hit, abilityId);
+          hit = { tick, attacker, victim, damage };
           const beam = BEAMS.get(abilityId);
           if (beam) hit.beam = beam;
           hits.push(hit);
-          lastHit.set(key, hit);
         }
+        if (crit) hit.crit = true;
+        if (impact && localOrigin) hit.impact = impact;
+        if (citadelType === 3) meleeDamage.set(hit, abilityId);
+        lastHit.set(key, hit);
       } else if (messagePacket.is(MessagePacketType.CITADEL_USER_MESSAGE_IMPORTANT_ABILITY_USED)) {
         const { caster, abilityName } = messagePacket.data;
         const pawn = demo.getEntityByHandle(caster);
@@ -634,6 +729,7 @@ export const deademParser: ReplayParser = {
       await parser.parse(counted);
       if (!demo.server || !tracks.length) throw new Error('No heroes found. Is this a Deadlock replay?');
       for (const [index, live] of liveUnits) endUnit(index, live);
+      for (const live of liveOrbs.values()) live.orb.pos = Float32Array.from(live.pos);
       for (const live of liveProjectiles.values()) live.projectile.pos = Float32Array.from(live.pos);
 
       const names = ['EntityNames', 'CombatLogNames'].flatMap((table) =>
@@ -666,9 +762,10 @@ export const deademParser: ReplayParser = {
         ticksPerSample: TICKS_PER_SAMPLE,
         sampleCount: clock.length,
         clock: new Float32Array(clock),
-        heroes: tracks.map(({ lane, knownSlots, airJump, ...track }) => ({
+        heroes: tracks.map(({ lane, knownSlots, signatureIds, airJump, ...track }) => ({
           ...track,
           stats: track.stats.finish(abilityNames),
+          signatures: signatureIds.map(id => ({ id, name: abilityNames.get(id) })),
           pos: new Float32Array(track.pos),
           ang: new Float32Array(track.ang),
           view: new Float32Array(track.view),
@@ -685,6 +782,10 @@ export const deademParser: ReplayParser = {
         })),
         kills,
         hits,
+        unitHits,
+        orbHits,
+        soulAwards,
+        soulOrbs,
         incoming,
         casts,
         objectives,

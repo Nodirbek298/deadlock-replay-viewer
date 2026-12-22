@@ -175,6 +175,7 @@ export function createHud(root: HTMLElement, replay: Replay, onSelect: (hero: nu
   });
   resources.append(level, souls, ammo, boost);
   let lastItems: string[] | undefined;
+  const itemTimers: { cell: HTMLElement; timers: Cooldown[] }[] = [];
   const slots = [0, 1, 2, 3].map((i) => {
     const slot = el('div', 'ability');
     const cooldown = el('span', 'cooldown');
@@ -431,6 +432,7 @@ export function createHud(root: HTMLElement, replay: Replay, onSelect: (hero: nu
       inventory.hidden = !current;
       if (current && current.items !== lastItems) {
         lastItems = current.items;
+        itemTimers.length = 0;
         const cells = Array.from({ length: Math.max(12, current.items.length) }, (_, i) => {
           const item = current.items[i];
           const cell = el('span');
@@ -442,9 +444,27 @@ export function createHud(root: HTMLElement, replay: Replay, onSelect: (hero: nu
           cell.setAttribute('aria-label', title);
           cell.className = 'item';
           cell.append(abilityImage(item, ''));
+          const timers = hero.cooldowns?.[abilityId(item)];
+          if (timers?.length) itemTimers.push({ cell, timers });
           return cell;
         });
         inventory.replaceChildren(...cells);
+      }
+      if (current) for (const { cell, timers } of itemTimers) {
+        const timer = lastAtOrBefore(timers, tick);
+        const left = timer ? timer.ready - tick : 0;
+        if (timer && left > 0) {
+          const seconds = String(Math.ceil(left / tickRate));
+          if (cell.dataset.cooldown !== seconds) {
+            cell.dataset.cooldown = seconds;
+            cell.ariaDescription = seconds + 's remaining';
+          }
+          cell.style.setProperty('--left', String(Math.min(1, left / timer.duration)));
+        } else if (cell.dataset.cooldown) {
+          delete cell.dataset.cooldown;
+          cell.removeAttribute('aria-description');
+          cell.style.removeProperty('--left');
+        }
       }
       const catalog = info[hero.heroId];
       for (const [i, slot] of slots.entries()) {

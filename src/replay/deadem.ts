@@ -139,6 +139,10 @@ const EF_NODRAW = 32;
 
 const toTeam = (teamNum: number | undefined): Team => (teamNum === 2 ? 0 : teamNum === 3 ? 1 : -1);
 
+function activeItemSlot(slot: number | undefined) {
+  return slot === 8 || slot === 10 || slot === 12 || slot === 14;
+}
+
 function abilityCooldown(ability: Entity) {
   let end = ability.getField<number>('m_flCooldownEnd');
   let start = ability.getField<number>('m_flCooldownStart');
@@ -283,7 +287,8 @@ export const deademParser: ReplayParser = {
     const filter = configuration as unknown as { _entityClassFilter: (name: string) => boolean };
     const listed = filter._entityClassFilter;
     filter._entityClassFilter = (name) => listed(name) || name.includes('Projectile') ||
-      name.startsWith('CCitadel_Ability_') || name.startsWith('CAbility_') || name.startsWith('CCitadel_Werewolf_');
+      name.startsWith('CCitadel_Ability_') || name.startsWith('CAbility_') || name.startsWith('CCitadel_Werewolf_') ||
+      name.startsWith('CItem') || /^CCitadel_(?:Item|\w+Upgrade)_/.test(name);
     const parser = new Parser(configuration, Logger.CONSOLE_WARN);
     const demo = parser.getDemo();
 
@@ -595,7 +600,7 @@ export const deademParser: ReplayParser = {
           if (slot === 42 && findWeapon) weapon = ability;
           if (slot === 6) ultimate = ability;
           const signature = slot !== undefined && slot >= 0 && slot <= 7;
-          if (signature || (slot === 30 && ability.class.name === 'CCitadel_Ability_ZipLine_Boost')) {
+          if (signature || activeItemSlot(slot) || (slot === 30 && ability.class.name === 'CCitadel_Ability_ZipLine_Boost')) {
             recordCooldown(track.cooldowns, ability, n * TICKS_PER_SAMPLE, now, dt / TICKS_PER_SAMPLE);
           }
           if (signature) {
@@ -806,16 +811,17 @@ export const deademParser: ReplayParser = {
           if (!track) continue;
           track.stats.record(controller, tick);
           const pawn = demo.getEntityByHandle(controller.getField<number>('m_hHeroPawn')!);
-          let seen = 0;
           let ultimate: Entity | undefined;
           for (const handle of pawn?.getField<number[]>('m_CCitadelAbilityComponent.m_vecAbilities') ?? []) {
             const ability = demo.getEntityByHandle(handle);
             const slot = ability?.getField<number>('m_eAbilitySlot');
-            if (!ability || slot === undefined || slot < 0 || slot > 7 || slot % 2) continue;
-            recordSignature(track, slot / 2, ability, tick);
-            if (slot === 6) ultimate = ability;
-            seen |= 1 << (slot / 2);
-            if (seen === 15) break;
+            if (!ability || slot === undefined) continue;
+            if (activeItemSlot(slot)) {
+              recordCooldown(track.cooldowns, ability, tick, now, interval);
+            } else if (slot >= 0 && slot <= 7 && slot % 2 === 0) {
+              recordSignature(track, slot / 2, ability, tick);
+              if (slot === 6) ultimate = ability;
+            }
           }
           recordUltimate(track.ultimate, controller, ultimate, tick, now, interval);
         }

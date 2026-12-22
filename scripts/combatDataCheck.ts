@@ -121,12 +121,24 @@ export function checkCombatData(replay: Replay) {
     assert.ok(replay.incoming?.some((event) => event.kind === 'Patron' && event.npc === 'npc_boss_tier3'));
   }
   if (replay.matchId === '147726071') {
+    const uses = replay.casts.filter((cast) => cast.ability.startsWith('upgrade_'));
+    assert.equal(uses.length, 288);
+    for (const { hero, tick, ability } of uses) {
+      const track = heroes[hero];
+      assert.ok(lastAtOrBefore(track.stats ?? [], tick)?.items.includes(ability));
+      const timer = lastAtOrBefore(track.cooldowns?.[abilityId(ability)] ?? [], tick);
+      assert.ok(timer && timer.tick === tick && timer.ready > tick, ability + ' at tick ' + tick);
+    }
     const pocket = heroes.find((hero) => hero.heroId === 50)!;
     assert.equal(ultimateAt(pocket, 19944)?.trained, false);
     assert.equal(ultimateAt(pocket, 19945)?.trained, true);
     assert.equal(ultimateAt(pocket, 20386)?.remaining, 170 * 64);
     assert.equal(ultimateAt(pocket, 48244)?.duration, 136 * 64);
     const rem = heroes.find((hero) => hero.heroId === 79)!;
+    const whip = rem.cooldowns?.[abilityId('upgrade_withering_whip')] ?? [];
+    const remaining = (tick: number) => Math.max(0, (lastAtOrBefore(whip, tick)?.ready ?? 0) - tick);
+    assert.deepEqual([4420, 5443, 5444, 5501, 5444, 4420, 4419].map(remaining),
+      [1024, 1, 0, 1024, 0, 1024, 0], 'active item expires, is used again on an odd tick, and rewinds');
     assert.ok(ultimateAt(rem, 76966)!.remaining > 0);
     assert.equal(ultimateAt(rem, 76967)?.remaining, 0);
     const paige = heroes.findIndex((hero) => hero.heroId === 67);
@@ -150,6 +162,9 @@ export function checkCombatData(replay: Replay) {
       heroes[hit.attacker].signatures?.some((skill) => skill.name === hit.ability)));
   }
   if (replay.matchId === '149213230') {
+    const rat = heroes.find((hero) => hero.heroId === 84)!;
+    assert.ok(lastAtOrBefore(rat.stats ?? [], 47896)?.items.includes('upgrade_fleetfoot_boots'));
+    assert.equal(rat.cooldowns?.[abilityId('upgrade_fleetfoot_boots')], undefined, 'no timer for an unused active item');
     checkSwitch(85, 1, 'ability_chessmaster_knightbuff_trigger', 9782, 10004);
     const solomon = heroes.find((hero) => hero.heroId === 85)!;
     checkSwitch(85, 3, 'ability_chessmaster_queen_trigger', 25690, 26508);

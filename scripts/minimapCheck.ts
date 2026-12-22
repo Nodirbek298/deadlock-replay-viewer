@@ -84,7 +84,7 @@ export function checkMinimap() {
     }));
     const match = { ...replay, sampleCount: 2, heroes };
     createMinimap(canvas, match, [])(0, 0);
-    assert.deepEqual(portraits, ['game/icons/heroes/2.webp', 'game/icons/heroes/1.webp']);
+    assert.deepEqual(portraits, ['game/icons/heroes/2_mm.webp', 'game/icons/heroes/1_mm.webp']);
     assert.deepEqual(arcs, [2 * Math.PI, Math.PI]);
     assert.ok(arrows[0][1] < width * 0.3, 'north-facing arrows point up');
     assert.equal(minimapHeroAt(null, 0, 0.6, 0.3, 0.04), -1);

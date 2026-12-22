@@ -373,8 +373,10 @@ body:not([data-state='ready'][data-camera='shoulder']) #crosshair {
 }
 
 .feed .arrow {
-  color: var(--team);
-  font-weight: 800;
+  width: 1.1em;
+  height: 1.1em;
+  background: var(--team);
+  mask: url('/game/icons/hud/arrow.webp') center / contain no-repeat;
 }
 
 #tools {
@@ -613,15 +615,13 @@ body:not([data-state='ready'][data-camera='shoulder']) #crosshair {
 }
 
 .crest {
-  display: block;
   width: 1em;
   height: 1.4em;
-  background: currentColor;
-  clip-path: polygon(0 0, 33% 23%, 50% 8%, 67% 23%, 100% 0, 85% 83%, 100% 100%, 0 100%, 15% 83%);
+  background: url('/game/icons/hud/team1.webp') center / contain no-repeat;
 }
 
 .team:last-child .crest {
-  clip-path: polygon(50% 0, 62% 22%, 100% 14%, 80% 52%, 60% 65%, 60% 78%, 80% 78%, 80% 87%, 60% 87%, 50% 100%, 40% 87%, 20% 87%, 20% 78%, 40% 78%, 40% 65%, 20% 52%, 0 14%, 38% 22%);
+  background-image: url('/game/icons/hud/team2.webp');
 }
 
 .hero-panel {
@@ -835,20 +835,6 @@ body:not([data-state='ready'][data-camera='shoulder']) #crosshair {
   padding: 0.2em;
   background: #19130d99;
   font-size: 0.9em;
-}
-
-.damage-meter .bullet {
-  width: 0.82em;
-  height: 1em;
-  transform: skewX(-32deg);
-  background: repeating-linear-gradient(90deg, currentColor 0 0.15em, transparent 0.16em 0.32em);
-}
-
-.damage-meter .magic {
-  width: 1em;
-  aspect-ratio: 1;
-  background: currentColor;
-  clip-path: polygon(50% 0, 62% 40%, 100% 52%, 62% 65%, 46% 100%, 35% 65%, 0 50%, 38% 35%);
 }
 
 .incoming li b {
@@ -1106,29 +1092,23 @@ body[data-map] #hud :is(button, .ability, .item, .timers, .incoming, .boost, .so
 }
 
 .readouts output::before {
-  --tint: #ec9a55;
   content: '';
   position: absolute;
-  inset: 0.08em;
-  opacity: 0.76;
+  inset: 0;
+  opacity: 0.85;
   z-index: -1;
-  border: 0.24em solid var(--tint);
-  border-radius: 50%;
-  outline: 0.12em dashed var(--tint);
-  background: linear-gradient(110deg, transparent 65%, #120e0e 65% 82%, transparent 82%),
-    radial-gradient(circle, transparent 25%, var(--tint) 26% 37%, transparent 39%);
+  background: #ec9a55;
+  mask: url('/game/icons/hud/weapon.webp') center / contain no-repeat;
 }
 
 .readouts output:nth-child(2)::before {
-  --tint: #bc84da;
-  rotate: 15deg;
-  background: linear-gradient(90deg, transparent 38%, var(--tint) 38% 62%, transparent 62%),
-    linear-gradient(transparent 38%, var(--tint) 38% 62%, transparent 62%);
+  background: #bc84da;
+  mask-image: url('/game/icons/hud/mystic.webp');
 }
 
 .readouts output:last-child::before {
-  --tint: #89b958;
-  background: conic-gradient(from 0deg, var(--tint) 27%, transparent 27% 73%, var(--tint) 73%) center / 80% 85% no-repeat;
+  background: #89b958;
+  mask-image: url('/game/icons/hud/armor.webp');
 }
 
 .readouts output::after {
@@ -1170,12 +1150,14 @@ body[data-map] #hud :is(button, .ability, .item, .timers, .incoming, .boost, .so
 }
 
 .souls::before {
-  content: '$';
-  margin-right: 0.16em;
-  color: #f8b239;
-  font-size: 1.16em;
-  -webkit-text-stroke: 0.1em #281501;
-  paint-order: stroke fill;
+  content: '';
+  display: inline-block;
+  width: 0.85em;
+  height: 1.15em;
+  margin-right: 0.1em;
+  vertical-align: -0.18em;
+  background: #f8b239;
+  mask: url('/game/icons/hud/soul.webp') center / contain no-repeat;
 }
 
 .souls::after {
@@ -1203,31 +1185,15 @@ body[data-map] #hud :is(button, .ability, .item, .timers, .incoming, .boost, .so
 
 .inventory .item {
   pointer-events: auto;
-  color: #22180e;
   background: #e2d6ab;
-  border-top: 0.32em solid #9bb05a;
-  font-size: 1.12em;
-  font-weight: 900;
-  text-transform: uppercase;
   box-shadow: 0 1px 4px #0006;
 }
 
-.item svg, .item small {
-  grid-area: 1 / 1;
-}
-
-.item svg {
-  width: 71%;
-  margin: 0 12% 6% 0;
-}
-
-.item small {
-  place-self: end;
-  padding: 0.06em 0.2em;
-  color: #fff2ce;
-  background: #231d16cf;
-  border-radius: 2px 0;
-  font-size: max(8px, 0.64em);
+.item img {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  border-radius: inherit;
 }
 
 .inventory .item:is(:hover, :focus)::before {
@@ -1241,14 +1207,6 @@ body[data-map] #hud :is(button, .ability, .item, .timers, .incoming, .boost, .so
   background: #13130feb;
   font-size: max(12px, 13 * var(--u));
   text-transform: none;
-}
-
-.inventory .regen-item {
-  color: #fff7cf;
-  font-size: 2em;
-  line-height: 1;
-  background: linear-gradient(145deg, #e2d6ab 35%, #3c8666 36% 66%, #e2d6ab 67%);
-  border-width: 0.18em;
 }
 
 .ammo {
@@ -1322,9 +1280,8 @@ body:has(.ammo.reloading:not([hidden])) #crosshair {
 .boost::before {
   content: '';
   width: 1.2em;
-  height: 0.85em;
-  background: currentColor;
-  clip-path: polygon(0 60%, 44% 32%, 34% 14%, 77% 0, 100% 57%, 83% 57%, 65% 23%, 60% 48%, 85% 100%, 55% 100%, 42% 56%, 0 78%);
+  height: 1em;
+  background: url('/game/icons/abilities/citadel_ability_zipline_boost.webp') center / contain no-repeat;
 }
 
 .boost span {
@@ -1375,7 +1332,7 @@ body:has(.ammo.reloading:not([hidden])) #crosshair {
   width: 100%;
   height: 100%;
   padding: 7%;
-  filter: sepia(0.4);
+  object-fit: contain;
 }
 
 .ability kbd {
@@ -1536,10 +1493,6 @@ body[data-camera='orbit'] .ammo::before, body[data-camera='orbit'] .ammo::after 
     gap: 2px;
   }
 
-  .inventory .item {
-    font-size: 10px;
-  }
-
   .stats {
     --cell: 28px;
   }
@@ -1652,17 +1605,6 @@ body[data-camera='orbit'] .ammo::before, body[data-camera='orbit'] .ammo::after 
     grid-template-columns: repeat(6, var(--slot));
     grid-auto-rows: var(--slot);
     gap: 2px;
-  }
-
-  .inventory .item {
-    font-size: 9px;
-    border-width: 1px;
-  }
-
-  .item small {
-    font-size: 7px;
-    padding: 0 1px;
-    line-height: 1.1;
   }
 
   .bar {

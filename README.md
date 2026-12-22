@@ -18,7 +18,7 @@ A 3D viewer for Deadlock `.dem` replay files that runs entirely in the browser. 
 - Airborne souls, ground drops, pickups and denies. The hero camera shows each player’s own share of a payout.
 - Optional synthesized sounds for shots, hits, incoming damage, casts and soul gains. Nearby gunfire follows the camera.
 - Fights found from where heroes take damage, circled on the map and minimap and marked on the timeline
-- Team portraits, health, souls, respawn timers and a kill feed. The followed hero's panel shows ammunition, reloads and ability cooldowns. Original symbols fill gaps in the bundled artwork.
+- Team portraits, health, souls, respawn timers and a kill feed. The followed hero's panel shows ammunition, reloads and ability cooldowns. The HUD uses item, hero, ability and damage artwork from the local game export.
 - Free orbit camera with hero follow. At close range, foreground scenery fades away around the followed hero so walls do not force a camera jump.
 - Timeline with play/pause, scrubbing, 0.25× to 8× speed, tick stepping, section loops, and markers for fights, kills and destroyed objectives
 - Minimap with hero icons, zipline routes, active lane troopers and standing objectives
@@ -45,7 +45,7 @@ A 3D viewer for Deadlock `.dem` replay files that runs entirely in the browser. 
 | Click a timeline marker | Jump to three seconds before the event |
 | Event arrows | Seek to the next or previous matching event. Kill & Death follows the selected hero. All events includes every hero. |
 
-The viewer reads level, inventory, health regeneration and zipline boost cooldown from the replay when available. The inventory uses initials and original symbols for common item names because the export lacks item artwork. Hover over an item or focus it to see its name. The magazine size is estimated from the recorded clip and ammo fraction. The two left gauges use magazine capacity and health regeneration because weapon and Spirit bonuses are unavailable. Opening Timers counts down the initial spawns seen in the reference build. Other patches and modes may use different schedules.
+The viewer reads level, inventory, health regeneration and zipline boost cooldown from the replay when available. Each inventory slot uses the recorded upgrade key to select its shop image. Older items without a shop image use their assigned ability image. Hover over an item or focus it to see its name. The magazine size is estimated from the recorded clip and ammo fraction. The two left gauges use magazine capacity and health regeneration because weapon and Spirit bonuses are unavailable. Opening Timers counts down the initial spawns seen in the reference build. Other patches and modes may use different schedules.
 
 ## Getting started
 
@@ -90,7 +90,7 @@ The top portraits show each hero’s net worth in starting lane order. The follo
 
 The viewer keeps trooper damage separate from hero fights. It groups hits from the same attacker on the same target within 100 ms for troopers and 250 ms for heroes. Health bars use sampled health. A shot that hits an airborne soul can register without dealing damage. Shared rewards generate a single pickup effect and separate credits for each recipient. The pickup arc is estimated from the recorded attraction target and timing.
 
-The HUD falls back to the replay’s signature slots when a hero is absent from the catalog. Items use original category symbols with short labels. Hover or focus an item for its full name.
+The HUD follows changes to the hero’s ability slots, including transformations and temporary triggers. It restores the icon and timer when a slot switches back or the viewer rewinds. If the alternate ability has no art, the primary icon stays visible. A game question mark identifies unavailable art. Some development heroes have text or shared portraits in the game files.
 
 The HUD uses the replay's cooldown deadlines and resets for matching signature abilities. When the last charge is spent, it also checks the next recharge. When no timer is recorded, the HUD estimates the cooldown from the cast time and base duration.
 
@@ -108,7 +108,7 @@ The viewer matches projectile IDs to names in the demo's entity and combat log t
 
 `public/game/troopers/<team>.glb` holds each team's lane trooper the same way, with its idle, run and shooting animations.
 
-`public/game/icons/` holds each hero's top-bar portrait and icon, and the icons of their signature abilities. `public/game/heroes.json` lists each hero's signature abilities and their base cooldowns.
+`public/game/icons/` holds the exported portraits, minimap icons, item art, ability icons, damage types and unit images. The icon export writes `src/viewer/iconAssets.json` and `src/replay/unitIcons.json` so multiple internal names can refer to one image. `public/game/heroes.json` lists each hero's signature abilities and their base cooldowns. Rebuild after exporting icons.
 
 `public/game/abilities.json` maps each ability and item's internal name to its English name, from the game's localization files.
 

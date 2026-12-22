@@ -69,7 +69,7 @@ export function createMinimap(canvas: HTMLCanvasElement, replay: Replay, fights:
   let surface: MapHeight | undefined;
   const ctx = canvas.getContext('2d')!;
   const state = {} as HeroState;
-  const icons = replay.heroes.map(({ heroId }) => heroImage(heroId));
+  const icons = replay.heroes.map(({ heroId }) => heroImage(heroId, '', true));
 
   const px = (x: number) => mapX(x) * size;
   const py = (y: number) => mapY(y) * size;

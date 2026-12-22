@@ -4,10 +4,11 @@ import type { Entity } from '@deademx/deadlock';
 import { abilityId, abilityIndex } from './ability.ts';
 import { HERO_NAMES } from './heroNames.ts';
 import { heroStats } from './heroStats.ts';
+import unitIcons from './unitIcons.json' with { type: 'json' };
 import { clearCamera, recordCamera } from './zoom.ts';
 import { recordedStride } from './stride.ts';
 import { CHANNEL, DASH, DUCKED, LIGHT_MELEE, MANTLE, MELEE, MELEE_LUNGE, MELEE_WINDUP, ON_GROUND, PARRY, RELOAD, RELOAD_STEP, SLIDE, SPRINT, WINDUP, ZIPLINE } from './types.ts';
-import type { CameraTrack, Cast, Cooldown, Hit, IncomingDamage, Kill, Objective, OrbHit, Projectile, Replay, ReplayParser, Shot, SoulAward, SoulOrb, Team, Unit, UnitHit, Zipline } from './types.ts';
+import type { CameraTrack, Cast, Cooldown, Hit, IncomingDamage, Kill, Objective, OrbHit, Projectile, Replay, ReplayParser, Shot, Signature, SoulAward, SoulOrb, Team, Unit, UnitHit, Zipline } from './types.ts';
 
 // 32 samples per second at the 64-tick server rate; the viewer interpolates between them.
 const TICKS_PER_SAMPLE = 2;
@@ -116,8 +117,19 @@ const ZIPLINE_NEXT = 3;
 const FL_ONGROUND = 1;
 const FL_DUCKING = 2;
 
-const TROOPER_CLASS = 4;
-const MEDIC_SUBCLASS = 1003135509;
+const NPC_KINDS: Partial<Record<number, IncomingDamage['kind']>> = {
+  4: 'Trooper',
+  5: 'Guardian',
+  6: 'Neutral',
+  8: 'Mid Boss',
+  22: 'Base Defense',
+  29: 'Walker',
+  30: 'Base Guardian',
+  31: 'Patron',
+};
+const NPC_ICONS = abilityIndex(Object.keys(unitIcons));
+const MEDIC_SUBCLASS = abilityId('trooper_medic');
+const SINNERS_SUBCLASS = abilityId('neutral_sinners_sacrifice');
 const SOUL_CLASSES = ['CItemXP', 'CCitadel_Pickup_AssignedCurrencies', 'CCitadel_Pickup_Gold', 'CCitadel_Pickup_SoulBag'];
 const NEUTRAL_ORB_SUBCLASS = 7345281;
 const SOUL_DENY_SOURCE = 23;
@@ -168,7 +180,7 @@ interface TrackBuilder {
   balance?: number[];
   unlocked: number[];
   knownSlots: number;
-  signatureIds: number[];
+  signatures: Signature[];
   ammo: number[];
   moves: number[];
   airJump: ReturnType<typeof airJumpDetector>;
@@ -177,6 +189,16 @@ interface TrackBuilder {
   meshGroups: { tick: number; mask: bigint }[];
   alternateForm: { tick: number; active: boolean }[];
   cooldowns: Record<number, Cooldown[]>;
+}
+
+function recordSignature(track: TrackBuilder, index: number, ability: Entity, tick: number) {
+  const id = ability.getField<number>('m_nSubclassID');
+  if (!id) return;
+  const primary = track.signatures[index];
+  if (!primary) track.signatures[index] = { id };
+  else if ((primary.changes?.at(-1)?.id ?? primary.id) !== id) {
+    (primary.changes ??= []).push({ tick, id });
+  }
 }
 
 interface UnitBuilder {
@@ -451,7 +473,7 @@ export const deademParser: ReplayParser = {
             souls: new Array(n).fill(0),
             unlocked: new Array(n).fill(0),
             knownSlots: 0,
-            signatureIds: [],
+            signatures: [],
             ammo: new Array(n).fill(-1),
             moves: new Array(n).fill(0),
             airJump: airJumpDetector(),
@@ -521,15 +543,14 @@ export const deademParser: ReplayParser = {
             recordCooldown(track.cooldowns, ability, n * TICKS_PER_SAMPLE, now, dt / TICKS_PER_SAMPLE);
           }
           if (signature) {
-            const rank = ability.getField<number>('m_nUpgradeInfo');
-            if (rank !== undefined && slot % 2 === 0) {
-              const bit = 1 << (slot / 2);
-              if (!track.signatureIds[slot / 2]) {
-                const id = ability.getField<number>('m_nSubclassID');
-                if (id) track.signatureIds[slot / 2] = id;
+            if (slot % 2 === 0) {
+              recordSignature(track, slot / 2, ability, tick);
+              const rank = ability.getField<number>('m_nUpgradeInfo');
+              if (rank !== undefined) {
+                const bit = 1 << (slot / 2);
+                track.knownSlots |= bit;
+                if (rank & 0x10000) unlocked |= bit;
               }
-              track.knownSlots |= bit;
-              if (rank & 0x10000) unlocked |= bit;
             }
             const field = ability.class.name === 'CCitadel_Werewolf_Transformation' ? 'm_bIsTransformed'
               : ability.class.name === 'CCitadel_Ability_Priest_WeaponSwap' ? 'm_bToggleState' : undefined;
@@ -634,8 +655,13 @@ export const deademParser: ReplayParser = {
         const victim = heroOfPawn(entindexVictim);
         if (victim >= 0 && damage > 0) {
           const { attackerClass, attackerSubclass } = messagePacket.data;
-          const kind = attackerClass === TROOPER_CLASS ? (attackerSubclass === MEDIC_SUBCLASS ? 'Medic trooper' : 'Trooper') : 'Other';
-          incoming.push({ tick, victim, attacker, damage, kind });
+          const kind = NPC_KINDS[attackerClass] ?? 'Other';
+          const event: IncomingDamage = { tick, victim, attacker, damage, kind };
+          if (kind === 'Trooper' && attackerSubclass === MEDIC_SUBCLASS) event.kind = 'Medic trooper';
+          if (kind === 'Neutral' && attackerSubclass === SINNERS_SUBCLASS) event.kind = 'Sinner’s Sacrifice';
+          const npc = NPC_ICONS.get(attackerSubclass);
+          if (npc) event.npc = npc;
+          incoming.push(event);
           incomingIds.push(abilityId ?? 0);
         }
         if (attacker < 0 || attacker === victim) return;
@@ -706,10 +732,22 @@ export const deademParser: ReplayParser = {
 
     parser.registerPostInterceptor(InterceptorStage.DEMO_PACKET, () => {
       while (clock.length * TICKS_PER_SAMPLE <= tick) sample();
-      // Purchases can arrive between movement samples.
+      // Purchases and slot changes can arrive between movement samples.
       if (tick % TICKS_PER_SAMPLE) {
         for (const controller of demo.getEntitiesByClassName('CCitadelPlayerController')) {
-          trackByController.get(controller.index)?.stats.record(controller, tick);
+          const track = trackByController.get(controller.index);
+          if (!track) continue;
+          track.stats.record(controller, tick);
+          const pawn = demo.getEntityByHandle(controller.getField<number>('m_hHeroPawn')!);
+          let seen = 0;
+          for (const handle of pawn?.getField<number[]>('m_CCitadelAbilityComponent.m_vecAbilities') ?? []) {
+            const ability = demo.getEntityByHandle(handle);
+            const slot = ability?.getField<number>('m_eAbilitySlot');
+            if (!ability || slot === undefined || slot < 0 || slot > 7 || slot % 2) continue;
+            recordSignature(track, slot / 2, ability, tick);
+            seen |= 1 << (slot / 2);
+            if (seen === 15) break;
+          }
         }
       }
     });
@@ -735,12 +773,24 @@ export const deademParser: ReplayParser = {
       const names = ['EntityNames', 'CombatLogNames'].flatMap((table) =>
         demo.stringTableContainer.getByName(table)?.getEntries().map((entry) => entry.key) ?? []);
       const abilityNames = abilityIndex([...names, ...casts.map((cast) => cast.ability)]);
+      const signatureIds = tracks.map((track) => {
+        const ids = new Set<number>();
+        for (const slot of track.signatures) {
+          if (!slot) continue;
+          for (const skill of [slot, ...slot.changes ?? []]) {
+            skill.name = abilityNames.get(skill.id);
+            ids.add(skill.id);
+          }
+        }
+        return ids;
+      });
       for (const [i, event] of incoming.entries()) {
-        const name = abilityNames.get(incomingIds[i]);
+        const id = incomingIds[i];
+        const name = abilityNames.get(id);
         if (!name || event.kind !== 'Other') continue;
-        if (/^(citadel_)?weapon_/.test(name)) event.kind = 'Gun damage';
+        if (/^(citadel_)?weapon_/.test(name) || name === 'ability_familiar_primary_weapon_bubblegun') event.kind = 'Gun damage';
         else if (/^(citadel_)?ability_melee_/.test(name)) event.kind = 'Melee';
-        else if (/^(citadel_)?(ability|upgrade)_/.test(name)) {
+        else if (/^(citadel_)?(ability|upgrade)_/.test(name) || signatureIds[event.attacker]?.has(id)) {
           event.kind = 'Ability';
           event.ability = name;
         }
@@ -762,10 +812,9 @@ export const deademParser: ReplayParser = {
         ticksPerSample: TICKS_PER_SAMPLE,
         sampleCount: clock.length,
         clock: new Float32Array(clock),
-        heroes: tracks.map(({ lane, knownSlots, signatureIds, airJump, ...track }) => ({
+        heroes: tracks.map(({ lane, knownSlots, airJump, ...track }) => ({
           ...track,
           stats: track.stats.finish(abilityNames),
-          signatures: signatureIds.map(id => ({ id, name: abilityNames.get(id) })),
           pos: new Float32Array(track.pos),
           ang: new Float32Array(track.ang),
           view: new Float32Array(track.view),

@@ -33,6 +33,13 @@ export interface HeroStats {
   items: string[];
 }
 
+export interface Signature {
+  id: number;
+  name?: string;
+  /** Slot changes in replay ticks, including returns to the primary ID. */
+  changes?: { tick: number; id: number; name?: string }[];
+}
+
 export interface HeroTrack {
   player: string;
   /** m_nHeroID; names the model file in public/game/heroes/. */
@@ -70,7 +77,7 @@ export interface HeroTrack {
   /** Changes to the visible equipment and body parts. */
   meshGroups?: { tick: number; mask: bigint }[];
   alternateForm?: { tick: number; active: boolean }[];
-  signatures?: { id: number; name?: string }[];
+  signatures?: Signature[];
   /** Changes to signature cooldowns in replay ticks, keyed by ability subclass ID. */
   cooldowns?: Record<number, Cooldown[]>;
   /** Sample indices of confirmed midair launches, excluding wall jumps. */
@@ -172,8 +179,10 @@ export interface IncomingDamage {
   /** Index into Replay.heroes, or -1 for a nonhero source. */
   attacker: number;
   damage: number;
-  kind: 'Gun damage' | 'Melee' | 'Trooper' | 'Medic trooper' | 'Ability' | 'Other';
+  kind: 'Gun damage' | 'Melee' | 'Trooper' | 'Medic trooper' | 'Ability' | 'Other' |
+    'Sinner’s Sacrifice' | 'Neutral' | 'Guardian' | 'Mid Boss' | 'Base Defense' | 'Walker' | 'Base Guardian' | 'Patron';
   ability?: string;
+  npc?: string;
 }
 
 export interface Cast {

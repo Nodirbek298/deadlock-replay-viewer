@@ -9,7 +9,6 @@ import type { Cooldown, Replay } from '../replay/types.ts';
 import { damageTaken } from './damage.ts';
 import type { DamagePeriod, DamageSource } from './damage.ts';
 import { abilityImage, damageImage, heroImage } from './icons.ts';
-import { itemBadge, itemIcon } from './itemIcon.ts';
 import { teamColor } from './scene.ts';
 import { formatSouls } from './vitals.ts';
 
@@ -165,7 +164,7 @@ export function createHud(root: HTMLElement, replay: Replay, onSelect: (hero: nu
     const slot = el('div', 'ability');
     const cooldown = el('span', 'cooldown');
     const key = el('kbd', '', String(i + 1));
-    return { slot, cooldown, key, label: '', timers: [] as Cooldown[] };
+    return { slot, cooldown, key, id: -1, label: '', timers: [] as Cooldown[] };
   });
   const abilities = el('div', 'abilities');
   abilities.append(...slots.map(({ slot }) => slot));
@@ -229,21 +228,7 @@ export function createHud(root: HTMLElement, replay: Replay, onSelect: (hero: nu
     card.replaceChildren(heroImage(hero.heroId, hero.hero));
     name.textContent = hero.hero;
     player.textContent = hero.player;
-    const { abilities: slotted = [], cooldowns = [] } = info[hero.heroId] ?? {};
-    slots.forEach((slot, i) => {
-      const recorded = hero.signatures?.[i];
-      const ability = slotted[i] || recorded?.name || '';
-      slot.slot.hidden = !ability && !recorded;
-      if (slot.slot.hidden) return;
-      slot.label = ability ? labelFor(ability) : 'Ability ' + (i + 1);
-      const icon = abilityImage(ability, slot.label, slotted[i] ? undefined : i);
-      slot.slot.replaceChildren(icon, slot.cooldown, slot.key);
-      const duration = (cooldowns[i] ?? 0) * tickRate;
-      const id = slotted[i] || !recorded ? abilityId(ability) : recorded.id;
-      slot.timers = hero.cooldowns?.[id] ?? replay.casts
-        .filter((cast) => cast.hero === index && cast.ability === ability)
-        .map(({ tick }) => ({ tick, ready: tick + duration, duration }));
-    });
+    for (const slot of slots) slot.id = -1;
   };
   Promise.all([heroInfo, abilityNames]).then(([loadedInfo, loadedNames]) => {
     info = loadedInfo;
@@ -292,7 +277,7 @@ export function createHud(root: HTMLElement, replay: Replay, onSelect: (hero: nu
             const killerHero = heroes[killer];
             row.style.setProperty('--team', teamColor(killerHero ? killerHero.team : 1 - heroes[victim].team));
             row.append(killerHero ? heroImage(killerHero.heroId, killerHero.hero) : damageImage('Other'));
-            row.append(el('span', 'arrow', '➜'), heroImage(heroes[victim].heroId, heroes[victim].hero));
+            row.append(el('span', 'arrow'), heroImage(heroes[victim].heroId, heroes[victim].hero));
             row.title = `${killerHero?.hero ?? 'The map'} killed ${heroes[victim].hero}`;
             return row;
           }),
@@ -317,18 +302,15 @@ export function createHud(root: HTMLElement, replay: Replay, onSelect: (hero: nu
         const sum = rows.reduce((amount, row) => amount + row.damage, 0);
         total.textContent = String(sum);
         more.disabled = !rows.length;
-        sources.replaceChildren(...rows.map(({ attacker, damage, count, kind, ability }) => {
+        sources.replaceChildren(...rows.map(({ attacker, damage, count, kind, ability, npc }) => {
           const row = el('li');
           const source = heroes[attacker];
-          const label = ability ? labelFor(ability) : kind;
-          row.append(source ? heroImage(source.heroId, source.hero) : damageImage(kind));
+          const label = ability ? labelFor(ability) : npc?.startsWith('neutral_')
+            ? npc.replace(/^neutral_/, '').replaceAll('_', ' ') : kind;
+          row.append(source ? heroImage(source.heroId, source.hero) : damageImage(kind, npc ?? ability));
           const meter = el('span', 'damage-meter');
-          let type: HTMLElement;
-          if (ability && source && info[source.heroId]?.abilities.includes(ability)) type = abilityImage(ability, '');
-          else if (ability && /^(citadel_)?upgrade_/.test(ability)) type = damageImage(kind, label);
-          else if (kind === 'Melee') type = damageImage(kind);
-          else type = el('i', kind === 'Gun damage' ? 'bullet' : kind === 'Ability' ? 'magic' : '');
-          meter.append(type, el('span', '', label));
+          if (source && kind !== 'Other') meter.append(damageImage(kind, ability));
+          meter.append(el('span', '', label));
           if (count > 1) meter.append(el('small', '', '×' + count));
           meter.style.setProperty('--amount', `${100 * damage / rows[0].damage}%`);
           meter.style.setProperty('--source', kind === 'Ability' ? '#9354a3' : '#af7422');
@@ -392,15 +374,30 @@ export function createHud(root: HTMLElement, replay: Replay, onSelect: (hero: nu
           cell.setAttribute('role', 'listitem');
           cell.setAttribute('aria-label', title);
           cell.className = 'item';
-          if (item === 'upgrade_endurance') {
-            cell.classList.add('regen-item');
-            cell.textContent = '+';
-          } else cell.append(itemIcon(title), el('small', '', itemBadge(title)));
+          cell.append(abilityImage(item, ''));
           return cell;
         });
         inventory.replaceChildren(...cells);
       }
+      const catalog = info[hero.heroId];
       for (const [i, slot] of slots.entries()) {
+        const recorded = hero.signatures?.[i];
+        const current = lastAtOrBefore(recorded?.changes ?? [], tick) ?? recorded;
+        const primary = catalog?.abilities[i] || recorded?.name || '';
+        const id = current?.id ?? (primary ? abilityId(primary) : 0);
+        if (id !== slot.id) {
+          slot.id = id;
+          slot.slot.hidden = !id;
+          if (!id) continue;
+          const ability = current?.name || primary;
+          slot.label = ability ? labelFor(ability) : 'Ability ' + (i + 1);
+          slot.slot.replaceChildren(abilityImage(ability, slot.label, primary), slot.cooldown, slot.key);
+          const duration = ability === primary ? (catalog?.cooldowns[i] ?? 0) * tickRate : 0;
+          slot.timers = hero.cooldowns?.[id] ?? replay.casts
+            .filter((cast) => cast.hero === selected && cast.ability === ability)
+            .map(({ tick }) => ({ tick, ready: tick + duration, duration }));
+        }
+        if (!id) continue;
         const locked = hero.unlocked !== undefined && !(hero.unlocked[sample] & (1 << i));
         slot.slot.classList.toggle('locked', locked);
         const title = locked ? `${slot.label} (Locked)` : slot.label;

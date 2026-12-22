@@ -114,7 +114,7 @@ const PARTS = { map: exportMap, heroes: exportHeroes, objectives: exportObjectiv
 if (options.only && !(options.only in PARTS)) fail(`--only takes one of: ${Object.keys(PARTS).join(', ')}.`);
 
 const mapPackage = join(citadel, 'maps', `${options.map}.vpk`);
-if (!existsSync(mapPackage)) {
+if ((!options.only || options.only === 'map') && !existsSync(mapPackage)) {
   const available = readdirSync(join(citadel, 'maps')).filter((name) => name.endsWith('.vpk'));
   fail(`Map "${options.map}" not found. Available: ${available.join(', ') || 'none'}`);
 }
@@ -551,57 +551,106 @@ async function exportAbilityNames(temp) {
   console.log(`Wrote ${file} (${Object.keys(names).length} names)`);
 }
 
-/**
- * Writes public/game/icons/: each hero's top-bar portrait (heroes/<id>_top.webp) and icon (heroes/<id>.webp),
- * the icons of their signature abilities (abilities/<ability>.webp), and heroes.json with those abilities
- * and their cooldowns in seconds.
- */
+/** Resolve Panorama resources by their internal replay keys. */
 async function exportIcons(temp) {
-  runCli(['--input', assetPackage, '--vpk_filepath', 'scripts/heroes.vdata_c,scripts/abilities.vdata_c', '--decompile', '--output', temp], { quiet: true });
-  // Top-level entries start one tab in, as in "\thero_inferno = ".
+  runCli(['--input', assetPackage, '--vpk_filepath', 'scripts/heroes.vdata_c,scripts/abilities.vdata_c,scripts/npc_units.vdata_c', '--decompile', '--output', temp], { quiet: true });
   const entries = (file) => new Map(
-    readFileSync(join(temp, 'scripts', file), 'utf8').split(/^\t(?=\w+ =\s*$)/m).slice(1).map((body) => [body.match(/^\w+/)[0], body]),
+    readFileSync(join(temp, 'scripts', file), 'utf8').split(/^\t(?=\w+ =\s*$)/m).slice(1).map((body) => [body.match(/^\w+/)[0].toLowerCase(), body]),
   );
-  const image = (body, field) => body.match(new RegExp(`${field} = panorama:"file://\\{images\\}/([^"]+\\.(?:psd|png))"`))?.[1];
-  const vtex = (path) => `panorama/images/${path.replace(/\.(\w+)$/, '_$1')}.vtex_c`;
+  const image = (body, field) => body.match(new RegExp(field + ' = panorama:"file://\\{images\\}/([\\w./-]+)"'))?.[1];
   const abilities = entries('abilities.vdata');
-
   const heroes = {};
-  const images = new Map();
+  const resources = new Map();
+  const index = {};
+  const add = (key, path, target) => {
+    if (!path) return;
+    const file = path.toLowerCase().replace(/\.svg$/, '.vsvg_c').replace(/\.(psd|png)$/, '_$1.vtex_c');
+    const source = 'panorama/images/' + file;
+    if (!resources.has(source)) resources.set(source, target);
+    const outputPath = resources.get(source);
+    if (key) index[key] = outputPath;
+    return outputPath;
+  };
+
+  const hud = {
+    guardian: 'npcs/tier_1_boss.psd', walker: 'npcs/tier_2_boss.psd', base: 'npcs/tier_3_boss.psd',
+    patron: 'npcs/patron.psd', turret: 'npcs/turret.psd', neutral: 'npcs/neutral_bot.psd',
+    vault: 'minimap/neutral_vault.psd', midboss: 'minimap/super_neutral_marker.psd',
+    bullet: 'hud/abilities/weapon_damage.psd', spirit: 'hud/core/icon_damage_mystic.svg',
+    melee: 'hud/abilities/melee_damage.psd', trooper: 'npcs/trooper.psd',
+    team1: 'hud/core/icon_team1.psd', team2: 'hud/core/icon_team2.psd',
+    weapon: 'hud/core/core_weapon_icon.psd', mystic: 'hud/core/core_spirit_icon.psd',
+    armor: 'hud/core/core_armor_icon.psd', soul: 'hud/icons/icon_soul.svg',
+    arrow: 'hud/kill_feed_arrow.png', death: 'hud/icons/skull.svg', unknown: 'hud/ping/ping_icon_question.svg',
+  };
+  for (const [name, path] of Object.entries(hud)) add(null, path, 'hud/' + name);
+  add('citadel_ability_zip_line', 'hud/zipline_icon.psd', 'hud/zipline');
+
   for (const body of entries('heroes.vdata').values()) {
     const id = body.match(/m_HeroID = (\d+)/)?.[1];
-    const top = image(body, 'm_strTopBarVertical');
-    const icon = image(body, 'm_strIconImageSmall');
-    if (!id || id === '0' || !top || !icon) continue;
-    images.set(vtex(top), `heroes/${id}_top.webp`);
-    images.set(vtex(icon), `heroes/${id}.webp`);
-    const signature = [...body.matchAll(/ESlot_Signature_\d = "(\w+)"/g)].map(([, name]) => name);
+    if (!id || id === '0') continue;
+    add('hero_' + id, image(body, 'm_strIconImageSmall'), 'heroes/' + id);
+    add('map_' + id, image(body, 'm_strMinimapImage'), 'heroes/' + id + '_mm');
+    add(null, image(body, 'm_strTopBarVertical'), 'heroes/' + id + '_top');
+    const signature = [...body.matchAll(/ESlot_Signature_\d = "(\w+)"/g)].map(([, name]) => name.toLowerCase());
     const cooldowns = signature.map((name) => {
       const ability = abilities.get(name) ?? '';
-      const art = image(ability, 'm_strAbilityImage');
-      if (art) images.set(vtex(art), `abilities/${name}.webp`);
+      add(name, image(ability, 'm_strAbilityImage'), 'abilities/' + name);
       return Number(ability.match(/AbilityCooldown =\s*\{\s*m_strValue = "?([\d.]+)/)?.[1] ?? 0);
     });
-    heroes[id] = { abilities: signature, cooldowns };
+    if (signature.length) heroes[id] = { abilities: signature, cooldowns };
+  }
+
+  const labels = JSON.parse(readFileSync(join(output, 'abilities.json'), 'utf8'));
+  for (const [name, body] of abilities) {
+    const art = image(body, 'm_strAbilityImage');
+    if (name.startsWith('upgrade_')) {
+      const shop = image(body, 'm_strShopIconLarge');
+      if (!shop && !labels[name]) continue;
+      const group = shop?.match(/^items\/(\w+)\//)?.[1] ?? 'legacy';
+      add(name, shop ?? art, 'items/' + group + '/' + name);
+    } else if (!/^(citadel_)?weapon_/.test(name) && !name.startsWith('item_projectile_test_')) {
+      add(name, art, 'abilities/' + name);
+    }
+  }
+
+  const unitIcons = {};
+  for (const [name, body] of entries('npc_units.vdata')) {
+    const art = image(body, 'm_strCustomUnitIcon');
+    if (!art) continue;
+    unitIcons[name] = add(null, art, 'npcs/' + basename(art, '.psd'));
   }
 
   const iconRoot = join(temp, 'icons');
-  const wanted = [...images.keys()];
-  // Batches keep the command line under the Windows limit.
+  const wanted = [...resources.keys()];
   for (let i = 0; i < wanted.length; i += 100) {
     runCli(['--input', assetPackage, '--vpk_filepath', wanted.slice(i, i + 100).join(','), '--decompile', '--output', iconRoot], { quiet: true });
   }
-  let written = 0;
-  for (const [source, target] of images) {
-    const png = join(iconRoot, source.replace(/\.vtex_c$/, '.png'));
-    if (!existsSync(png)) continue;
-    const file = join(output, 'icons', target);
+  const missing = new Set();
+  for (const [source, target] of resources) {
+    const input = join(iconRoot, source.replace(/\.vtex_c$/, '.png').replace(/\.vsvg_c$/, '.svg'));
+    if (!existsSync(input)) {
+      if (target.endsWith('_mm') || target.endsWith('_top')) {
+        missing.add(target);
+        continue;
+      }
+      throw new Error('Missing HUD image ' + source);
+    }
+    const file = join(output, 'icons', target + '.webp');
     mkdirSync(join(file, '..'), { recursive: true });
-    writeFileSync(file, await webp(png, 256, true));
-    written++;
+    const svg = input.endsWith('.svg');
+    const icon = sharp(input, svg ? { density: 384 } : {});
+    if (source.startsWith('panorama/images/minimap/')) icon.trim();
+    const size = svg ? 128 : 256;
+    const data = await icon.resize(size, size, { fit: 'inside', withoutEnlargement: true })
+      .webp(svg ? { lossless: true } : { quality: 80 }).toBuffer();
+    writeFileSync(file, data);
   }
-  writeFileSync(join(output, 'heroes.json'), `${JSON.stringify(heroes)}\n`);
-  console.log(`Wrote ${written} icons and heroes.json (${Object.keys(heroes).length} heroes)`);
+  for (const [key, target] of Object.entries(index)) if (missing.has(target)) delete index[key];
+  writeFileSync(join(output, 'heroes.json'), JSON.stringify(heroes) + '\r\n');
+  writeFileSync(resolve(import.meta.dirname, '../src/viewer/iconAssets.json'), JSON.stringify(index) + '\r\n');
+  writeFileSync(resolve(import.meta.dirname, '../src/replay/unitIcons.json'), JSON.stringify(unitIcons) + '\r\n');
+  console.log('Wrote', resources.size - missing.size, 'images for', Object.keys(index).length, 'keys. Missing optional variants:', [...missing]);
 }
 
 for (const [part, run] of Object.entries(PARTS)) {

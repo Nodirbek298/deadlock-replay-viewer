@@ -34,7 +34,7 @@ export function damageTaken(replay: Replay, victim: number) {
     const bySource = new Map<string, DamageSource>();
     for (let i = start; i < end; i++) {
       const hit = hits[i];
-      const key = `${hit.attacker}:${hit.kind}:${hit.ability ?? ''}`;
+      const key = `${hit.attacker}:${hit.kind}:${hit.ability ?? hit.npc ?? ''}`;
       const row = bySource.get(key);
       if (row) {
         row.damage += hit.damage;

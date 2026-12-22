@@ -61,6 +61,8 @@ export interface HeroTrack {
   alternateForm?: { tick: number; active: boolean }[];
   /** Changes to signature cooldowns in replay ticks, keyed by ability subclass ID. */
   cooldowns?: Record<number, Cooldown[]>;
+  /** Sample indices of confirmed midair launches, excluding wall jumps. */
+  airJumps?: number[];
   /** Movement and combat flags per sample. */
   moves: Uint16Array;
 }

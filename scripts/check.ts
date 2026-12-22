@@ -34,6 +34,7 @@ import { checkShoulder } from './shoulderCheck.ts';
 import { checkMinimap } from './minimapCheck.ts';
 import { checkCamera } from './cameraCheck.ts';
 import { checkDashTrails } from './dashTrailsCheck.ts';
+import { checkAirJumps } from './airJumpCheck.ts';
 import { checkDashTiming } from './dashTimingCheck.ts';
 import { checkModels, checkSeeks } from './poses.ts';
 
@@ -276,6 +277,7 @@ checkShoulder();
 checkMinimap();
 checkCamera();
 checkDashTiming();
+checkAirJumps();
 checkDashTrails();
 await checkTroopers();
 const timeline = heroTimeline({ ...synthetic, casts: events }, 0);

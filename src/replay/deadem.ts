@@ -53,6 +53,30 @@ export function dashMovement(a: Entity, now: number) {
   return air > 0 && air > drag && now >= air && now - air < 0.6 ? DASH : 0;
 }
 
+export function airJumpDetector() {
+  let last = -2;
+  let handle: number;
+  let executed: number | undefined;
+  let air: number | undefined;
+  let walls: number | undefined;
+  return (ability: Entity, sample: number) => {
+    const count = ability.getField<number>('m_nExecutedAirJumpCount');
+    const jumps = ability.getField<number>('m_nConsecutiveAirJumps');
+    const wallJumps = ability.getField<number>('m_nConsecutiveWallJumps');
+    // Executed jumps include wall kicks. Only consecutive airborne samples establish a launch.
+    const launched = sample === last + 1 && ability.handle === handle &&
+      count !== undefined && executed !== undefined && count > executed &&
+      jumps !== undefined && air !== undefined && jumps > air &&
+      wallJumps !== undefined && wallJumps === walls;
+    last = sample;
+    handle = ability.handle;
+    executed = count;
+    air = jumps;
+    walls = wallJumps;
+    return launched;
+  };
+}
+
 // These actions record a server start time without a reliable end marker.
 function recent(entity: Entity, field: string, now: number, duration: number) {
   const start = entity.getField<number>(field) ?? 0;
@@ -140,6 +164,8 @@ interface TrackBuilder {
   knownSlots: number;
   ammo: number[];
   moves: number[];
+  airJump: ReturnType<typeof airJumpDetector>;
+  airJumps: number[];
   ziplineOffset?: [number, number, number];
   meshGroups: { tick: number; mask: bigint }[];
   alternateForm: { tick: number; active: boolean }[];
@@ -369,6 +395,8 @@ export const deademParser: ReplayParser = {
             knownSlots: 0,
             ammo: new Array(n).fill(-1),
             moves: new Array(n).fill(0),
+            airJump: airJumpDetector(),
+            airJumps: [],
             meshGroups: [],
             alternateForm: [],
             cooldowns: {},
@@ -425,6 +453,8 @@ export const deademParser: ReplayParser = {
         for (const handle of pawn.getField<number[]>('m_CCitadelAbilityComponent.m_vecAbilities') ?? []) {
           const ability = demo.getEntityByHandle(handle);
           if (!ability) continue;
+          if (ability.class.name === 'CCitadel_Ability_Jump' && track.health[n] && !(moves & (ON_GROUND | ZIPLINE | MANTLE))
+            && track.airJump(ability, n)) track.airJumps.push(n);
           const slot = ability.getField<number>('m_eAbilitySlot');
           if (slot === 42 && findWeapon) weapon = ability;
           if (slot !== undefined && slot >= 0 && slot <= 7) {
@@ -621,7 +651,7 @@ export const deademParser: ReplayParser = {
         ticksPerSample: TICKS_PER_SAMPLE,
         sampleCount: clock.length,
         clock: new Float32Array(clock),
-        heroes: tracks.map(({ lane, knownSlots, ...track }) => ({
+        heroes: tracks.map(({ lane, knownSlots, airJump, ...track }) => ({
           ...track,
           pos: new Float32Array(track.pos),
           ang: new Float32Array(track.ang),

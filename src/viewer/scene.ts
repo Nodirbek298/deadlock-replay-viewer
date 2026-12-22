@@ -255,6 +255,7 @@ export function createView(container: HTMLElement, replay: Replay, fights: Fight
   // Kept apart from the heroes, so the label renderer walks a dozen labels rather than every bone in the scene.
   const labels = new THREE.Scene();
   world.add(labels);
+  const streetLamps = new THREE.Uniform<THREE.Data3DTexture | null>(null);
   const heroes = replay.heroes.map((hero, index) => {
     const group = new THREE.Group();
     const color = teamColor(hero.team);
@@ -292,7 +293,7 @@ export function createView(container: HTMLElement, replay: Replay, fights: Fight
 
     const timeline = heroTimeline(replay, index);
     const entry = { hero, group, ring, xrayMaterial, label, element, vitals, cast, timeline, shownCast: '', model: null as HeroModel | null };
-    createHeroModel(hero, replay.ticksPerSample / replay.tickRate, HERO_SCALE, xrayMaterial).then((model) => {
+    createHeroModel(hero, replay.ticksPerSample / replay.tickRate, HERO_SCALE, xrayMaterial, streetLamps).then((model) => {
       if (!model || disposed) return;
       capsule.visible = false;
       group.add(model.object);
@@ -582,6 +583,8 @@ export function createView(container: HTMLElement, replay: Replay, fights: Fight
     setMap(map: THREE.Object3D | null) {
       if (currentMap) world.remove(currentMap);
       currentMap = map;
+      streetLamps.value = map?.userData.lamps ?? null;
+      sun.intensity = map?.userData.snow ? 0.53 : 1.45;
       placeholder.visible = !map;
       if (!map) {
         wallDistance = null;
@@ -593,13 +596,15 @@ export function createView(container: HTMLElement, replay: Replay, fights: Fight
       // The map never moves, so its matrices are worked out once rather than every frame.
       map.updateWorldMatrix(true, true);
       map.matrixWorldAutoUpdate = false;
-      const cutaway = orbitCutaway(orbitFocus, undefined, map.userData.snow);
-      const propCutaway = orbitCutaway(orbitFocus, shoulderCut);
+      const cutaway = orbitCutaway(orbitFocus, undefined, map.userData.snow, map.userData.lamps);
+      const propCutaway = orbitCutaway(orbitFocus, shoulderCut, undefined, map.userData.lamps);
       map.traverse((object) => {
         if (!(object instanceof THREE.Mesh)) return;
         object.castShadow = object.receiveShadow = object.material.depthWrite;
         if (object.material instanceof THREE.MeshStandardMaterial) {
-          object.material.onBeforeCompile = fadesNearCamera(object.material.name) ? propCutaway : cutaway;
+          const shader = fadesNearCamera(object.material.name) ? propCutaway : cutaway;
+          object.material.onBeforeCompile = shader;
+          object.material.customProgramCacheKey = shader.cacheKey;
         }
       });
       wallDistance = createWalls(map);

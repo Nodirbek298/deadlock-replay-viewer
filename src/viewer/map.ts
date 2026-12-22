@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { DRACOLoader } from 'three/addons/loaders/DRACOLoader.js';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 
+import { applyLamps, lampField } from './lighting.ts';
 import { applySnow, snowExposure } from './snow.ts';
 
 // Written by scripts/export-assets.mjs.
@@ -11,7 +12,7 @@ const MAP_URL = 'game/map.glb';
 const TILE = 4000;
 const TILED_ABOVE = 20000;
 // Lamps, neon, lit windows and the like, by material name: the export keeps no self-illumination.
-const GLOWS = /illum|neon|glow|emissive|bulb|lightbox|stringlights|search_light|lamp_02_light|light_(glass|ball|caged|mounted|01)/;
+const GLOWS = /illum|neon|glow|emissive|bulb|lightbox|stringlights|search_light|lamp_02_light|lamp_glass|light_(glass|ball|caged|mounted|01)/;
 
 const FLAT_TINTS: [RegExp, string][] = [
   [/dark_brown|painted_brown|theatre_wood/, '#594034'],
@@ -224,6 +225,10 @@ export function prepareMapMesh(mesh: THREE.Mesh) {
     material.emissive.set('#ffe6bf');
     material.emissiveMap = map;
     material.emissiveIntensity = 2.5;
+    if (name === 'stone_museum_artifact_01_glow') {
+      material.emissive.set('#598bd8');
+      material.emissiveIntensity = 0.65;
+    }
   }
   if (name.startsWith('glass_') || name.startsWith('window_')) {
     if (!material.roughnessMap) material.roughness = 0.28;
@@ -236,6 +241,10 @@ export function prepareMapMesh(mesh: THREE.Mesh) {
       const shade = color.getX(i);
       if (shade === color.getY(i) && shade === color.getZ(i)) color.setXYZ(i, 0.16 * shade, 0.36 * shade, 0.1 * shade);
     }
+  }
+  if (name === 'asphalt_broadway_01') {
+    material.color.multiplyScalar(0.6);
+    material.defines = { ...material.defines, BROADWAY_ROAD: 1 };
   }
   const flat = !map && name.startsWith('flat_generic_');
   const tint = flat ? FLAT_TINTS.find(([pattern]) => pattern.test(name))?.[1]
@@ -268,9 +277,23 @@ export function prepareMapMesh(mesh: THREE.Mesh) {
   return true;
 }
 
-export function orbitCutaway(focus: THREE.Vector2, shoulder = new THREE.Vector2(), snow?: THREE.DataTexture) {
-  return (shader: Pick<THREE.WebGLProgramParametersWithUniforms, 'uniforms' | 'fragmentShader' | 'vertexShader'>) => {
+export function orbitCutaway(focus: THREE.Vector2, shoulder = new THREE.Vector2(), snow?: THREE.DataTexture, lamps?: THREE.Data3DTexture) {
+  const compile = (shader: Pick<THREE.WebGLProgramParametersWithUniforms, 'uniforms' | 'fragmentShader' | 'vertexShader'>) => {
+    // The Broadway underpass lost its paint overlay during export.
+    shader.fragmentShader = shader.fragmentShader.replace('#include <color_fragment>', `
+      #include <color_fragment>
+      #ifdef BROADWAY_ROAD
+        vec3 road = cameraPosition - vViewPosition * mat3(viewMatrix);
+        float edge = abs(mod(road.x + 8.0, 32.0) - 16.0);
+        float aa = clamp(fwidth(road.x), 0.65, 8.0);
+        float paint = 1.0 - smoothstep(7.5 - aa, 7.5 + aa, edge);
+        if (abs(road.y - 248.0) < 2.0 && abs(road.x) < 384.0 && abs(road.z) < 88.0) {
+          diffuseColor.rgb *= 1.0 + 0.9 * paint;
+        }
+      #endif
+    `);
     if (snow) applySnow(shader, snow);
+    if (lamps) applyLamps(shader, { value: lamps });
     shader.uniforms.orbitFocus = { value: focus };
     shader.uniforms.shoulderCut = { value: shoulder };
     shader.fragmentShader = 'uniform vec2 orbitFocus, shoulderCut;\n' + shader.fragmentShader.replace('#include <clipping_planes_fragment>', `
@@ -286,6 +309,9 @@ export function orbitCutaway(focus: THREE.Vector2, shoulder = new THREE.Vector2(
       }
     `);
   };
+  // The default program key only sees the function source, even when the samplers differ.
+  compile.cacheKey = () => 'map-' + Number(!!snow) + Number(!!lamps);
+  return compile;
 }
 
 export function mapMeshes(scene: THREE.Object3D) {
@@ -311,6 +337,7 @@ export async function loadMap(): Promise<THREE.Object3D | null> {
     if (!response.ok) throw new Error(`${MAP_URL}: HTTP ${response.status}`);
     const { scene } = await loader.parseAsync(await response.arrayBuffer(), '');
     const meshes = mapMeshes(scene);
+    scene.userData.lamps = lampField(meshes);
     if (meshes.some((mesh) => /winter_christmas_tree/.test((mesh.material as THREE.Material).name))) {
       scene.userData.snow = snowExposure(meshes);
     }

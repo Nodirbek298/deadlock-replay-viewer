@@ -7,6 +7,10 @@ export interface Cooldown {
   duration: number;
 }
 
+export interface ChargeState extends Cooldown {
+  count: number;
+}
+
 export interface UltimateState extends Cooldown {
   trained: boolean;
   /** Remaining ticks while the game has suspended the cooldown. */
@@ -90,6 +94,8 @@ export interface HeroTrack {
   signatures?: Signature[];
   /** Changes to signature cooldowns in replay ticks, keyed by ability subclass ID. */
   cooldowns?: Record<number, Cooldown[]>;
+  /** Observed charge counts and the independent next refill timer, by subclass ID. */
+  charges?: Record<number, ChargeState[]>;
   ultimate?: UltimateState[];
   /** Sample indices of confirmed midair launches, excluding wall jumps. */
   airJumps?: number[];

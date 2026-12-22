@@ -28,6 +28,7 @@ import { createShots, matchImpacts } from '../src/viewer/shots.ts';
 import { checkFlights } from './flightCheck.ts';
 import { checkAudio } from './audioCheck.ts';
 import { checkRecording } from './recordingCheck.ts';
+import { checkCharges } from './chargeCheck.ts';
 import { checkCombatData, checkUltimate } from './combatDataCheck.ts';
 import { checkIcons } from './iconCheck.ts';
 import { checkHits } from './hitCheck.ts';
@@ -954,6 +955,7 @@ if (demoPath) {
   }
   console.log(`  ${dormant.length} dormant tracks, ${replay.units.filter((unit) => unit.deathTick !== undefined).length} confirmed deaths`);
   checkCombatData(replay);
+  checkCharges(replay);
   checkParticles(replay);
   const sounds = replay.movementSounds ?? [];
   assert.ok(sounds.every((event, i) => replay.heroes[event.hero] && (!i || event.tick >= sounds[i - 1].tick)));

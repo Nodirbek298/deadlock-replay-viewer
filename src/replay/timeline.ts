@@ -56,6 +56,14 @@ export function lastAtOrBefore<T extends { tick: number }>(events: readonly T[],
   return events[firstAtOrAfter(events, tick, false) - 1];
 }
 
+export function chargeAt(hero: Pick<HeroTrack, 'charges'>, id: number, tick: number) {
+  const history = hero.charges?.[id];
+  const state = history && lastAtOrBefore(history, tick);
+  if (!state) return undefined;
+  const remaining = Math.max(0, state.ready - tick);
+  return { count: state.count, remaining, duration: remaining > 0 ? state.duration : 0 };
+}
+
 /** Cooldown values are in replay ticks. A dead hero's timer can still run. */
 export function ultimateAt(hero: Pick<HeroTrack, 'ultimate'>, tick: number) {
   const state = hero.ultimate && lastAtOrBefore(hero.ultimate, tick);

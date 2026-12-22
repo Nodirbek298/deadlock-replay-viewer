@@ -10,7 +10,7 @@ import { clearCamera, recordCamera } from './zoom.ts';
 import { movementSound, trooperMeleeSound } from './soundEvents.ts';
 import { recordedStride } from './stride.ts';
 import { CHANNEL, DASH, DUCKED, LIGHT_MELEE, MANTLE, MELEE, MELEE_LUNGE, MELEE_WINDUP, ON_GROUND, PARRY, RELOAD, RELOAD_STEP, SLIDE, SPRINT, WINDUP, ZIPLINE } from './types.ts';
-import type { CameraTrack, Cast, Cooldown, Hit, IncomingDamage, Kill, MovementSound, Objective, ObjectiveKind, OrbHit, Projectile, Replay, ReplayParser, Shot, Signature, SoulAward, SoulOrb, Team, TrooperMeleeSound, UltimateState, Unit, UnitHit, UnitTarget, Zipline } from './types.ts';
+import type { CameraTrack, Cast, ChargeState, Cooldown, Hit, IncomingDamage, Kill, MovementSound, Objective, ObjectiveKind, OrbHit, Projectile, Replay, ReplayParser, Shot, Signature, SoulAward, SoulOrb, Team, TrooperMeleeSound, UltimateState, Unit, UnitHit, UnitTarget, Zipline } from './types.ts';
 
 // 32 samples per second at the 64-tick server rate; the viewer interpolates between them.
 const TICKS_PER_SAMPLE = 2;
@@ -247,10 +247,11 @@ interface TrackBuilder {
   meshGroups: { tick: number; mask: bigint }[];
   alternateForm: { tick: number; active: boolean }[];
   cooldowns: Record<number, Cooldown[]>;
+  charges: Record<number, ChargeState[]>;
   ultimate: UltimateState[];
 }
 
-function recordSignature(track: TrackBuilder, index: number, ability: Entity, tick: number) {
+function recordSignature(track: TrackBuilder, index: number, ability: Entity, tick: number, now: number, interval: number) {
   const id = ability.getField<number>('m_nSubclassID');
   if (!id) return;
   const primary = track.signatures[index];
@@ -258,6 +259,19 @@ function recordSignature(track: TrackBuilder, index: number, ability: Entity, ti
   else if ((primary.changes?.at(-1)?.id ?? primary.id) !== id) {
     (primary.changes ??= []).push({ tick, id });
   }
+
+  const count = ability.getField<number>('m_iRemainingCharges');
+  if (count === undefined || !Number.isInteger(count) || count < 0 || !(interval > 0)) return;
+  const end = ability.getField<number>('m_flChargeRechargeEnd') ?? 0;
+  const previous = track.charges[id]?.at(-1);
+  if (!previous && !count && end <= now) return;
+  const start = ability.getField<number>('m_flChargeRechargeStart') ?? NaN;
+  const active = end > now && end > start && Number.isFinite(end - start);
+  const ready = active ? tick + (end - now) / interval : tick;
+  const duration = active ? (end - start) / interval : 0;
+  if (previous?.count === count && previous.duration === duration && (!active || previous.ready === ready)) return;
+  if (previous?.tick === tick) track.charges[id].pop();
+  (track.charges[id] ??= []).push({ tick, count, ready, duration });
 }
 
 interface UnitBuilder {
@@ -552,6 +566,7 @@ export const deademParser: ReplayParser = {
             meshGroups: [],
             alternateForm: [],
             cooldowns: {},
+            charges: {},
             ultimate: [],
           };
           trackByController.set(controller.index, track);
@@ -626,7 +641,7 @@ export const deademParser: ReplayParser = {
           }
           if (signature) {
             if (slot % 2 === 0) {
-              recordSignature(track, slot / 2, ability, tick);
+              recordSignature(track, slot / 2, ability, tick, now, interval);
               const rank = ability.getField<number>('m_nUpgradeInfo');
               if (rank !== undefined) {
                 const bit = 1 << (slot / 2);
@@ -882,7 +897,8 @@ export const deademParser: ReplayParser = {
             if (activeItemSlot(slot)) {
               recordCooldown(track.cooldowns, ability, tick, now, interval);
             } else if (slot >= 0 && slot <= 7 && slot % 2 === 0) {
-              recordSignature(track, slot / 2, ability, tick);
+              recordSignature(track, slot / 2, ability, tick, now, interval);
+              recordCooldown(track.cooldowns, ability, tick, now, interval);
               if (slot === 6) ultimate = ability;
             }
           }
@@ -913,6 +929,10 @@ export const deademParser: ReplayParser = {
         demo.stringTableContainer.getByName(table)?.getEntries().map((entry) => entry.key) ?? []);
       const abilityNames = abilityIndex([...names, ...casts.map((cast) => cast.ability)]);
       const signatureIds = tracks.map((track) => {
+        // A temporary rank change alone can set a single charge on an ordinary spell.
+        for (const [id, history] of Object.entries(track.charges)) {
+          if (!history.some(state => state.duration > 0 || state.count > 1)) delete track.charges[Number(id)];
+        }
         const ids = new Set<number>();
         for (const slot of track.signatures) {
           if (!slot) continue;

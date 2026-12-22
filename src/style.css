@@ -1441,6 +1441,24 @@ body:has(.ammo.reloading:not([hidden])) #crosshair {
   background: var(--team);
 }
 
+.charges {
+  position: absolute;
+  z-index: 1;
+  top: -8%;
+  right: -9%;
+  display: grid;
+  place-items: center;
+  width: 1.58em;
+  aspect-ratio: 1;
+  border-radius: 50%;
+  color: var(--paper);
+  font-size: max(10px, 14 * var(--u));
+  font-weight: 900;
+  background: radial-gradient(closest-side, #12110e 76%, transparent 80%),
+    conic-gradient(var(--souls) calc(var(--fill) * 1turn), #514c44 0);
+  box-shadow: 0 1px 3px #000c;
+}
+
 .ability.locked {
   opacity: 0.35;
   background: #1b1611ac;

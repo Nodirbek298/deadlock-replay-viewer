@@ -1,7 +1,7 @@
 import { abilityId } from '../replay/ability.ts';
 import { formatClock, sampleHero } from '../replay/sample.ts';
 import type { HeroState } from '../replay/sample.ts';
-import { firstAtOrAfter, lastAtOrBefore, ultimateAt } from '../replay/timeline.ts';
+import { chargeAt, firstAtOrAfter, lastAtOrBefore, ultimateAt } from '../replay/timeline.ts';
 import { teamOrder } from '../replay/spectator.ts';
 import type { SpectatorAction } from '../replay/spectator.ts';
 import { RELOAD, ZIPLINE } from '../replay/types.ts';
@@ -179,8 +179,9 @@ export function createHud(root: HTMLElement, replay: Replay, onSelect: (hero: nu
   const slots = [0, 1, 2, 3].map((i) => {
     const slot = el('div', 'ability');
     const cooldown = el('span', 'cooldown');
+    const charges = el('span', 'charges');
     const key = el('kbd', '', String(i + 1));
-    return { slot, cooldown, key, id: -1, label: '', timers: [] as Cooldown[] };
+    return { slot, cooldown, charges, key, id: -1, label: '', timers: [] as Cooldown[] };
   });
   const abilities = el('div', 'abilities');
   abilities.append(...slots.map(({ slot }) => slot));
@@ -476,7 +477,7 @@ export function createHud(root: HTMLElement, replay: Replay, onSelect: (hero: nu
           slot.slot.hidden = !id;
           if (!id) continue;
           slot.label = ability ? labelFor(ability) : 'Ability ' + (i + 1);
-          slot.slot.replaceChildren(abilityImage(ability, slot.label, primary), slot.cooldown, slot.key);
+          slot.slot.replaceChildren(abilityImage(ability, slot.label, primary), slot.cooldown, slot.charges, slot.key);
           const duration = ability === primary ? (catalog?.cooldowns[i] ?? 0) * tickRate : 0;
           slot.timers = hero.cooldowns?.[id] ?? replay.casts
             .filter((cast) => cast.hero === selected && cast.ability === ability)
@@ -486,7 +487,17 @@ export function createHud(root: HTMLElement, replay: Replay, onSelect: (hero: nu
         const ult = i === 3 ? ultimateAt(hero, tick) : undefined;
         const locked = ult ? !ult.trained : hero.unlocked !== undefined && !(hero.unlocked[sample] & (1 << i));
         slot.slot.classList.toggle('locked', locked);
-        const title = locked ? `${slot.label} (Locked)` : slot.label;
+        const charge = locked ? undefined : chargeAt(hero, id, tick);
+        slot.charges.hidden = !charge;
+        let title = locked ? `${slot.label} (Locked)` : slot.label;
+        if (charge) {
+          const count = String(charge.count);
+          if (slot.charges.textContent !== count) slot.charges.textContent = count;
+          const fill = charge.duration ? 1 - Math.min(1, charge.remaining / charge.duration) : 1;
+          slot.charges.style.setProperty('--fill', String(fill));
+          title += ' · ' + count + (charge.count === 1 ? ' charge' : ' charges');
+          if (charge.remaining) title += ' · Next in ' + Math.ceil(charge.remaining / tickRate) + 's';
+        }
         if (slot.slot.title !== title) slot.slot.title = title;
         const last = locked || ult ? undefined : lastAtOrBefore(slot.timers, tick);
         const left = ult?.remaining ?? (last ? last.ready - tick : 0);

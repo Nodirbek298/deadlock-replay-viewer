@@ -25,6 +25,9 @@ export function createRecording(file: File, failed: (message: string) => void) {
     lastTick = player.tick;
     if (jump || (!media.seeking && Math.abs(media.currentTime - time) > 0.09 * Math.max(1, speed))) {
       media.currentTime = time;
+    } else if (media.ended) {
+      // The recording can finish a frame early. Calling play() then restarts it at zero.
+      return;
     }
     if (media.paused) {
       media.play().catch((error) => {

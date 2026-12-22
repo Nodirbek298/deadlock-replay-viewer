@@ -8,8 +8,8 @@ export function checkRecording() {
   player.toggle();
   let starts = 0;
   const media = {
-    currentTime: 0, readyState: 1, paused: true, volume: 1, playbackRate: 1, duration: 4,
-    async play() { starts++; this.paused = false; },
+    currentTime: 0, readyState: 1, paused: true, ended: false, volume: 1, playbackRate: 1, duration: 4,
+    async play() { starts++; this.paused = false; this.ended = false; },
     pause() { this.paused = true; },
     removeAttribute() {}, load() {},
   };
@@ -41,6 +41,14 @@ export function checkRecording() {
     at(125);
     assert.ok(media.paused);
     player.toggle();
+    at(317);
+    media.currentTime = media.duration;
+    media.ended = media.paused = true;
+    at(318);
+    assert.ok(media.paused, 'an early media end must not restart the file at zero');
+    at(316);
+    assert.equal(media.currentTime, 252 / 64, 'an explicit loop can replay the end of the recording');
+    assert.ok(!media.paused);
     at(320);
     assert.ok(media.paused, 'recording has ended');
     at(0, 1, 0.5, -32);

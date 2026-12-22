@@ -95,6 +95,23 @@ export function checkHits() {
   draw(9, -1, 64);
   assert.deepEqual(overlay, ['63', '63'], 'free camera has no personal hit marker or reward');
 
+  const linkWorld = new THREE.Group();
+  const linked = createHits({
+    ...replay, hits: [{ ...hit, tick: 15, beam: 'drain' }],
+    links: [
+      { tick: 4, end: 16, from: 0, to: 1, ability: 'ability_life_drain' },
+      { tick: 50, end: 900, from: 0, to: 1, ability: 'citadel_ability_tangotether' },
+    ],
+  }, linkWorld, actors, () => '#fff');
+  const beamLines = (linkWorld.children[0] as THREE.Mesh).geometry as THREE.InstancedBufferGeometry;
+  for (const tick of [3, 4, 15, 16, 49, 50, 895, 900, 15, 4]) {
+    actors[1].group.position.x = 200 + tick;
+    linked.update(tick, 64);
+    const active = (tick >= 4 && tick < 16) || (tick >= 50 && tick < 900);
+    assert.equal(beamLines.instanceCount, active ? 48 : 0, 'recorded links start before damage and stop without duplicate pulses');
+    if (active) assert.equal(beamLines.getAttribute('instanceEnd').getX(47), 200 + tick);
+  }
+
   hit.beam = 'drain';
   for (const x of [200, 450]) {
     actors[1].group.position.x = x;

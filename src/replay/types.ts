@@ -185,6 +185,12 @@ export interface IncomingDamage {
   npc?: string;
 }
 
+export interface MovementSound {
+  tick: number;
+  hero: number;
+  kind: 'roll' | 'airDash' | 'parry';
+}
+
 export interface Cast {
   tick: number;
   /** Index into Replay.heroes. */
@@ -229,9 +235,13 @@ export interface Replay {
   ziplines: Zipline[];
   /** In order of tick. */
   shots: Shot[];
+  movementSounds?: MovementSound[];
   unitStride: number;
   units: Unit[];
   projectiles: Projectile[];
+  links?: ParticleLink[];
+  /** Independently timed debuffs, including overlapping applications to the same hero. */
+  statuses?: ParticleLink[];
 }
 
 /** One shot of a hero's or trooper's weapon. */
@@ -265,6 +275,15 @@ export interface Unit {
   maxHealth?: number;
   /** x, y, z, yaw in degrees, per sample. */
   pos: Int16Array;
+}
+
+/** A recorded particle link between two hero indices on [tick, end). */
+export interface ParticleLink {
+  tick: number;
+  end: number;
+  from: number;
+  to: number;
+  ability: string;
 }
 
 /** An ability's projectile, from launch to impact. */

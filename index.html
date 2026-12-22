@@ -97,8 +97,20 @@
         <output id="range"></output>
         <button id="clear-loop" aria-keyshortcuts="L">Clear loop <kbd>L</kbd></button>
         <button id="clean" aria-keyshortcuts="H">Hide HUD <kbd>H</kbd></button>
-        <label for="volume">Sound volume</label>
-        <input id="volume" type="range" value="0" min="0" max="100" />
+        <div id="recording-controls">
+          <label for="volume">Sound volume</label>
+          <input id="volume" type="range" value="0" min="0" max="100" />
+          <input id="recording" type="file" accept="audio/*,video/*" hidden />
+          <button id="attach-audio">Attach recording…</button>
+          <button id="detach-audio" hidden>Remove recording</button>
+          <output id="audio-source" role="status">Synthesized effects</output>
+          <div id="audio-sync" hidden>
+            <label for="audio-start">Start tick</label>
+            <input id="audio-start" type="number" step="1" value="0" aria-describedby="sync-tip" />
+            <button id="align-audio">Start here</button>
+            <small id="sync-tip">Set the replay tick where the recording starts. Use a negative tick for a lead-in.</small>
+          </div>
+        </div>
         <small>Tap the view or press H to restore the HUD.</small>
       </div>
       <button id="open">Open…</button>

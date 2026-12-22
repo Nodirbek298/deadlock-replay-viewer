@@ -27,9 +27,11 @@ import { createHits } from '../src/viewer/hits.ts';
 import { createShots, matchImpacts } from '../src/viewer/shots.ts';
 import { checkFlights } from './flightCheck.ts';
 import { checkAudio } from './audioCheck.ts';
+import { checkRecording } from './recordingCheck.ts';
 import { checkCombatData } from './combatDataCheck.ts';
 import { checkIcons } from './iconCheck.ts';
 import { checkHits } from './hitCheck.ts';
+import { checkParticles, checkLifetime } from './particleCheck.ts';
 import { checkTroopers } from './trooperCheck.ts';
 import { checkLocomotion } from './locomotionCheck.ts';
 import { checkMuzzles } from './muzzleCheck.ts';
@@ -657,7 +659,9 @@ const world = new THREE.Group();
 const actors = [0, 1].map(() => ({ group: new THREE.Group(), model: null }));
 actors[1].group.position.set(100, 0, 0);
 checkHits();
+checkLifetime();
 checkAudio();
+checkRecording();
 await checkIcons();
 const hit = { tick: 2, attacker: 1, victim: 0, damage: 18 };
 const taken = damageTaken({ ...synthetic, heroes: [{ ...hero, health: Uint16Array.of(100, 50, 0, 100) }, hero], incoming: [
@@ -931,6 +935,12 @@ if (demoPath) {
   }
   console.log(`  ${dormant.length} dormant tracks, ${replay.units.filter((unit) => unit.deathTick !== undefined).length} confirmed deaths`);
   checkCombatData(replay);
+  checkParticles(replay);
+  const sounds = replay.movementSounds ?? [];
+  assert.ok(sounds.every((event, i) => replay.heroes[event.hero] && (!i || event.tick >= sounds[i - 1].tick)));
+  if (replay.matchId === '149213230') assert.equal(sounds.length, 937);
+  if (replay.matchId === '147726071') assert.equal(sounds.length, 2184);
+  console.log(' ', sounds.length, 'movement sounds');
   const endpoints = matchImpacts(replay);
   const delayedCount = endpoints.filter((h, i) => h && h.tick - replay.shots[i].tick >= replay.ticksPerSample).length;
   assert.ok(endpoints.every((h, i) => !h || (h.attacker === replay.shots[i].hero && h.tick >= replay.shots[i].tick)));

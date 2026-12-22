@@ -11,6 +11,7 @@ import { loadMap } from './viewer/map.ts';
 import { switchPlayer } from './replay/spectator.ts';
 import type { SpectatorAction } from './replay/spectator.ts';
 import { createReplayAudio } from './viewer/audio.ts';
+import { createRecording } from './viewer/recording.ts';
 import { createHud } from './viewer/hud.ts';
 import { createMinimap, minimapHeroAt } from './viewer/minimap.ts';
 import { createView, teamColor } from './viewer/scene.ts';
@@ -31,6 +32,11 @@ const playButton = $('play');
 const sound = $('sound');
 const volume = $<HTMLInputElement>('volume');
 const audio = createReplayAudio();
+const recordingFile = $<HTMLInputElement>('recording');
+const audioSource = $('audio-source');
+const audioStart = $<HTMLInputElement>('audio-start');
+const detach = $('detach-audio');
+let recording: ReturnType<typeof createRecording> | undefined;
 const clock = $('clock');
 const markers = $('markers');
 const scrub = $<HTMLInputElement>('scrub');
@@ -69,7 +75,7 @@ function stopWorker() {
 }
 
 function load(file: File) {
-  audio.reset();
+  linkRecording();
   stopWorker();
   setClean(false);
   view?.dispose();
@@ -238,12 +244,14 @@ function frame(now: number) {
   if (!playback || !view || !drawMinimap) return;
 
   const from = playback.tick;
-  const tick = playback.advance(now, Number(speed.value));
+  const rate = Number(speed.value);
+  const tick = playback.advance(now, rate);
   scrub.value = String(playback.reviewTick);
   playButton.classList.toggle('playing', playback.playing);
   scrub.style.setProperty('--progress', playback.tick / Math.max(1, playback.lastTick) * 100 + '%');
   view.update(tick);
-  if (volume.valueAsNumber) audio.update(playback, selected, from, view.listener);
+  if (recording) recording.update(playback, from, rate, volume.valueAsNumber / 100, audioStart.valueAsNumber);
+  else if (volume.valueAsNumber) audio.update(playback, selected, from, view.listener);
   if (document.body.hasAttribute('data-clean')) return;
   updateReview(playback);
   drawMinimap(tick, selected, map?.userData.snow?.image);
@@ -313,9 +321,38 @@ viewport.addEventListener('contextmenu', (event) => {
 });
 viewport.addEventListener('pointercancel', () => { tap = undefined; });
 
+function linkRecording(file?: File) {
+  audio.reset();
+  recording?.dispose();
+  recording = undefined;
+  detach.hidden = $('audio-sync').hidden = !file;
+  $('attach-audio').textContent = file ? 'Change recording…' : 'Attach recording…';
+  audioSource.textContent = file?.name ?? 'Synthesized effects';
+  audioSource.title = file?.name ?? 'Choose an audio or video file to replace synthesized effects.';
+  audioStart.value = '0';
+  if (file) recording = createRecording(file, (message) => {
+    linkRecording();
+    setVolume(0);
+    audioSource.textContent = message;
+  });
+}
+
+$('attach-audio').addEventListener('click', () => recordingFile.click());
+recordingFile.addEventListener('change', () => {
+  if (recordingFile.files?.[0]) linkRecording(recordingFile.files[0]);
+  recordingFile.value = '';
+});
+detach.addEventListener('click', () => linkRecording());
+$('align-audio').addEventListener('click', () => {
+  if (playback) audioStart.valueAsNumber = playback.reviewTick;
+  recording?.pause();
+});
+audioStart.addEventListener('input', () => recording?.pause());
+
 let lastVolume = 25;
 async function setVolume(value: number) {
   if (value) lastVolume = value;
+  else recording?.pause();
   volume.valueAsNumber = value;
   sound.setAttribute('aria-pressed', String(value > 0));
   sound.title = (value ? 'Mute sound' : 'Enable sound') + ' · Volume in Review';
@@ -331,7 +368,12 @@ async function setVolume(value: number) {
 
 sound.addEventListener('click', () => setVolume(volume.valueAsNumber ? 0 : lastVolume));
 volume.addEventListener('input', () => setVolume(volume.valueAsNumber));
-document.addEventListener('visibilitychange', () => { if (document.hidden) audio.reset(); });
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) {
+    audio.reset();
+    recording?.pause();
+  }
+});
 
 playButton.addEventListener('click', () => playback?.toggle());
 cameraButton.addEventListener('click', () => setShoulder(!shoulder));
@@ -346,11 +388,15 @@ addEventListener('dragover', (event) => event.preventDefault());
 addEventListener('drop', (event) => {
   event.preventDefault();
   const file = event.dataTransfer?.files[0];
-  if (file) load(file);
+  if (file && playback && (/^(audio|video)\//.test(file.type) || /\.(mp3|wav|ogg|flac|m4a|mp4|webm|mkv|mov)$/i.test(file.name))) {
+    linkRecording(file);
+    if (!tools.matches(':popover-open')) tools.showPopover();
+  } else if (file) load(file);
 });
 
 addEventListener('keydown', (event) => {
   if (!playback || event.ctrlKey || event.altKey || event.metaKey) return;
+  if (event.target === audioStart) return;
   const action = shortcuts.get(event.code);
   if (action) {
     event.preventDefault();

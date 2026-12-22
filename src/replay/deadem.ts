@@ -4,11 +4,13 @@ import type { Entity } from '@deademx/deadlock';
 import { abilityId, abilityIndex } from './ability.ts';
 import { HERO_NAMES } from './heroNames.ts';
 import { heroStats } from './heroStats.ts';
+import { particleLinks } from './particles.ts';
 import unitIcons from './unitIcons.json' with { type: 'json' };
 import { clearCamera, recordCamera } from './zoom.ts';
+import { movementSound } from './soundEvents.ts';
 import { recordedStride } from './stride.ts';
 import { CHANNEL, DASH, DUCKED, LIGHT_MELEE, MANTLE, MELEE, MELEE_LUNGE, MELEE_WINDUP, ON_GROUND, PARRY, RELOAD, RELOAD_STEP, SLIDE, SPRINT, WINDUP, ZIPLINE } from './types.ts';
-import type { CameraTrack, Cast, Cooldown, Hit, IncomingDamage, Kill, Objective, OrbHit, Projectile, Replay, ReplayParser, Shot, Signature, SoulAward, SoulOrb, Team, Unit, UnitHit, Zipline } from './types.ts';
+import type { CameraTrack, Cast, Cooldown, Hit, IncomingDamage, Kill, MovementSound, Objective, OrbHit, Projectile, Replay, ReplayParser, Shot, Signature, SoulAward, SoulOrb, Team, Unit, UnitHit, Zipline } from './types.ts';
 
 // 32 samples per second at the 64-tick server rate; the viewer interpolates between them.
 const TICKS_PER_SAMPLE = 2;
@@ -223,7 +225,9 @@ export const deademParser: ReplayParser = {
         MessagePacketType.CITADEL_USER_MESSAGE_CURRENCY_CHANGED,
         MessagePacketType.CITADEL_USER_MESSAGE_IMPORTANT_ABILITY_USED,
         MessagePacketType.CITADEL_USER_MESSAGE_CAMERA_CONTROLLER,
+        MessagePacketType.USER_MESSAGE_PARTICLE_MANAGER,
         MessagePacketType.GE_FIRE_BULLETS,
+        MessagePacketType.GE_SOS_START_SOUND_EVENT,
       ],
       entityClasses: [
         'CCitadelGameRulesProxy',
@@ -263,6 +267,7 @@ export const deademParser: ReplayParser = {
     const objectives: Objective[] = [];
     const ziplines: Zipline[] = [];
     const shots: Shot[] = [];
+    const movementSounds: MovementSound[] = [];
     const units: Unit[] = [];
     const liveUnits = new Map<number, UnitBuilder>();
     const projectiles: Projectile[] = [];
@@ -384,6 +389,11 @@ export const deademParser: ReplayParser = {
       const controller = demo.getEntityByHandle(pawn.getField<number>('m_hOwnerEntity')!);
       return controller ? tracks.indexOf(trackByController.get(controller.index)!) : -1;
     };
+
+    const particles = particleLinks(tracks, (handle) => {
+      const pawn = demo.getEntityByHandle(handle);
+      return pawn?.active ? heroOfPawn(pawn.index) : -1;
+    });
 
     const sampleSoulOrbs = (n: number) => {
       const seen = new Set<number>();
@@ -627,7 +637,9 @@ export const deademParser: ReplayParser = {
     };
 
     parser.registerPostInterceptor(InterceptorStage.MESSAGE_PACKET, (_demoPacket, messagePacket) => {
-      if (messagePacket.is(MessagePacketType.CITADEL_USER_MESSAGE_CAMERA_CONTROLLER)) {
+      if (messagePacket.is(MessagePacketType.USER_MESSAGE_PARTICLE_MANAGER)) {
+        particles.record(messagePacket.data, tick);
+      } else if (messagePacket.is(MessagePacketType.CITADEL_USER_MESSAGE_CAMERA_CONTROLLER)) {
         const op = messagePacket.data;
         const pawn = demo.getEntityByHandle(op.targetPawn);
         const track = tracks[heroOfPawn(pawn?.index)];
@@ -653,6 +665,8 @@ export const deademParser: ReplayParser = {
         const { entindexAttacker, entindexVictim, damage, abilityId, citadelType, origin } = messagePacket.data;
         const attacker = heroOfPawn(entindexAttacker);
         const victim = heroOfPawn(entindexVictim);
+        // Even a fully absorbed damage tick can confirm a status on this recipient.
+        if (attacker >= 0 && victim >= 0) particles.damage(tick, attacker, victim, abilityId);
         if (victim >= 0 && damage > 0) {
           const { attackerClass, attackerSubclass } = messagePacket.data;
           const kind = NPC_KINDS[attackerClass] ?? 'Other';
@@ -707,6 +721,10 @@ export const deademParser: ReplayParser = {
         const pawn = demo.getEntityByHandle(caster);
         const hero = pawn ? heroOfPawn(pawn.index) : -1;
         if (hero >= 0 && abilityName) casts.push({ tick, hero, ability: abilityName });
+      } else if (messagePacket.is(MessagePacketType.GE_SOS_START_SOUND_EVENT)) {
+        const { sourceEntityIndex, soundeventHash } = messagePacket.data;
+        const cue = movementSound(tick, heroOfPawn(sourceEntityIndex), soundeventHash);
+        if (cue) movementSounds.push(cue);
       } else if (messagePacket.is(MessagePacketType.GE_FIRE_BULLETS)) {
         const { shooterEntity, origin, angles, weaponSubclassId } = messagePacket.data;
         if (shooterEntity === undefined || !origin || !angles) return;
@@ -840,9 +858,11 @@ export const deademParser: ReplayParser = {
         objectives,
         ziplines,
         shots,
+        movementSounds,
         unitStride: UNIT_STRIDE,
         units,
         projectiles: projectiles.filter((projectile) => projectile.pos.length),
+        ...particles.finish(tick + 1),
       };
     } finally {
       await parser.dispose();

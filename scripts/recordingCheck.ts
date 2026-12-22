@@ -1,0 +1,64 @@
+import assert from 'node:assert/strict';
+import { Playback } from '../src/replay/playback.ts';
+import type { Replay } from '../src/replay/types.ts';
+import { createRecording } from '../src/viewer/recording.ts';
+
+export function checkRecording() {
+  const player = new Playback({ tickRate: 64, sampleCount: 1000, ticksPerSample: 2 } as Replay);
+  player.toggle();
+  let starts = 0;
+  const media = {
+    currentTime: 0, readyState: 1, paused: true, volume: 1, playbackRate: 1, duration: 4,
+    async play() { starts++; this.paused = false; },
+    pause() { this.paused = true; },
+    removeAttribute() {}, load() {},
+  };
+  const doc = { hidden: false };
+  const original = { document: globalThis.document, Audio: globalThis.Audio };
+  Object.assign(globalThis, { document: doc, Audio: class { constructor() { return media; } } });
+  try {
+    const track = createRecording(new File([], 'test.wav'), assert.fail);
+    function at(tick: number, rate = 1, gain = 0.25, start = 64) {
+      const from = player.tick;
+      player.tick = tick;
+      track.update(player, from, rate, gain, start);
+    }
+    at(63);
+    assert.ok(media.paused);
+    at(64);
+    assert.equal(media.currentTime, 0);
+    assert.equal(media.volume, 0.25);
+    at(128, 2);
+    assert.equal(media.currentTime, 1);
+    assert.equal(media.playbackRate, 2);
+    assert.equal(starts, 1, 'correct drift without restarting playback');
+    at(126);
+    assert.equal(media.currentTime, 62 / 64, 'loop wrap within tolerance must still seek');
+    player.seek(125);
+    at(125);
+    assert.equal(media.currentTime, 61 / 64, 'manual seek by a single tick');
+    player.toggle();
+    at(125);
+    assert.ok(media.paused);
+    player.toggle();
+    at(320);
+    assert.ok(media.paused, 'recording has ended');
+    at(0, 1, 0.5, -32);
+    assert.equal(media.currentTime, 0.5);
+    at(128, 1, 0);
+    assert.ok(media.paused);
+    doc.hidden = true;
+    at(129);
+    assert.ok(media.paused);
+    doc.hidden = false;
+    at(130);
+    assert.ok(!media.paused);
+    track.dispose();
+    assert.ok(media.paused);
+  } finally {
+    for (const [key, value] of Object.entries(original)) {
+      if (value === undefined) Reflect.deleteProperty(globalThis, key);
+      else Reflect.set(globalThis, key, value);
+    }
+  }
+}

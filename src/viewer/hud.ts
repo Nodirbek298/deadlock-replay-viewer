@@ -5,7 +5,7 @@ import { firstAtOrAfter, lastAtOrBefore } from '../replay/timeline.ts';
 import { teamOrder } from '../replay/spectator.ts';
 import type { SpectatorAction } from '../replay/spectator.ts';
 import { RELOAD, ZIPLINE } from '../replay/types.ts';
-import type { Cooldown, Replay } from '../replay/types.ts';
+import type { Cooldown, ParticleLink, Replay } from '../replay/types.ts';
 import { damageTaken } from './damage.ts';
 import type { DamagePeriod, DamageSource } from './damage.ts';
 import { abilityImage, damageImage, heroImage } from './icons.ts';
@@ -89,7 +89,11 @@ export function createHud(root: HTMLElement, replay: Replay, onSelect: (hero: nu
     return side;
   });
   const top = el('header', 'topbar');
-  top.append(sides[0], score, sides[1]);
+  const effects = el('ul', 'active-effects');
+  effects.setAttribute('aria-label', 'Effects on the followed hero');
+  top.append(sides[0], score, sides[1], effects);
+  const applications = [...(replay.links ?? []), ...(replay.statuses ?? [])];
+  let indicators: { hits: ParticleLink[]; row: HTMLElement; timer: HTMLElement }[] = [];
 
   const incoming = el('details', 'incoming');
   const summary = el('summary');
@@ -217,6 +221,8 @@ export function createHud(root: HTMLElement, replay: Replay, onSelect: (hero: nu
     panel.hidden = index < 0;
     root.classList.toggle('following', index >= 0);
     lastItems = undefined;
+    effects.replaceChildren();
+    indicators = [];
     incoming.hidden = index < 0 || !replay.incoming;
     damageAt = incoming.hidden ? undefined : damageTaken(replay, index);
     previousRows = undefined;
@@ -229,6 +235,26 @@ export function createHud(root: HTMLElement, replay: Replay, onSelect: (hero: nu
     name.textContent = hero.hero;
     player.textContent = hero.player;
     for (const slot of slots) slot.id = -1;
+    const groups = new Map<string, ParticleLink[]>();
+    for (const effect of applications) {
+      if (effect.to !== index) continue;
+      const key = effect.from + ':' + effect.ability;
+      const group = groups.get(key);
+      if (group) group.push(effect);
+      else groups.set(key, [effect]);
+    }
+    for (const hits of groups.values()) {
+      const { from, ability } = hits[0];
+      const caster = heroes[from];
+      const label = labelFor(ability);
+      const row = el('li', caster.team === hero.team ? 'friendly' : '');
+      const timer = el('b');
+      row.hidden = true;
+      row.title = label + ' · ' + caster.hero;
+      row.append(abilityImage(ability, ''), el('span', '', label), timer);
+      effects.append(row);
+      indicators.push({ hits, row, timer });
+    }
   };
   Promise.all([heroInfo, abilityNames]).then(([loadedInfo, loadedNames]) => {
     info = loadedInfo;
@@ -286,6 +312,20 @@ export function createHud(root: HTMLElement, replay: Replay, onSelect: (hero: nu
 
       if (selected !== shown) showHero(selected);
       if (selected < 0) return;
+      for (const { hits, row, timer } of indicators) {
+        let count = 0;
+        let end = 0;
+        for (const hit of hits) {
+          if (tick < hit.tick || tick >= hit.end) continue;
+          count++;
+          end = Math.max(end, hit.end);
+        }
+        row.hidden = !count || !heroes[selected].health[sample];
+        if (row.hidden) continue;
+        const left = (Math.ceil(10 * (end - tick) / tickRate) / 10).toFixed(1);
+        const time = (count > 1 ? '×' + count + ' · ' : '') + left + 's';
+        if (timer.textContent !== time) timer.textContent = time;
+      }
       if (spacious.matches !== wide) wide = incoming.open = spacious.matches;
       const second = Math.floor(replay.clock[sample]);
       if (previousSecond !== second) {

@@ -463,6 +463,43 @@ body:not([data-state='ready'][data-camera='shoulder']) #crosshair {
   font-weight: 900;
 }
 
+.active-effects {
+  position: absolute;
+  top: calc(100% + 0.6em);
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 0.4em;
+  margin: 0;
+  padding: 0;
+  width: 100%;
+}
+
+.active-effects li {
+  --accent: #ffa783;
+  display: flex;
+  align-items: center;
+  gap: 0.5em;
+  padding: 0.25em 0.7em 0.25em 0.4em;
+  background: #171212ea;
+  border-bottom: 2px solid var(--accent);
+  pointer-events: auto;
+}
+
+.active-effects .friendly {
+  --accent: var(--souls);
+}
+
+.active-effects img {
+  width: 1.8em;
+  height: 1.8em;
+  object-fit: contain;
+}
+
+.active-effects b {
+  color: var(--accent);
+}
+
 .portraits {
   display: flex;
 }
@@ -924,6 +961,7 @@ body[data-map] #map-view {
   translate: 50%;
 }
 
+body[data-map] .active-effects,
 body[data-map] #crosshair {
   display: none;
 }
@@ -1527,6 +1565,10 @@ body[data-camera='orbit'] .ammo::before, body[data-camera='orbit'] .ammo::after 
     margin: 0;
     justify-content: center;
     padding: 1px 2px;
+  }
+
+  .active-effects {
+    top: calc(100% + 38px);
   }
 
   .score {

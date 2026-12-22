@@ -15,6 +15,19 @@ const BEAMS = {
   drain: new THREE.Color('#ff225e'),
   lightning: new THREE.Color('#628aff'),
   laser: new THREE.Color('#ff6b27'),
+  hook: new THREE.Color('#ffbd73'),
+  bond: new THREE.Color('#6ae89b'),
+  siphon: new THREE.Color('#77b9ff'),
+  airlift: new THREE.Color('#b0ffe1'),
+};
+
+const LINK_BEAMS: Record<string, keyof typeof BEAMS> = {
+  ability_artist_tether: 'tether',
+  ability_life_drain: 'drain',
+  citadel_ability_hook: 'hook',
+  citadel_ability_tangotether: 'bond',
+  citadel_ability_bull_heal: 'siphon',
+  citadel_ability_tengu_airlift: 'airlift',
 };
 
 const contact = {} as HeroState;
@@ -43,6 +56,8 @@ export function createHits(replay: Replay, world: THREE.Object3D, heroes: { grou
   const from = new THREE.Vector3();
   const to = new THREE.Vector3();
   const point = new THREE.Vector3();
+  const side = new THREE.Vector3();
+  const up = new THREE.Vector3();
   const seen = new Set<number>();
   const sweep = new THREE.Vector3();
 
@@ -61,10 +76,85 @@ export function createHits(replay: Replay, world: THREE.Object3D, heroes: { grou
     return offset;
   }
 
+  function drawBeam(drawn: number, attacker: number, victim: number, beam: keyof typeof BEAMS,
+    tick: number, height: number, alpha: number) {
+    const source = heroes[attacker];
+    const target = heroes[victim];
+    if (!source.group.visible || !target.group.visible) return drawn;
+    const pair = attacker * heroes.length + victim;
+    if (seen.has(pair)) return drawn;
+    seen.add(pair);
+    const hand = beam !== 'bond' && beam !== 'airlift' && source.model?.object.visible && source.model.hand;
+    if (hand) {
+      hand.getWorldPosition(from);
+      source.model?.lens?.project(from);
+      world.worldToLocal(from);
+    } else from.copy(source.group.position).setZ(source.group.position.z + height);
+    to.copy(target.group.position).setZ(target.group.position.z + height);
+    const { r, g, b } = BEAMS[beam];
+    const direct = beam === 'lightning' || beam === 'laser';
+    const chain = beam === 'hook';
+    const distance = sweep.subVectors(to, from).length();
+    if (distance < 1) return drawn;
+    side.set(-sweep.y, sweep.x, 0);
+    if (side.lengthSq() < 1) side.set(1, 0, 0);
+    side.normalize();
+    up.crossVectors(sweep, side).normalize();
+    const seconds = tick / replay.tickRate;
+    const phase = (beam === 'drain' || beam === 'siphon' ? 1 : -1) * seconds * 14;
+    const width = Math.min(distance * 0.065, chain ? 4 : 15);
+    const segments = direct ? 12 : 24;
+    for (let strand = 0; strand < (direct ? 1 : 2); strand++) {
+      point.copy(from);
+      let intensity = alpha;
+      for (let j = 1; j <= segments && drawn < MAX_SEGMENTS; j++) {
+        const t = j / segments;
+        point.toArray(positions, drawn * 6);
+        point.lerpVectors(from, to, t);
+        if (beam === 'lightning' && j < segments) {
+          const jitter = j * 41 + Math.floor(seconds * 18);
+          point.x += 12 * Math.sin(jitter);
+          point.z += 24 * Math.cos(jitter * 3);
+        } else if (!direct && j < segments) {
+          const angle = chain ? j * Math.PI / 2 : 12 * t + phase * 0.4;
+          const spread = (strand ? -1 : 1) * width * Math.sin(Math.PI * t);
+          point.addScaledVector(side, spread * Math.cos(angle)).addScaledVector(up, spread * Math.sin(angle));
+          if (chain) point.z -= Math.min(36, distance * 0.045) * 4 * t * (1 - t);
+        }
+        point.toArray(positions, drawn * 6 + 3);
+        const pulse = chain ? j % 2 : 0.5 + 0.5 * Math.cos(12 * t + phase + strand);
+        const next = alpha * (strand ? 0.35 : 1) * (1.1 + 2.4 * pulse);
+        colors.set([r * intensity, g * intensity, b * intensity, r * next, g * next, b * next], drawn * 6);
+        intensity = next;
+        drawn++;
+      }
+    }
+    return drawn;
+  }
+
+  const links = replay.links ?? [];
+  const covered = new Set<Hit>();
+  let longest = 0;
+  for (const link of links) {
+    longest = Math.max(longest, link.end - link.tick);
+    // A recorded stop must also cut off the trailing glow inferred from the final damage pulse.
+    for (let i = firstAtOrAfter(replay.hits, link.tick); i < replay.hits.length; i++) {
+      const hit = replay.hits[i];
+      if (hit.tick > link.end) break;
+      if (hit.attacker === link.from && hit.victim === link.to && hit.beam === LINK_BEAMS[link.ability]) covered.add(hit);
+    }
+  }
+
   const unitHits = replay.unitHits ?? [];
   function update(tick: number, height: number) {
     seen.clear();
     let drawn = 0;
+    for (let i = firstAtOrAfter(links, tick, false) - 1; i >= 0 && drawn < MAX_SEGMENTS; i--) {
+      const link = links[i];
+      if (link.tick <= tick - longest) break;
+      const beam = LINK_BEAMS[link.ability];
+      if (beam && tick < link.end) drawn = drawBeam(drawn, link.from, link.to, beam, tick, height, 1);
+    }
     const last = firstAtOrAfter(replay.hits, tick, false);
     for (let i = last - 1; i >= 0 && drawn < MAX_SEGMENTS; i--) {
       const hit = replay.hits[i];
@@ -88,40 +178,7 @@ export function createHits(replay: Replay, world: THREE.Object3D, heroes: { grou
         drawn++;
         continue;
       }
-      const source = heroes[attacker];
-      const target = heroes[victim];
-      if (!source.group.visible || !target.group.visible) continue;
-      const pair = attacker * heroes.length + victim;
-      if (seen.has(pair)) continue;
-      seen.add(pair);
-      const hand = source.model?.object.visible && source.model.hand;
-      if (hand) {
-        hand.getWorldPosition(from);
-        source.model?.lens?.project(from);
-        world.worldToLocal(from);
-      } else from.copy(source.group.position).setZ(source.group.position.z + height);
-      to.copy(target.group.position).setZ(target.group.position.z + height);
-      const { r, g, b } = BEAMS[beam];
-      const segments = 12;
-      const alpha = 1 - THREE.MathUtils.smoothstep(age, 0.16, 0.35);
-      point.copy(from);
-      let intensity = alpha;
-      for (let j = 1; j <= segments && drawn < MAX_SEGMENTS; j++) {
-        const t = j / segments;
-        point.toArray(positions, drawn * 6);
-        point.lerpVectors(from, to, t);
-        if (beam === 'lightning' && j < segments) {
-          const phase = j * 41 + Math.floor(tick * 18 / replay.tickRate);
-          point.x += 12 * Math.sin(phase);
-          point.z += 24 * Math.cos(phase * 3);
-        }
-        point.toArray(positions, drawn * 6 + 3);
-        const wave = Math.cos(12 * t + (beam === 'drain' ? 1 : -1) * 20 * tick / replay.tickRate);
-        const next = alpha * (2.2 + wave);
-        colors.set([r * intensity, g * intensity, b * intensity, r * next, g * next, b * next], drawn * 6);
-        intensity = next;
-        drawn++;
-      }
+      if (!covered.has(hit)) drawn = drawBeam(drawn, attacker, victim, beam, tick, height, 1 - THREE.MathUtils.smoothstep(age, 0.16, 0.35));
     }
     for (let i = firstAtOrAfter(unitHits, tick, false) - 1; i >= 0 && drawn < MAX_SEGMENTS; i--) {
       const hit = unitHits[i];

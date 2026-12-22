@@ -16,7 +16,7 @@ A 3D viewer for Deadlock `.dem` replay files that runs entirely in the browser. 
 - Shot tracers, curved projectile trails and impact rings. Trails restart at recorded jumps across the map. Muzzle flashes follow animated weapon attachments where available and use the recorded firing position otherwise.
 - Impact marks, live beams and floating damage totals. The hero camera shows the followed hero’s damage, critical hits and the remaining health of recently hit troopers.
 - Airborne souls, ground drops, pickups and denies. The hero camera shows each player’s own share of a payout.
-- Optional synthesized sounds for shots, hits, incoming damage, casts and soul gains. Nearby gunfire follows the camera.
+- Audio from a local recording or synthesized effects. The synthesized mix includes directional gunfire, hits, casts, soul gains, rolls, air dashes and parries.
 - Fights found from where heroes take damage, circled on the map and minimap and marked on the timeline
 - Team portraits, health, souls, respawn timers and a kill feed. The followed hero's panel shows ammunition, reloads and ability cooldowns. The HUD uses item, hero, ability and damage artwork from the local game export.
 - Free orbit camera with hero follow. At close range, foreground scenery fades away around the followed hero so walls do not force a camera jump.
@@ -33,6 +33,8 @@ A 3D viewer for Deadlock `.dem` replay files that runs entirely in the browser. 
 | `T` | Switch teams, keeping the same roster position where possible |
 | `M` or Map View | Expand or close the minimap. Select a living hero on either map to follow them. |
 | Speaker button | Enable or mute sound. It starts muted. Adjust the volume in Review. |
+| Review → Attach recording | Play the audio from a local audio or video file along with the replay. You can also drop the recording onto a loaded match. |
+| Review → Start here | Align the beginning of the recording with the displayed tick. Enter a negative start tick for a recording that starts before the replay. |
 | Incoming Damage | Compare the current life, previous life, last 30 seconds or match so far. Show More reveals hits and damage share. |
 | `C` | Switch the followed hero between the hero camera and the orbit camera |
 | `Space` | Play / pause |
@@ -44,6 +46,8 @@ A 3D viewer for Deadlock `.dem` replay files that runs entirely in the browser. 
 | `Esc` | Close Review, restore the HUD or release the followed hero |
 | Click a timeline marker | Jump to three seconds before the event |
 | Event arrows | Seek to the next or previous matching event. Kill & Death follows the selected hero. All events includes every hero. |
+
+The demos tested contain sound events without playable samples. To hear the original mix, attach your own recording of the match. The recording replaces generated effects until you remove it or open another replay. It follows playback speed, pauses, seeks and loops. Outside its recorded interval the viewer stays silent. The audio stays on your device and follows the perspective of the recording when you switch heroes.
 
 The viewer reads level, inventory, health regeneration and zipline boost cooldown from the replay when available. Each inventory slot uses the recorded upgrade key to select its shop image. Older items without a shop image use their assigned ability image. Hover over an item or focus it to see its name. The magazine size is estimated from the recorded clip and ammo fraction. The two left gauges use magazine capacity and health regeneration because weapon and Spirit bonuses are unavailable. Opening Timers counts down the initial spawns seen in the reference build. Other patches and modes may use different schedules.
 
@@ -90,13 +94,15 @@ The top portraits show each hero’s net worth in starting lane order. The follo
 
 The viewer keeps trooper damage separate from hero fights. It groups hits from the same attacker on the same target within 100 ms for troopers and 250 ms for heroes. Health bars use sampled health. A shot that hits an airborne soul can register without dealing damage. Shared rewards generate a single pickup effect and separate credits for each recipient. The pickup arc is estimated from the recorded attraction target and timing.
 
+Below the scoreboard, the followed hero’s active effects show the source ability, remaining time and overlapping applications. The viewer uses recorded link intervals, plus Serrated Knives and Affliction intervals confirmed by matching damage packets. Hover for the caster’s name. The timer counts down to the last recorded end when the same ability overlaps.
+
 The HUD follows changes to the hero’s ability slots, including transformations and temporary triggers. It restores the icon and timer when a slot switches back or the viewer rewinds. If the alternate ability has no art, the primary icon stays visible. A game question mark identifies unavailable art. Some development heroes have text or shared portraits in the game files.
 
 The HUD uses the replay's cooldown deadlines and resets for matching signature abilities. When the last charge is spent, it also checks the next recharge. When no timer is recorded, the HUD estimates the cooldown from the cast time and base duration.
 
 The parser reads sprint, slide, melee, cast windup, channeling and reload state from ability entities. The viewer distinguishes quick and charged strikes, tracks windup and lunge before release, and skips the punch when a charge is canceled. Confirmed basic melee hits trigger a brief impact at the target and a directional reaction. Garments without recorded cloth motion follow the skeleton, with weights blended across seams. Lady Geist’s dress also checks the current pose of both legs and moves the fabric away from them. This approximation can still clip around the slit during deep bends. Arm and finger motion is procedural. Reloads follow the recorded interval, with individual loading cycles when the ammo count and reload start time advance together. On supported weapons the viewer moves the mechanism and guides the free hand to its grip. Dash, mantle and parry starts use server time. When the replay lacks an end marker, the viewer estimates the duration. The bundled models use approximate poses for these actions. Slides use the opening leg and foot pose to set ground clearance. Loose fabric folds against the ground plane and hanging gear rotates at its attachment. Air and slide clips with mismatched endpoints ease back into the first pose. Stride, idle and zipline loops blend out discrepancies in joint angles and positions while retaining the recorded cycle length. Dashing during a slide keeps its animation clock running.
 
-The viewer matches projectile IDs to names in the demo's entity and combat log tables and cast events. Unknown or ambiguous IDs keep their team color. Rockets scatter sparks on impact, lightning balls pulse and pickups disappear without a blast. Recorded mesh changes select equipment such as Rat King's ammunition, McGinnis's turret and canister, and Solomon's chess pieces. The Doorman's door and Violet's ink jar use approximate hand attachments during the recorded action. Recorded damage drives tether, drain, lightning and laser effects. Bullet tracers follow a unique match on attacker, weapon, time and direction to the recorded impact. For delayed hits the viewer estimates flight time from the shot and damage ticks, with a half-second matching window. Otherwise the viewer stops the tracer at the first solid surface on the static map, up to 2,000 Source units away.
+The viewer matches projectile IDs to names in the demo's entity and combat log tables and cast events. Unknown or ambiguous IDs keep their team color. Rockets scatter sparks on impact, lightning balls pulse and pickups disappear without a blast. Recorded mesh changes select equipment such as Rat King's ammunition, McGinnis's turret and canister, and Solomon's chess pieces. The Doorman's door and Violet's ink jar use approximate hand attachments during the recorded action. For six supported hero links, the viewer reads the two attached heroes and effect lifetime from the replay’s particle messages. These include Violet’s tether, Lady Geist’s drain, Bebop’s hook, Ivy’s tether and airlift, and Abrams’s siphon. The viewer draws its own effects. When a link lacks reliable attachment data, damage messages still drive supported beams. Bullet tracers follow a unique match on attacker, weapon, time and direction to the recorded impact. For delayed hits the viewer estimates flight time from the shot and damage ticks, with a half-second matching window. Otherwise the viewer stops the tracer at the first solid surface on the static map, up to 2,000 Source units away.
 
 ## Game assets
 

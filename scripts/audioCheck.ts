@@ -1,11 +1,25 @@
 import assert from 'node:assert/strict';
+import { movementSound } from '../src/replay/soundEvents.ts';
 import type { Replay } from '../src/replay/types.ts';
 import { replaySounds } from '../src/viewer/audio.ts';
 
 export function checkAudio() {
   const listener = { x: 0, y: 0, z: 100, rightX: 0, rightY: -1 };
   const muzzle = { x: 0, y: 0, z: 100, pitch: 0, yaw: 0, team: 0 };
+  const atPosition = (y: number) => ({
+    pos: new Float32Array([0, y, 100]), motion: new Float32Array(4), ang: new Float32Array(2),
+    health: new Uint16Array([100]), maxHealth: new Uint16Array([100]), souls: new Uint32Array(1),
+  });
   const replay = {
+    sampleCount: 1, tickRate: 64, ticksPerSample: 2,
+    heroes: [atPosition(250), atPosition(-300), atPosition(1800)],
+    movementSounds: [
+      movementSound(15, 0, 2755294615),
+      movementSound(15, 1, 2755294615),
+      movementSound(16, 1, 2825882521),
+      movementSound(17, 0, 3470516830),
+      movementSound(18, 2, 3470516830),
+    ],
     shots: [
       { ...muzzle, tick: 1, hero: 0 },
       { ...muzzle, tick: 1, hero: 0 },
@@ -53,4 +67,13 @@ export function checkAudio() {
   assert.ok(at(14).get('soul')!.gain < at(9).get('soul')!.gain, 'indirect rewards are quieter');
   assert.equal(replaySounds(replay, 1, 5, 10, listener).size, 0, 'no personal feedback for another player');
   assert.equal(replaySounds(replay, -1, 4, 10, listener).size, 0);
+  assert.equal(movementSound(15, -1, 2755294615), undefined, 'discard non-pawn emitters');
+  assert.equal(movementSound(15, 0, 1709017968), undefined, 'a damage sound must not duplicate a hit');
+  assert.deepEqual([...at(15).keys()], ['roll']);
+  assert.equal(at(15).get('roll')!.spatial, false, 'prefer the followed player over another simultaneous roll');
+  assert.ok(at(16).get('airDash')!.pan > 0, 'nearby air dash on the right');
+  assert.ok(at(16).get('airDash')!.gain < at(16, 1).get('airDash')!.gain);
+  assert.ok(at(17, -1).get('parry')!.pan < 0, 'parry on the left in free camera');
+  assert.equal(at(18).size, 0, 'a distant parry is inaudible');
+  assert.equal(at(18, 2).get('parry')!.pan, 0, 'the followed player hears their own parry');
 }

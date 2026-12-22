@@ -1,11 +1,11 @@
 import { abilityId } from '../replay/ability.ts';
 import { formatClock, sampleHero } from '../replay/sample.ts';
 import type { HeroState } from '../replay/sample.ts';
-import { firstAtOrAfter, lastAtOrBefore } from '../replay/timeline.ts';
+import { firstAtOrAfter, lastAtOrBefore, ultimateAt } from '../replay/timeline.ts';
 import { teamOrder } from '../replay/spectator.ts';
 import type { SpectatorAction } from '../replay/spectator.ts';
 import { RELOAD, ZIPLINE } from '../replay/types.ts';
-import type { Cooldown, ParticleLink, Replay } from '../replay/types.ts';
+import type { Cooldown, HeroTrack, ParticleLink, Replay } from '../replay/types.ts';
 import { damageTaken } from './damage.ts';
 import type { DamagePeriod, DamageSource } from './damage.ts';
 import { abilityImage, damageImage, heroImage } from './icons.ts';
@@ -35,6 +35,14 @@ const FEED_ROWS = 5;
 const el = <K extends keyof HTMLElementTagNameMap>(tag: K, className = '', text = '') =>
   Object.assign(document.createElement(tag), { className, textContent: text });
 
+function abilityAt(hero: HeroTrack, i: number, tick: number, catalog?: HeroInfo) {
+  const recorded = hero.signatures?.[i];
+  const current = lastAtOrBefore(recorded?.changes ?? [], tick) ?? recorded;
+  const primary = catalog?.abilities[i] || recorded?.name || '';
+  const id = current?.id ?? (primary ? abilityId(primary) : 0);
+  return { id, primary, ability: current?.name || primary };
+}
+
 /** The top bar, kill feed and followed hero's panel, drawn into `root`. */
 export function createHud(root: HTMLElement, replay: Replay, onSelect: (hero: number) => void,
   onSpectate: (action: SpectatorAction) => void, requestDraw: () => void) {
@@ -55,16 +63,19 @@ export function createHud(root: HTMLElement, replay: Replay, onSelect: (hero: nu
   const portraits = heroes.map((hero, index) => {
     const button = el('button', 'portrait');
     button.setAttribute('aria-label', 'Watch ' + hero.hero);
-    button.title = `${hero.hero} (${hero.player})`;
+    const title = `${hero.hero} (${hero.player})`;
+    button.title = title;
+    const badge = el('span', 'ultimate');
+    badge.hidden = true;
     const hp = el('i', 'hp');
     const fill = hp.appendChild(el('i'));
     const timer = el('span', 'respawn');
     const worth = el('span', 'net-worth');
     const face = el('span', 'portrait-face');
-    face.append(heroImage(hero.heroId, hero.hero), timer, hp);
+    face.append(heroImage(hero.heroId, hero.hero), timer, hp, badge);
     button.append(face, worth);
     button.addEventListener('click', () => onSelect(index));
-    return { button, fill, timer, worth, hero };
+    return { button, title, fill, timer, worth, badge };
   });
   const teamSouls = [0, 1].map(() => el('output', 'team-souls'));
   const clock = el('output', 'match-clock');
@@ -256,6 +267,8 @@ export function createHud(root: HTMLElement, replay: Replay, onSelect: (hero: nu
   };
   Promise.all([heroInfo, labelsReady]).then(([loadedInfo]) => {
     info = loadedInfo;
+    lastTick = -1;
+    for (const { button } of portraits) button.removeAttribute('aria-description');
     if (shown >= 0) showHero(shown);
     requestDraw();
   });
@@ -272,7 +285,7 @@ export function createHud(root: HTMLElement, replay: Replay, onSelect: (hero: nu
       heroes.forEach((hero, index) => {
         sampleHero(replay, hero, tick, state);
         if (hero.team === 0 || hero.team === 1) totals[hero.team] += state.souls;
-        const { button, fill, timer, worth } = portraits[index];
+        const { button, title, fill, timer, worth, badge } = portraits[index];
         const net = formatSouls(state.souls);
         if (worth.textContent !== net) worth.textContent = net;
         const dead = !state.health;
@@ -280,6 +293,22 @@ export function createHud(root: HTMLElement, replay: Replay, onSelect: (hero: nu
         button.classList.toggle('selected', index === selected);
         if (button.ariaPressed !== String(index === selected)) button.ariaPressed = String(index === selected);
         fill.style.height = `${(100 * state.health) / Math.max(state.maxHealth, state.health, 1)}%`;
+        const ult = ultimateAt(hero, tick);
+        const seconds = ult ? Math.ceil(ult.remaining / tickRate) : 0;
+        const status = !ult ? '' : !ult.trained ? 'Locked' : seconds ? seconds + 's' : 'Ready';
+        const description = status && (ult?.trigger ? 'Follow-up ' : 'Ultimate ') + status;
+        if (button.ariaDescription !== description) {
+          button.ariaDescription = description;
+          button.title = description ? title + ' · ' + description : title;
+          badge.hidden = !ult?.trained;
+          badge.classList.toggle('cooling', seconds > 0);
+          badge.classList.toggle('trigger', !!ult?.trigger);
+          if (seconds) badge.textContent = String(seconds);
+          else if (ult?.trained) {
+            const { ability, primary } = abilityAt(hero, 3, tick, info[hero.heroId]);
+            badge.replaceChildren(abilityImage(ability, '', primary));
+          }
+        }
         const back = respawns[index][sample];
         timer.textContent = dead && back >= 0 ? String(Math.ceil((back * ticksPerSample - tick) / tickRate)) : '';
       });
@@ -419,15 +448,11 @@ export function createHud(root: HTMLElement, replay: Replay, onSelect: (hero: nu
       }
       const catalog = info[hero.heroId];
       for (const [i, slot] of slots.entries()) {
-        const recorded = hero.signatures?.[i];
-        const current = lastAtOrBefore(recorded?.changes ?? [], tick) ?? recorded;
-        const primary = catalog?.abilities[i] || recorded?.name || '';
-        const id = current?.id ?? (primary ? abilityId(primary) : 0);
+        const { id, ability, primary } = abilityAt(hero, i, tick, catalog);
         if (id !== slot.id) {
           slot.id = id;
           slot.slot.hidden = !id;
           if (!id) continue;
-          const ability = current?.name || primary;
           slot.label = ability ? labelFor(ability) : 'Ability ' + (i + 1);
           slot.slot.replaceChildren(abilityImage(ability, slot.label, primary), slot.cooldown, slot.key);
           const duration = ability === primary ? (catalog?.cooldowns[i] ?? 0) * tickRate : 0;
@@ -436,14 +461,16 @@ export function createHud(root: HTMLElement, replay: Replay, onSelect: (hero: nu
             .map(({ tick }) => ({ tick, ready: tick + duration, duration }));
         }
         if (!id) continue;
-        const locked = hero.unlocked !== undefined && !(hero.unlocked[sample] & (1 << i));
+        const ult = i === 3 ? ultimateAt(hero, tick) : undefined;
+        const locked = ult ? !ult.trained : hero.unlocked !== undefined && !(hero.unlocked[sample] & (1 << i));
         slot.slot.classList.toggle('locked', locked);
         const title = locked ? `${slot.label} (Locked)` : slot.label;
         if (slot.slot.title !== title) slot.slot.title = title;
-        const last = locked ? undefined : lastAtOrBefore(slot.timers, tick);
-        const left = last ? last.ready - tick : 0;
+        const last = locked || ult ? undefined : lastAtOrBefore(slot.timers, tick);
+        const left = ult?.remaining ?? (last ? last.ready - tick : 0);
+        const duration = ult?.duration ?? last?.duration ?? 0;
         slot.slot.classList.toggle('cooling', left > 0);
-        slot.slot.style.setProperty('--left', last && left > 0 ? String(Math.min(1, left / last.duration)) : '0');
+        slot.slot.style.setProperty('--left', duration && left > 0 ? String(Math.min(1, left / duration)) : '0');
         slot.cooldown.textContent = left > 0 ? String(Math.ceil(left / tickRate)) : '';
       }
     },

@@ -542,7 +542,7 @@ body:not([data-state='ready'][data-camera='shoulder']) #crosshair {
   background: linear-gradient(145deg, var(--banner) 50%, var(--team));
 }
 
-.portrait img {
+.portrait-face > img {
   position: absolute;
   inset: 0 0 auto;
   width: 100%;
@@ -581,7 +581,43 @@ body:not([data-state='ready'][data-camera='shoulder']) #crosshair {
   background: #cbd3ff;
 }
 
-.portrait.dead img {
+.ultimate {
+  position: absolute;
+  display: grid;
+  place-items: center;
+  right: 0;
+  bottom: 3%;
+  width: 37%;
+  aspect-ratio: 1;
+  border-radius: 50%;
+  background: #102821;
+  box-shadow: 0 0 0 1px #99f0b9, 0 1px 2px 1px #0009;
+  font-size: calc(0.185 * var(--face));
+  letter-spacing: -0.05em;
+  color: var(--paper);
+}
+
+.team-1 .ultimate {
+  left: 0;
+  right: auto;
+}
+
+.ultimate img {
+  width: 85%;
+  height: 85%;
+  object-fit: contain;
+}
+
+.ultimate.trigger {
+  box-shadow: 0 0 0 1px #ffd77b;
+}
+
+.ultimate.cooling {
+  background: #150f0c;
+  box-shadow: 0 0 0 1px #938b7c;
+}
+
+.portrait.dead .portrait-face > img {
   filter: grayscale(1) brightness(0.36);
 }
 
@@ -1432,6 +1468,7 @@ body[data-camera='orbit'] .ammo::before, body[data-camera='orbit'] .ammo::after 
 @media (max-width: 1150px), (max-height: 640px) {
   .spectator {
     top: 7.5%;
+    min-width: 116px;
   }
 
   .spectator button {
@@ -1476,14 +1513,52 @@ body[data-camera='orbit'] .ammo::before, body[data-camera='orbit'] .ammo::after 
 @media (max-width: 899px), (max-height: 519px) {
   :root {
     --u: 0.65px;
+    --map-gap: 6px;
   }
 
   .spectator, .timers, .readouts, .boost span {
     display: none;
   }
 
+  #hud {
+    display: grid;
+    grid-template-rows: auto minmax(0, 1fr);
+    padding-top: 5px;
+    row-gap: 8px;
+  }
+
+  .topbar {
+    position: static;
+    translate: none;
+    justify-content: center;
+    flex-wrap: wrap;
+  }
+
+  .active-effects {
+    position: static;
+  }
+
+  .active-effects:has(li:not([hidden])) {
+    margin-top: 5px;
+  }
+
+  .hero-panel, .feed, .incoming {
+    grid-area: 2 / 1;
+  }
+
+  .watching {
+    left: 8px;
+    top: 0;
+  }
+
   .incoming {
-    top: 15%;
+    position: relative;
+    justify-self: end;
+    align-self: start;
+    top: 0;
+    max-height: calc(100% - var(--map-size) - var(--map-gap) - var(--transport-height));
+    overflow-y: auto;
+    scrollbar-width: thin;
     width: 161px;
     padding: 4px 6px;
     z-index: 2;
@@ -1504,7 +1579,7 @@ body[data-camera='orbit'] .ammo::before, body[data-camera='orbit'] .ammo::after 
   }
 
   .incoming ol {
-    max-height: max(70px, calc(70vh - var(--transport-height) - 110px));
+    max-height: max(30px, calc(100vh - var(--transport-height) - var(--map-size) - var(--map-gap) - 174px));
   }
 
   .net-worth {
@@ -1536,7 +1611,7 @@ body[data-camera='orbit'] .ammo::before, body[data-camera='orbit'] .ammo::after 
   }
 
   .bar {
-    left: 22%;
+    left: max(190px, 22%);
     top: 53%;
     bottom: auto;
     height: min(25vh, 144px);
@@ -1544,20 +1619,23 @@ body[data-camera='orbit'] .ammo::before, body[data-camera='orbit'] .ammo::after 
   }
 
   .feed {
-    top: 19%;
+    top: 31px;
+    left: 6px;
   }
 }
 
 @media (max-width: 679px) {
   :root {
     --map-size: clamp(108px, 32vw, 152px);
+    --map-gap: 60px;
   }
 
   .topbar {
-    width: 98%;
-    --face: calc((98vw - 72px) / 12);
-    justify-content: center;
-    top: 5px;
+    --face: min(8.1vh, (98vw - 72px) / 12);
+  }
+
+  .team:last-child {
+    margin: 0;
   }
 
   .team {
@@ -1567,17 +1645,13 @@ body[data-camera='orbit'] .ammo::before, body[data-camera='orbit'] .ammo::after 
     padding: 1px 2px;
   }
 
-  .active-effects {
-    top: calc(100% + 38px);
-  }
-
   .score {
     width: 72px;
     gap: 1px;
   }
 
   .net-worth {
-    font-size: max(7px, 1.8vw);
+    font-size: clamp(7px, 1.8vw, 9px);
   }
 
   .portrait.selected .portrait-face::before {
@@ -1586,15 +1660,6 @@ body[data-camera='orbit'] .ammo::before, body[data-camera='orbit'] .ammo::after 
 
   .crest {
     display: none;
-  }
-
-  .watching {
-    top: max(56px, 9vw);
-    left: 10px;
-  }
-
-  .incoming {
-    top: max(56px, 9vw);
   }
 
   #map-view::before {
@@ -1607,7 +1672,7 @@ body[data-camera='orbit'] .ammo::before, body[data-camera='orbit'] .ammo::after 
   }
 
   #minimap {
-    bottom: calc(var(--transport-height) + 28px);
+    bottom: calc(var(--transport-height) + var(--map-gap) - 6px);
   }
 
   .stats {
@@ -1632,8 +1697,16 @@ body[data-camera='orbit'] .ammo::before, body[data-camera='orbit'] .ammo::after 
     top: min(50%, calc(100vh - var(--transport-height) - 160px - min(18vh, 125px)));
   }
 
-  .feed {
-    top: 16%;
+  .feed img {
+    width: 24px;
+    height: 24px;
+  }
+}
+
+@media (max-width: 511px), (min-width: 680px) and (max-width: 799px), (max-height: 460px) {
+  .ultimate {
+    font-size: 0;
+    width: 31%;
   }
 }
 
@@ -1642,41 +1715,69 @@ body[data-camera='orbit'] .ammo::before, body[data-camera='orbit'] .ammo::after 
     --map-size: 28vh;
   }
 
-  .inventory {
+  .stats {
     --slot: clamp(16px, 5vh, 24px);
+  }
+
+  .inventory {
     grid-template-columns: repeat(6, var(--slot));
     grid-auto-rows: var(--slot);
     gap: 2px;
   }
 
-  .bar {
-    top: 42%;
-    height: 25vh;
-    width: 34px;
-    left: max(150px, 18%);
-  }
-
-  .watching {
-    left: 8px;
-    top: 3%;
-  }
-
-  .incoming {
-    top: 2%;
-  }
-
-  @media (max-width: 839px) {
-    .watching, .incoming {
-      top: 56px;
-    }
-  }
-
-  @media (max-width: 679px) {
+  @media (min-width: 550px) {
     .bar {
-      top: 31%;
-      left: 11%;
-      height: 17vh;
+      top: auto;
+      bottom: calc(var(--transport-height) + 64px);
+      height: 25vh;
+      width: 34px;
+      left: max(6 * var(--slot) + 42px, 18%);
     }
+
+    :root {
+      --map-gap: 10px;
+    }
+
+    #minimap, .stats {
+      bottom: calc(var(--transport-height) + 1vh);
+    }
+  }
+
+  .incoming ol {
+    max-height: none;
+  }
+
+  .incoming summary {
+    position: sticky;
+    top: -4px;
+    background: #0b0a08;
+    z-index: 1;
+  }
+
+  .feed {
+    max-height: calc(100% - var(--transport-height) - 130px);
+    overflow: hidden;
+    align-content: end;
+  }
+
+  .feed img {
+    width: 20px;
+    height: 20px;
+  }
+
+  .team {
+    margin: 0;
+    padding-inline: 2px;
+    justify-content: center;
+    font-size: 10px;
+  }
+
+  .team:last-child {
+    margin: 0;
+  }
+
+  .crest {
+    display: none;
   }
 
   .ammo {

@@ -6,16 +6,25 @@ import { HERO_NAMES } from '../src/replay/heroNames.ts';
 import unitIcons from '../src/replay/unitIcons.json' with { type: 'json' };
 import assets from '../src/viewer/iconAssets.json' with { type: 'json' };
 import { abilityImage, damageImage, heroImage } from '../src/viewer/icons.ts';
+import { labelFor } from '../src/viewer/labels.ts';
 
 export async function checkIcons() {
   const data = (file: string) => JSON.parse(readFileSync('public/game/' + file + '.json', 'utf8'));
   const heroes: Record<string, { abilities: string[] }> = data('heroes');
   const ids = new Set([...Object.keys(HERO_NAMES), ...Object.keys(heroes)].map(Number));
   const abilities = new Set(Object.values(heroes).flatMap((hero) => hero.abilities));
-  const items = Object.keys(data('abilities')).filter(key => key.startsWith('upgrade_'));
+  const labels = data('abilities');
+  const items = Object.keys(labels).filter(key => key.startsWith('upgrade_'));
   const files = new Set(readdirSync('public/game/icons', { recursive: true, encoding: 'utf8' })
     .map(path => path.replaceAll('\\', '/')).filter(path => path.endsWith('.webp')));
   const paths = new Set([...Object.values(assets), ...Object.values(unitIcons), ...[...files].filter(p => p.startsWith('hud/')).map(p => p.slice(0, -5))]);
+
+  assert.equal(labelFor('synth_plasma_flux_trigger', labels), 'Flying Cloak (Trigger)');
+  assert.equal(labelFor('citadel_ability_fissure_wall_cancel', labels), 'Spectral Wall (Cancel)');
+  assert.equal(labelFor('ability_artist_rollingprojectile_trigger', labels), 'Flow State (Trigger)');
+  assert.equal(labelFor('ability_artist_bamboogrove_trigger', labels), 'Abstract Landscape (Trigger)');
+  assert.equal(labelFor('ability_familiar_attach_trigger', labels), 'Hop To Ally', 'prefer the named alternate ability');
+  assert.equal(labelFor('ability_unknown_trigger', labels), 'unknown trigger');
 
   for (const path of paths) {
     assert.ok(files.has(path + '.webp'), 'missing or incorrectly cased ' + path);

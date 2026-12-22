@@ -518,7 +518,7 @@ export function createView(container: HTMLElement, replay: Replay, fights: Fight
       hits.update(tick, CHEST_HEIGHT * scale);
       shots.update(tick, followed);
       updateDashTrails(tick);
-      if (overlays) drawDamage(tick, close ? followed : -1, CHEST_HEIGHT * scale, nameplates, above, below);
+      if (overlays) drawDamage(tick, close ? followed : -1, CHEST_HEIGHT * scale, { nameplates, above, below, walls: wallDistance });
       replay.objectives.forEach((objective, index) => {
         objectives[index].group.visible = isStanding(objective, tick);
         objectives[index].ring.visible = overlays && !close;

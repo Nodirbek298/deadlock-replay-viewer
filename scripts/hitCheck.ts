@@ -122,6 +122,31 @@ export function checkHits() {
   drawCamp(5, -1, 64);
   assert.deepEqual(overlay, ['84'], 'orbit still shows damage without personal feedback');
 
+  const npc = { ...camp, handle: 7, until: 6 };
+  const drawTargets: number[] = [];
+  const previous = globalThis.Image;
+  class Portrait { naturalWidth = 32; }
+  Object.assign(globalThis, { Image: Portrait });
+  try {
+    ctx.drawImage = (_icon: CanvasImageSource, x: number) => { drawTargets.push(x); };
+    const drawNearby = createDamageOverlay({ ...replay, hits: [], neutrals: [npc] }, ctx, world, camera, () => '#fff');
+    const visible = (tick: number, clear: boolean, followed = 0) => {
+      drawTargets.length = 0;
+      drawNearby(tick, followed, 64, { nameplates: [], above: [], below: [], walls: (_o, _d, far) => clear ? far : 5 });
+      return drawTargets[0];
+    };
+    assert.equal(visible(2, true), undefined, 'the neutral has not spawned');
+    const start = visible(3, true);
+    assert.equal(visible(4, true), start + 5, 'the icon follows the interpolated target');
+    assert.equal(visible(4, false), undefined, 'a wall hides untargeted units');
+    assert.equal(visible(4, true, -1), undefined, 'orbit stays clear');
+    assert.equal(visible(6, true), undefined, 'do not draw a despawned unit');
+    assert.equal(visible(3, true), start, 'rewind restores the prior lifetime');
+  } finally {
+    if (previous) globalThis.Image = previous;
+    else Reflect.deleteProperty(globalThis, 'Image');
+  }
+
   const linkWorld = new THREE.Group();
   const linked = createHits({
     ...replay, hits: [{ ...hit, tick: 15, beam: 'drain' }],

@@ -3,10 +3,11 @@ import * as THREE from 'three';
 import { sampleUnit } from '../replay/sample.ts';
 import type { UnitState } from '../replay/sample.ts';
 import { firstAtOrAfter, lastAtOrBefore } from '../replay/timeline.ts';
-import type { Hit, IncomingDamage, OrbHit, Replay, UnitHit } from '../replay/types.ts';
+import type { Hit, IncomingDamage, OrbHit, Replay, UnitHit, UnitTarget } from '../replay/types.ts';
 import { hitPosition } from './hits.ts';
 import { unitImages } from './icons.ts';
 import { stackNameplates, type Nameplate } from './vitals.ts';
+import type { createWalls } from './walls.ts';
 
 export interface DamageSource extends IncomingDamage {
   count: number;
@@ -113,6 +114,34 @@ export function createDamageOverlay(replay: Replay, ctx: CanvasRenderingContext2
     length: number; team: number; fraction: number; age: number; text: string; icon?: HTMLImageElement;
   })[] = [];
   const iconFor = unitImages(requestDraw);
+  const direction = new THREE.Vector3();
+
+  function nearbyTarget(target: UnitTarget, tick: number, width: number, height: number, walls: ReturnType<typeof createWalls>) {
+    if (target.handle === undefined || marked.has(target.handle) || tick < target.states[0].tick || tick >= (target.until ?? Infinity)) return;
+    const next = firstAtOrAfter(target.states, tick, false);
+    const current = target.states[next - 1];
+    if (!current?.health) return;
+    screen.set(current.x, current.y, current.z);
+    const later = target.states[next];
+    if (later?.health) {
+      // Stationary samples are omitted. Only interpolate into the next recorded movement step.
+      const span = Math.min(later.tick - current.tick, replay.unitStride * replay.ticksPerSample);
+      if (later.tick - tick < span) screen.lerp(direction.set(later.x, later.y, later.z), 1 - (later.tick - tick) / span);
+    }
+    screen.z += target.height * 0.6;
+    world.localToWorld(screen);
+    direction.subVectors(screen, camera.position);
+    const distance = direction.length();
+    if (distance > 1250 || distance < 1) return;
+    screen.project(camera);
+    if (Math.abs(screen.z) > 1 || Math.abs(screen.x) > 1 || Math.abs(screen.y) > 1) return;
+    if (walls(camera.position, direction.divideScalar(distance), distance) < distance - 3) return;
+    const icon = iconFor(target);
+    if (!icon?.naturalWidth) return;
+    bars.push({ x: (screen.x + 1) * width / 2, bottom: (1 - screen.y) * height / 2 + 15,
+      width: 32, height: 34, length: 28, team: target.team, fraction: Math.min(1, current.health / current.maxHealth),
+      age: 0, text: '', icon });
+  }
 
   function healthBar({ handle, target }: UnitHit, tick: number, age: number, width: number, height: number) {
     if (marked.has(handle)) return;
@@ -147,19 +176,21 @@ export function createDamageOverlay(replay: Replay, ctx: CanvasRenderingContext2
 
   function paintBar(bar: typeof bars[number]) {
     const { length, team, fraction, age, text, icon } = bar;
-    const x = Math.round(bar.x - length / 2 + (icon ? 14.5 : 0));
+    const x = Math.round(bar.x - length / 2 + (icon && text ? 14.5 : 0));
     const y = Math.round(bar.bottom - 6);
     ctx.globalAlpha = 1 - THREE.MathUtils.smoothstep(age, 0.75, 1);
     ctx.fillStyle = '#1e1714';
     ctx.fillRect(x - 1, y - 1, length + 2, text ? 7 : 5);
     ctx.fillStyle = teamColor(team);
     ctx.fillRect(x, y, length * fraction, text ? 5 : 3);
-    if (!text) return;
     if (icon?.naturalWidth) {
+      const left = text ? x - 29 : x + 2;
+      const top = text ? y - 17 : y - 26;
       ctx.fillStyle = '#171410cf';
-      ctx.fillRect(x - 29, y - 17, 24, 24);
-      ctx.drawImage(icon, x - 28, y - 16, 22, 22);
+      ctx.fillRect(left, top, 24, 24);
+      ctx.drawImage(icon, left + 1, top + 1, 22, 22);
     }
+    if (!text) return;
     ctx.strokeText(text, x + length / 2, y - 5);
     ctx.fillStyle = '#fff2d8';
     ctx.fillText(text, x + length / 2, y - 5);
@@ -172,8 +203,9 @@ export function createDamageOverlay(replay: Replay, ctx: CanvasRenderingContext2
     ctx.fillText(text, x, y);
   }
 
-  return (tick: number, followed: number, chest: number, nameplates: Nameplate[] = [],
-    above?: DOMRectReadOnly[], below?: DOMRectReadOnly[]) => {
+  return (tick: number, followed: number, chest: number, layout?: {
+    nameplates: Nameplate[]; above: DOMRectReadOnly[]; below: DOMRectReadOnly[]; walls: ReturnType<typeof createWalls> | null;
+  }) => {
     const { clientWidth: width, clientHeight: height } = ctx.canvas;
     ctx.clearRect(0, 0, width, height);
     ctx.font = '800 11px system-ui, sans-serif';
@@ -184,11 +216,18 @@ export function createDamageOverlay(replay: Replay, ctx: CanvasRenderingContext2
     const bursts = damageAt(tick, followed);
     bars.length = 0;
     marked.clear();
-    if (followed >= 0) for (const { last, age } of bursts) {
-      if ('handle' in last) healthBar(last, tick, age, width, height);
+    if (followed >= 0) {
+      for (const { last, age } of bursts) {
+        if ('handle' in last) healthBar(last, tick, age, width, height);
+      }
+      if (layout?.walls) {
+        for (const target of replay.neutrals ?? []) nearbyTarget(target, tick, width, height, layout.walls);
+      }
     }
-    nameplates.push(...bars);
-    stackNameplates(nameplates, above, below);
+    if (layout) {
+      layout.nameplates.push(...bars);
+      stackNameplates(layout.nameplates, layout.above, layout.below);
+    }
     for (const bar of bars) paintBar(bar);
 
     ctx.font = '800 14px system-ui, sans-serif';

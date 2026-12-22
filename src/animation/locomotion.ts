@@ -45,10 +45,11 @@ export function createLocomotion(hero: HeroTrack, sampleSeconds: number, actions
     [runs[3], runs[5]] = [runs[5], runs[3]];
   }
   const strideLength = actions.get('run_n')?.getClip().duration || 0.6;
-  const { motion, moves, health } = hero;
+  const { motion, health } = hero;
   const offsets = strideOffsets(hero, strideLength, sampleSeconds);
   const sprint = actions.get('sprint');
   const air = actions.get('air');
+  let moves = hero.moves;
   const started = new Uint32Array(moves.length);
   const slide = actions.get('slide');
   const zipline = actions.get('zipline');
@@ -59,6 +60,12 @@ export function createLocomotion(hero: HeroTrack, sampleSeconds: number, actions
     return flags & ON_GROUND;
   };
   const span = FADE / sampleSeconds;
+  if (zipline && hero.ziplineApproaches?.length) {
+    moves = moves.slice();
+    for (const { start, end } of hero.ziplineApproaches) {
+      for (let i = Math.max(start, end - Math.ceil(span)); i < end; i++) moves[i] |= ZIPLINE;
+    }
+  }
   const rolls = new Map<number, { start: number; end: number; sliding: boolean }>();
   // Shiv folds into the same kneeling stance when a ground roll is canceled into a slide.
   if (hero.heroId === 19 && slide) {

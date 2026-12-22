@@ -21,10 +21,14 @@ const UNIT_JUMP = 1500;
 
 const GAME_STATE_IN_PROGRESS = 7;
 
+// Parser-only phase, discarded when movement flags are packed into 16 bits.
+const ZIPLINE_APPROACH = 1 << 16;
+
 const MOVEMENT: Record<string, (entity: Entity, now: number) => number> = {
   CCitadel_Ability_ZipLine: (a) => {
     // The start timestamp also covers the approach and latch before the rider reaches the cable.
     const state = a.getField<number>('m_eAttachState');
+    if (state === 1 || state === 2) return ZIPLINE_APPROACH;
     if (state !== undefined) return state === 3 ? ZIPLINE : 0;
     return a.getField<number>('m_flTimeStartZipping')! > a.getField<number>('m_flTimeStopZipping')! ? ZIPLINE : 0;
   },
@@ -229,6 +233,7 @@ interface TrackBuilder {
   airJump: ReturnType<typeof airJumpDetector>;
   airJumps: number[];
   ziplineOffset?: [number, number, number];
+  ziplineApproaches?: { start: number; end: number }[];
   meshGroups: { tick: number; mask: bigint }[];
   alternateForm: { tick: number; active: boolean }[];
   cooldowns: Record<number, Cooldown[]>;
@@ -575,6 +580,11 @@ export const deademParser: ReplayParser = {
         track.balance?.push(Math.max(0, gold ?? track.balance.at(-1) ?? 0));
         const flags = pawn.getField<number>('m_fFlags') ?? 0;
         let moves = movements.get(pawn.handle) ?? 0;
+        if (alive && (moves & ZIPLINE) && (track.moves[n - 1] & ZIPLINE_APPROACH)) {
+          let start = n;
+          while (track.health[start - 1] && (track.moves[start - 1] & ZIPLINE_APPROACH)) start--;
+          if (start < n) (track.ziplineApproaches ??= []).push({ start, end: n });
+        }
         if ((moves & ZIPLINE) && !track.ziplineOffset) {
           const offset = riders.get(pawn.handle)?.getField<ArrayLike<number>>('m_vAttachZipLineOffset');
           if (offset?.length === 3 && offset[2] > 0 && Array.from(offset).every(Number.isFinite)) track.ziplineOffset = [offset[0], offset[1], offset[2]];

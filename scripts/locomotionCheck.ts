@@ -30,6 +30,19 @@ export function checkLocomotion() {
       assert.equal(clip.time, (sample - start) / 32, `${name} clock at ${sample}`);
     }
   }
+  health.fill(100);
+  moves.fill(0);
+  moves.fill(ZIPLINE, 12, 15);
+  const ride = createLocomotion({ ...hero, ziplineApproaches: [{ start: 6, end: 12 }] }, 1 / 32, actions);
+  for (const sample of [6, 9, 12, 13, 14, 16, 21, 12, 6]) {
+    for (const action of actions.values()) action.weight = 0;
+    const { riding } = ride({ sample, seconds: sample / 32, sinceDeath: Infinity } as HeroPose, 0);
+    if (sample >= 12 && sample < 15) assert.ok(riding > 0.999, 'full grip during a three-sample ride');
+    else if (sample === 9 || sample === 16) assert.ok(riding > 0 && riding < 1, 'blend into and out of the cable');
+    else assert.equal(riding, 0);
+    assert.ok(Math.abs(riding + actions.get('air')!.weight - 1) < 1e-6);
+  }
+  assert.ok(moves.slice(6, 12).every((m) => m === 0), 'reaching for the line does not start the ride early');
   moves.fill(ON_GROUND);
   moves.fill(0, 8, 11);
   hero.motion[11 * 4 + 1] = 300;

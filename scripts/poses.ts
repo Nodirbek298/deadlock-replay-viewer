@@ -53,7 +53,7 @@ async function checkZipline(runner: HeroTrack) {
     bindCloth(gltf);
     const { scene, animations } = gltf;
     const moves = new Uint16Array(160).fill(ON_GROUND).fill(ZIPLINE, 8, 144);
-    const hero = { ...runner, heroId, ziplineOffset, moves, health: new Uint16Array(160).fill(100), motion: new Float32Array(640) };
+    const hero = { ...runner, heroId, ziplineOffset, ziplineApproaches: [{ start: 2, end: 8 }], moves, health: new Uint16Array(160).fill(100), motion: new Float32Array(640) };
     const animate = heroAnimator(scene, animations, hero, 1 / 32);
     const [forward, left, up] = ziplineOffset;
     const anchor = new THREE.Vector3(left, up, forward).multiplyScalar(0.0254);
@@ -61,7 +61,7 @@ async function checkZipline(runner: HeroTrack) {
     const point = new THREE.Vector3();
     const before = new THREE.Vector3();
     for (const size of [1, 1.6]) {
-      for (const sample of [0, 8.5, 10, 11.5, 16, 44.5, 86, 141, 146, 159, 44.5, 0]) {
+      for (const sample of [0, 4, 6.5, 8, 8.5, 10, 11.5, 16, 44.5, 86, 141, 146, 159, 44.5, 8, 0]) {
         animate({ sample, seconds: sample / 32, pitch: 40, turn: -50, sinceShot: Infinity, sinceCast: Infinity,
           sinceDeath: Infinity, ability: '', meshMask: 2n, meshPhase: 0.5 }, size);
         if (vertex !== undefined) {
@@ -69,7 +69,7 @@ async function checkZipline(runner: HeroTrack) {
           scene.updateMatrixWorld(true);
           grip.localToWorld(grip.getVertexPosition(vertex, point));
         } else grip.getWorldPosition(point);
-        if ((sample >= 8 && sample < 13) || (sample >= 144 && sample < 149)) {
+        if ((sample >= 2 && sample < 8) || (sample >= 144 && sample < 149)) {
           if (heroId === 20) assert.ok(scene.getObjectByName('tail_4')!.scale.x < 1.4, 'tail stretched on transition');
           continue;
         }
@@ -476,9 +476,10 @@ export async function checkSeeks(replay: Replay) {
     const seek = (tick: number) => {
       timeline.update(tick);
       equip(timeline.pose);
-      const { slide } = animate(timeline.pose);
+      const { slide, riding } = animate(timeline.pose);
       collide?.(slide);
       scene.updateMatrixWorld(true);
+      return riding;
     };
     const check = (tick: number) => {
       seek(tick);
@@ -564,7 +565,23 @@ export async function checkSeeks(replay: Replay) {
         slides++;
       }
       if (hero.health[i] && (started & ZIPLINE)) {
-        check(i * replay.ticksPerSample);
+        if (replay.matchId === '147726071' && hero.heroId === 67 && i === 442) {
+          assert.ok(hero.ziplineApproaches?.some(({ start, end }) => start === 422 && end === 442));
+          const [forward, left, up] = hero.ziplineOffset!;
+          const anchor = new THREE.Vector3(left, up, forward).multiplyScalar(0.0254);
+          const finger = scene.getObjectByName('finger_middle_0_L')!;
+          for (const tick of [872, 880, 884, 886, 888, 890, 900, 884]) {
+            check(tick);
+            if (tick >= 884 && tick < 890) {
+              assert.ok(finger.getWorldPosition(new THREE.Vector3()).distanceTo(anchor) < 0.001, 'lost short ride at ' + tick);
+            }
+          }
+        }
+        const tick = i * replay.ticksPerSample;
+        if (hero.ziplineApproaches?.some((ride) => ride.end === i) && clips.some((clip) => clip.name === 'zipline')) {
+          assert.ok(seek(tick) > 0.999, 'incomplete zipline pose on attachment at ' + tick);
+        }
+        check(tick);
         check(Math.min(i + 6, replay.sampleCount - 1) * replay.ticksPerSample);
         rides++;
       }

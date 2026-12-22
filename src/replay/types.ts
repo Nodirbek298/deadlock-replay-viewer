@@ -82,6 +82,8 @@ export interface HeroTrack {
   ammo?: Int16Array;
   /** Cable contact relative to the pawn, in forward, left and up Source units. */
   ziplineOffset?: [number, number, number];
+  /** Approach samples ending at a confirmed cable attachment. */
+  ziplineApproaches?: { start: number; end: number }[];
   /** Changes to the visible equipment and body parts. */
   meshGroups?: { tick: number; mask: bigint }[];
   alternateForm?: { tick: number; active: boolean }[];

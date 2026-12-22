@@ -71,6 +71,14 @@ export function createLocomotion(hero: HeroTrack, sampleSeconds: number, actions
       for (let j = i - 1; j < end; j++) rolls.set(j, roll);
     }
   }
+  const jumps = new Map<number, { start: number; end: number }>();
+  for (const start of hero.airJumps ?? []) {
+    let end = start;
+    while ((end - start) * sampleSeconds < 0.48 && health[end] &&
+      !(moves[end] & (ON_GROUND | ZIPLINE | SLIDE | MANTLE | DASH))) end++;
+    const jump = { start, end };
+    for (let i = start; i < end; i++) jumps.set(i, jump);
+  }
   const previous = new Map<number, number>();
   for (let i = 0; i < moves.length; i++) {
     if (!health[i]) {
@@ -98,6 +106,16 @@ export function createLocomotion(hero: HeroTrack, sampleSeconds: number, actions
     const fold = roll?.sliding ? entry : tuck;
     if (fold) add(slide, fold, 0);
     let lean = 0;
+    let jump = 0;
+    const flight = jumps.get(a);
+    if (flight && !Number.isFinite(sinceDeath)) {
+      const age = (sample - flight.start) * sampleSeconds;
+      const smooth = THREE.MathUtils.smoothstep;
+      const kick = smooth(age, 0, 0.075) * (1 - smooth(age, 0.075, 0.21));
+      const lift = smooth(age, 0.08, 0.22) * (1 - smooth(age, 0.22, 0.48));
+      jump = (lift - kick) * smooth((flight.end - sample) * sampleSeconds, 0, 0.09);
+      lean += 10 * jump;
+    }
     let twist = 0;
     let guard = 0;
     let windup = 0;
@@ -174,6 +192,6 @@ export function createLocomotion(hero: HeroTrack, sampleSeconds: number, actions
       lean += punch * (light ? 7 * extension : -7 + 12 * drive + 12 * extension);
     }
     const riding = Number.isFinite(sinceDeath) ? 0 : THREE.MathUtils.clamp(zipline?.weight ?? 0, 0, 1);
-    return { rollPhase, tuck, lean, twist, guard, windup, channel, reload, punch, extension, riding };
+    return { rollPhase, tuck, jump, lean, twist, guard, windup, channel, reload, punch, extension, riding };
   };
 }

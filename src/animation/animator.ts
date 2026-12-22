@@ -141,6 +141,7 @@ export function heroAnimator(model: THREE.Object3D, clips: THREE.AnimationClip[]
     }
     gestures.attach(pose);
     if (tuck) gestures.tuck(tuck);
+    else if (motion.jump) gestures.launch(motion.jump);
     if (rollPhase && support.length) {
       const angle = 2 * Math.PI * (rollPhase + 0.1 * Math.sin(Math.PI * rollPhase));
       model.rotation.set(angle, 0, 0.42 * tuck);

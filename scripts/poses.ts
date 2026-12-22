@@ -134,6 +134,20 @@ async function checkRoll(runner: HeroTrack) {
 
 export async function checkModels(runner: HeroTrack) {
   await checkRoll(runner);
+  const jumper = await model(19);
+  const moves = new Uint16Array(64).fill(ON_GROUND, 40);
+  const jumpTrack = { ...runner, heroId: 19, moves, health: new Uint16Array(64).fill(100),
+    motion: new Float32Array(256), airJumps: [14, 37] };
+  const jump = heroAnimator(jumper.scene, jumper.animations, jumpTrack, 1 / 32);
+  const ankle = jumper.scene.getObjectByName('ankle_R')!;
+  const height = (sample: number) => {
+    jump({ sample, seconds: sample / 32, sinceDeath: Infinity, pitch: 0, turn: 0, ability: '', sinceShot: Infinity, sinceCast: Infinity });
+    return ankle.getWorldPosition(new THREE.Vector3()).y;
+  };
+  const rise = height(21);
+  assert.ok(rise - height(16) > 0.4, 'double jump drives off and pulls the foot up');
+  assert.ok(Math.abs(height(39.99) - height(40)) < 0.01, 'landing blends away the impulse');
+  assert.ok(Math.abs(height(21) - rise) < 1e-6, 'rewinding repeats the leg motion');
   checkCloth(await model(4));
   await checkZipline(runner);
   const reference = await model(REFERENCE_RIG);
@@ -423,6 +437,7 @@ export async function checkSeeks(replay: Replay) {
   let rounds = 0;
   let rides = 0;
   let slides = 0;
+  let jumps = 0;
   const start = performance.now();
   for (const [index, hero] of replay.heroes.entries()) {
     const gltf = await model(hero.heroId);
@@ -502,6 +517,12 @@ export async function checkSeeks(replay: Replay) {
       });
       count++;
     };
+    for (const start of hero.airJumps ?? []) {
+      assert.ok(hero.health[start] && !(hero.moves[start] & (ON_GROUND | ZIPLINE)), 'air jump must begin in flight');
+      check(start * replay.ticksPerSample + 0.08 * replay.tickRate);
+      check(start * replay.ticksPerSample + 0.22 * replay.tickRate);
+      jumps++;
+    }
     for (const { tick, active } of hero.alternateForm ?? []) {
       check(tick - 0.1);
       check(tick);
@@ -578,7 +599,7 @@ export async function checkSeeks(replay: Replay) {
   }
   console.log('  verified cast poses', JSON.stringify(Object.fromEntries(signatures)));
   console.log(`${quick} quick strikes, ${charged} charged strikes, ${canceled} canceled windups, ${replay.hits.filter((h) => h.melee).length} melee hits`);
-  console.log(`${rides} zipline mounts and ${slides} slides checked on rewind`);
+  console.log(`${jumps} double jumps, ${rides} zipline mounts and ${slides} slides checked on rewind`);
   console.log(`${rounds} mid-reload round transitions checked on rewind`);
   console.log(`${changes} equipment transitions checked on rewind`);
   console.log(`${count} pose round trips passed in ${((performance.now() - start) / 1000).toFixed(1)}s`);

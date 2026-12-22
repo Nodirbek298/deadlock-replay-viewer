@@ -7,10 +7,10 @@ import { heroStats } from './heroStats.ts';
 import { particleLinks } from './particles.ts';
 import unitIcons from './unitIcons.json' with { type: 'json' };
 import { clearCamera, recordCamera } from './zoom.ts';
-import { movementSound } from './soundEvents.ts';
+import { movementSound, trooperMeleeSound } from './soundEvents.ts';
 import { recordedStride } from './stride.ts';
 import { CHANNEL, DASH, DUCKED, LIGHT_MELEE, MANTLE, MELEE, MELEE_LUNGE, MELEE_WINDUP, ON_GROUND, PARRY, RELOAD, RELOAD_STEP, SLIDE, SPRINT, WINDUP, ZIPLINE } from './types.ts';
-import type { CameraTrack, Cast, Cooldown, Hit, IncomingDamage, Kill, MovementSound, Objective, ObjectiveKind, OrbHit, Projectile, Replay, ReplayParser, Shot, Signature, SoulAward, SoulOrb, Team, UltimateState, Unit, UnitHit, UnitTarget, Zipline } from './types.ts';
+import type { CameraTrack, Cast, Cooldown, Hit, IncomingDamage, Kill, MovementSound, Objective, ObjectiveKind, OrbHit, Projectile, Replay, ReplayParser, Shot, Signature, SoulAward, SoulOrb, Team, TrooperMeleeSound, UltimateState, Unit, UnitHit, UnitTarget, Zipline } from './types.ts';
 
 // 32 samples per second at the 64-tick server rate; the viewer interpolates between them.
 const TICKS_PER_SAMPLE = 2;
@@ -327,6 +327,7 @@ export const deademParser: ReplayParser = {
     const ziplines: Zipline[] = [];
     const shots: Shot[] = [];
     const movementSounds: MovementSound[] = [];
+    const trooperMeleeSounds: TrooperMeleeSound[] = [];
     const units: Unit[] = [];
     const liveUnits = new Map<number, UnitBuilder>();
     const projectiles: Projectile[] = [];
@@ -815,6 +816,9 @@ export const deademParser: ReplayParser = {
         const { sourceEntityIndex, soundeventHash } = messagePacket.data;
         const cue = movementSound(tick, heroOfPawn(sourceEntityIndex), soundeventHash);
         if (cue) movementSounds.push(cue);
+        else if (sourceEntityIndex !== undefined) {
+          trooperMeleeSound(tick, soundeventHash, demo.getEntity(sourceEntityIndex), trooperMeleeSounds, coord);
+        }
       } else if (messagePacket.is(MessagePacketType.GE_FIRE_BULLETS)) {
         const { shooterEntity, origin, angles, weaponSubclassId } = messagePacket.data;
         if (shooterEntity === undefined || !origin || !angles) return;
@@ -976,6 +980,7 @@ export const deademParser: ReplayParser = {
         ziplines,
         shots,
         movementSounds,
+        trooperMeleeSounds,
         unitStride: UNIT_STRIDE,
         units,
         projectiles: projectiles.filter((projectile) => projectile.pos.length),

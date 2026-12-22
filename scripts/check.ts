@@ -955,7 +955,12 @@ if (demoPath) {
   assert.ok(sounds.every((event, i) => replay.heroes[event.hero] && (!i || event.tick >= sounds[i - 1].tick)));
   if (replay.matchId === '149213230') assert.equal(sounds.length, 937);
   if (replay.matchId === '147726071') assert.equal(sounds.length, 2184);
-  console.log(' ', sounds.length, 'movement sounds');
+  const swings = replay.trooperMeleeSounds ?? [];
+  if (replay.matchId === '149213230') assert.equal(swings.length, 723);
+  if (replay.matchId === '147726071') assert.equal(swings.length, 923);
+  assert.equal(new Set(swings.map((s) => s.tick + ':' + s.handle)).size, swings.length);
+  assert.ok(swings.every((s, i) => [s.x, s.y, s.z].every(Number.isFinite) && (!i || swings[i - 1].tick <= s.tick)));
+  console.log(' ', sounds.length, 'movement sounds,', swings.length, 'trooper swings');
   const endpoints = matchImpacts(replay);
   const delayedCount = endpoints.filter((h, i) => h && h.tick - replay.shots[i].tick >= replay.ticksPerSample).length;
   assert.ok(endpoints.every((h, i) => !h || (h.attacker === replay.shots[i].hero && h.tick >= replay.shots[i].tick)));

@@ -1,17 +1,34 @@
 import assert from 'node:assert/strict';
-import { movementSound } from '../src/replay/soundEvents.ts';
-import type { Replay } from '../src/replay/types.ts';
+import type { Entity } from '@deademx/deadlock';
+import { movementSound, trooperMeleeSound } from '../src/replay/soundEvents.ts';
+import type { Replay, TrooperMeleeSound } from '../src/replay/types.ts';
 import { replaySounds } from '../src/viewer/audio.ts';
 
 export function checkAudio() {
   const listener = { x: 0, y: 0, z: 100, rightX: 0, rightY: -1 };
   const muzzle = { x: 0, y: 0, z: 100, pitch: 0, yaw: 0, team: 0 };
+  const swings: TrooperMeleeSound[] = [];
+  function swing(tick: number, handle: number, y: number, active = true, name = 'CNPC_Trooper', hash = 2559318663) {
+    const source = { active, handle, class: { name } } as Entity;
+    trooperMeleeSound(tick, hash, source, swings, (_, axis) => [0, y, 100][axis]);
+  }
+  swing(10, 21, -200);
+  swing(25, 21, -200);
+  swing(25, 22, 460);
+  swing(25, 21, -200);
+  swing(26, 21, 1500);
+  swing(27, 21, NaN);
+  swing(27, 21, 50, false);
+  swing(27, 21, 50, true, 'CCitadelPlayerPawn');
+  swing(27, 21, 50, true, 'CNPC_Trooper', 3749713206);
+  assert.deepEqual(swings.map(s => [s.tick, s.handle]), [[10, 21], [25, 21], [25, 22], [26, 21]]);
   const atPosition = (y: number) => ({
     pos: new Float32Array([0, y, 100]), motion: new Float32Array(4), ang: new Float32Array(2),
     health: new Uint16Array([100]), maxHealth: new Uint16Array([100]), souls: new Uint32Array(1),
   });
   const replay = {
     sampleCount: 1, tickRate: 64, ticksPerSample: 2,
+    trooperMeleeSounds: swings,
     heroes: [atPosition(250), atPosition(-300), atPosition(1800)],
     movementSounds: [
       movementSound(15, 0, 2755294615),
@@ -64,13 +81,17 @@ export function checkAudio() {
   assert.deepEqual([...at(7).keys()], ['unit']);
   assert.deepEqual([...at(8).keys()], ['cast']);
   assert.deepEqual([...at(9).keys()], ['soul']);
-  assert.deepEqual([...at(10).keys()], ['hurt']);
+  assert.deepEqual([...at(10).keys()], ['hurt'], 'a nearby swing must not double a personal damage cue');
+  assert.ok(at(10, -1).get('unit')!.spatial, 'the same swing remains audible in free camera');
+  assert.ok(at(25).get('unit')!.pan > 0, 'the closer of two swinging troopers is on the right');
+  assert.equal(at(26).size, 0, 'ignore distant swings');
   assert.ok(at(11).get('soul')!.rate < at(9).get('soul')!.rate, 'denies have a lower chime');
   assert.ok(at(12).get('unit')!.rate > at(7).get('unit')!.rate, 'critical hits have a brighter accent');
   assert.ok(at(13).get('soul')!.rate < at(9).get('soul')!.rate, 'ground and orb pickups have distinct pitches');
   assert.ok(at(14).get('soul')!.gain < at(9).get('soul')!.gain, 'indirect rewards are quieter');
-  assert.equal(replaySounds(replay, 1, 5, 10, listener).size, 0, 'no personal feedback for another player');
-  assert.equal(replaySounds(replay, -1, 4, 10, listener).size, 0);
+  assert.ok([...replaySounds(replay, 1, 5, 10, listener).values()].every(cue => cue.spatial),
+    'only nearby sounds remain when following another player');
+  assert.deepEqual([...replaySounds(replay, -1, 4, 10, listener).keys()], ['unit']);
   assert.equal(movementSound(15, -1, 2755294615), undefined, 'discard non-pawn emitters');
   assert.equal(movementSound(15, 0, 1709017968), undefined, 'a damage sound must not duplicate a hit');
   assert.deepEqual([...at(15).keys()], ['roll']);
@@ -89,4 +110,9 @@ export function checkAudio() {
   replay.hits.push({ tick: 24, attacker: 0, victim: 1, damage: 110, beam: 'laser' },
     { tick: 24, attacker: 0, victim: 1, damage: 70, melee: true });
   assert.equal(at(24).get('hit')!.rate, 0.72, 'a larger simultaneous ability packet cannot mask melee feedback');
+  for (const kind of ['Guardian', 'Neutral', 'Sentry'] as const) {
+    const hit = { ...muzzle, tick: 25, attacker: 0, damage: 42, handle: 55, target: { kind, team: 1, height: 80, states: [] } };
+    const cues = replaySounds({ ...replay, unitHits: [hit] }, 0, 24, 25, listener);
+    assert.equal(cues.get('unit')?.spatial, false, kind + ' hit takes precedence over a nearby swing');
+  }
 }

@@ -207,6 +207,14 @@ export interface IncomingDamage {
   npc?: string;
 }
 
+export interface TrooperMeleeSound {
+  tick: number;
+  handle: number;
+  x: number;
+  y: number;
+  z: number;
+}
+
 export interface MovementSound {
   tick: number;
   hero: number;
@@ -258,6 +266,7 @@ export interface Replay {
   /** In order of tick. */
   shots: Shot[];
   movementSounds?: MovementSound[];
+  trooperMeleeSounds?: TrooperMeleeSound[];
   unitStride: number;
   units: Unit[];
   projectiles: Projectile[];

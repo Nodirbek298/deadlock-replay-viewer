@@ -63,14 +63,20 @@ export function replaySounds(replay: Replay, selected: number, from: number, tic
     const position = sampleHero(replay, hero, event.tick, {} as HeroState);
     nearby(event.kind, position, 1200, 0.28, rate);
   });
-  if (selected < 0) return cues;
-
   function impact(sound: 'hit' | 'unit' | 'hurt', damage: number, melee = false, crit = false, bullet = false) {
     if (damage <= 0) return;
     const weight = Math.min(1, Math.sqrt(damage / 120));
     const rate = melee ? 0.72 : 1.14 - weight * 0.24;
     add(sound, 0.32 + weight * 0.4, crit ? rate * 1.35 : rate, melee ? 3 : crit ? 2 : bullet ? 1 : 0);
   }
+
+  if (selected >= 0) eachEvent(replay.incoming ?? replay.hits, from, tick, hit => {
+    if (hit.victim === selected) impact('hurt', hit.damage);
+  });
+  if (!cues.has('hurt')) eachEvent(replay.trooperMeleeSounds, from, tick, swing => {
+    nearby('unit', swing, 1000, 0.31, 0.72);
+  });
+  if (selected < 0) return cues;
 
   eachEvent(replay.hits, from, tick, hit => {
     if (hit.attacker === selected && hit.victim !== selected) impact('hit', hit.damage, hit.melee, hit.crit, !!hit.impact);
@@ -81,9 +87,6 @@ export function replaySounds(replay: Replay, selected: number, from: number, tic
   eachEvent(replay.orbHits, from, tick, hit => {
     // A confirmed orb strike can pay a different player or award souls several ticks later.
     if (hit.attacker === selected) add('unit', 0.3, 1.14, 1);
-  });
-  eachEvent(replay.incoming ?? replay.hits, from, tick, hit => {
-    if (hit.victim === selected) impact('hurt', hit.damage);
   });
   eachEvent(replay.casts, from, tick, cast => {
     if (cast.hero === selected) add('cast', 0.59, 0.87 + (abilityId(cast.ability) % 9) * 0.035);

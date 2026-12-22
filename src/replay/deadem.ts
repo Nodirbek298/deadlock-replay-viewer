@@ -37,15 +37,21 @@ const MOVEMENT: Record<string, (entity: Entity, now: number) => number> = {
   },
   CCitadel_Ability_MeleeParry: (a, now) => recent(a, 'm_flParryStartTime', now, 0.4) ? PARRY : 0,
   CCitadel_Ability_Mantle: (a, now) => recent(a, 'm_flStartTime', now, 0.45) ? MANTLE : 0,
-  CCitadel_Ability_Dash: (a, now) => {
-    const ground = a.getField<number>('m_GroundDashExecuteTime') ?? 0;
-    const cancel = a.getField<number>('m_GroundDashCancelExecuteTime') ?? 0;
-    if (ground > cancel && now >= ground && now - ground < 0.5) return DASH;
-    const air = a.getField<number>('m_flAirDashCastTime') ?? 0;
-    const drag = a.getField<number>('m_flAirDashDragStartTime') ?? 0;
-    return air > 0 && now >= air && now < drag ? DASH : 0;
-  },
+  CCitadel_Ability_Dash: dashMovement,
 };
+
+export function dashMovement(a: Entity, now: number) {
+  const ground = a.getField<number>('m_GroundDashExecuteTime') ?? 0;
+  const cancel = a.getField<number>('m_GroundDashCancelExecuteTime') ?? 0;
+  const last = a.getField<number>('m_nLastGroundDashTick');
+  // The tick is negative while rolling. Bound stale state and keep the fallback for missing ticks.
+  const rolling = last === undefined ? now - ground < 0.5 : last < 0 && now - ground < 0.85;
+  if (ground > cancel && now >= ground && rolling) return DASH;
+  const air = a.getField<number>('m_flAirDashCastTime') ?? 0;
+  const drag = a.getField<number>('m_flAirDashDragStartTime') ?? 0;
+  // Drag belongs to the preceding dash until the current burst ends.
+  return air > 0 && air > drag && now >= air && now - air < 0.6 ? DASH : 0;
+}
 
 // These actions record a server start time without a reliable end marker.
 function recent(entity: Entity, field: string, now: number, duration: number) {

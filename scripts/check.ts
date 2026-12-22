@@ -33,6 +33,7 @@ import { checkSnow } from './snowCheck.ts';
 import { checkShoulder } from './shoulderCheck.ts';
 import { checkMinimap } from './minimapCheck.ts';
 import { checkCamera } from './cameraCheck.ts';
+import { checkDashTiming } from './dashTimingCheck.ts';
 import { checkModels, checkSeeks } from './poses.ts';
 
 function surface(name: string) {
@@ -266,6 +267,7 @@ checkSnow();
 checkShoulder();
 checkMinimap();
 checkCamera();
+checkDashTiming();
 await checkTroopers();
 const timeline = heroTimeline({ ...synthetic, casts: events }, 0);
 assert.equal(timeline.update(4), events[1], 'the label shows the latest use');

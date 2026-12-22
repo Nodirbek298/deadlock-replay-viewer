@@ -43,7 +43,7 @@ export function checkCloth(gltf: GLTF) {
   }));
   const cloth = new Set(panel);
   const triangles = dress.geometry.index!.array;
-  const edges: { start: THREE.Vector3; end: THREE.Vector3; length: number; anchored: boolean }[] = [];
+  const edges: { start: THREE.Vector3; end: THREE.Vector3; length: number }[] = [];
   const anchors = new Map<number, THREE.Vector3>();
   const vertices = new Map<number, THREE.Vector3>();
   function vertex(i: number) {
@@ -61,11 +61,10 @@ export function checkCloth(gltf: GLTF) {
     const start = vertex(a);
     const end = vertex(b);
     const length = start.distanceTo(end);
-    const anchored = anchors.has(a) || anchors.has(b);
-    if (length > 1e-5) edges.push({ start, end, length, anchored });
+    if (length > 1e-5) edges.push({ start, end, length });
   }
   assert.ok(anchors.size);
-  const checkFrame = (label: string, slide: number, phase: 'air' | 'ground' | 'landing') => {
+  const checkFrame = (label: string, slide: number, limit: number) => {
     scene.updateMatrixWorld(true);
     collide(slide);
     for (const [index, rest] of waist) {
@@ -78,13 +77,14 @@ export function checkCloth(gltf: GLTF) {
     }
     for (const [i, pos] of vertices) dress.getVertexPosition(i, pos).applyMatrix4(dress.matrixWorld);
     let stretched = 0;
-    for (const { start, end, length, anchored } of edges) {
-      const distance = start.distanceTo(end);
-      if (distance > 2 * length) stretched++;
-      if (phase === 'landing' && anchored) assert.ok(distance < 4 * length, `${label} stretched a seam ${distance / length} times`);
+    let peak = 0;
+    for (const { start, end, length } of edges) {
+      const ratio = start.distanceTo(end) / length;
+      peak = Math.max(peak, ratio);
+      if (ratio > 2) stretched++;
     }
-    if (phase === 'air') assert.equal(stretched, 0, `${label} stretched a cloth edge past twice its rest length`);
-    else assert.ok(stretched < 0.02 * edges.length, `${label} stretched over 2% of cloth edges`);
+    assert.ok(peak <= limit, `${label} stretched a cloth edge ${peak} times`);
+    assert.ok(stretched < 0.02 * edges.length, `${label} stretched over 2% of cloth edges`);
     let inside = 0;
     for (const { hip, knee, ankle, thigh, shin } of legs) {
       hip.getWorldPosition(thigh.start);
@@ -105,13 +105,16 @@ export function checkCloth(gltf: GLTF) {
   for (const name of ['air', 'zipline', 'slide', 'sprint', 'run_n', 'run_ne', 'run_e', 'run_se', 'run_s', 'run_sw', 'run_w', 'run_nw']) {
     const clip = prepareClip(animations.find((c) => c.name === name)!);
     mixer.clipAction(clip).play();
+    // The previous 60 samples missed both the sprint knee lift and a diagonal hem crossing.
+    const frames = name === 'run_ne' || name === 'run_sw' ? 240 : ['sprint', 'run_n', 'run_e'].includes(name) ? 180 : 60;
+    const limit = name === 'air' || name === 'zipline' ? 2 : name === 'run_sw' ? 5 : 4;
     let stretched = 0;
-    for (let i = 0; i < 60; i++) {
-      mixer.setTime(i * clip.duration / 60);
-      stretched += checkFrame(`${name} frame ${i}`, name === 'slide' ? 1 : 0, name === 'air' || name === 'zipline' ? 'air' : 'ground');
+    for (let i = 0; i < frames; i++) {
+      mixer.setTime(i * clip.duration / frames);
+      stretched += checkFrame(`${name} frame ${i}`, name === 'slide' ? 1 : 0, limit);
     }
     mixer.stopAllAction();
-    assert.ok(stretched < 0.01 * edges.length * 60, `${name}: over 1% of cloth edges stretched past twice their rest length`);
+    assert.ok(stretched < 0.01 * edges.length * frames, `${name}: over 1% of cloth edges stretched past twice their rest length`);
   }
 
   // The opening ride in 149213230 ends at tick 1346. The landing starts at tick 1410, 0.22s into the stride.
@@ -127,6 +130,6 @@ export function checkCloth(gltf: GLTF) {
   for (const tick of [4, 8, 12, 1340, 1346, 1347, 1348, 1349, 1350, 1351, 1352, 1353, 1354, 1355, 1356, 1384, ...landing, 1350]) {
     const { slide } = animate({ sample: tick / 2, seconds: tick / 64, pitch: 0, turn: 0, sinceShot: Infinity,
       sinceCast: Infinity, sinceDeath: Infinity, ability: '' }, 1.6);
-    checkFrame(`zipline transition at tick ${tick}`, slide, tick < 1410 ? 'air' : 'landing');
+    checkFrame(`zipline transition at tick ${tick}`, slide, tick < 1410 ? 2 : 3.5);
   }
 }

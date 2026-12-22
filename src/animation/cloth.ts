@@ -204,7 +204,7 @@ function garment(model: THREE.Object3D, mesh: THREE.SkinnedMesh, panel: Seam[]) 
     });
     const limit = start.name.endsWith('_R') ? 0.09 : 0.14;
     const slit = start.name === 'leg_upper_R';
-    return { start, end, upper, lower, innerUpper, innerLower, slit, line, rotation, normals, limit };
+    return { start, end, upper, lower, innerUpper, innerLower, slit, line, rotation, normals, limit, lift: 0 };
   }
 
   // Skeleton clones share geometry, but each garment deforms independently.
@@ -249,9 +249,11 @@ function garment(model: THREE.Object3D, mesh: THREE.SkinnedMesh, panel: Seam[]) 
     onFloor = slide > 0;
     mesh.updateWorldMatrix(true, false);
     local.copy(mesh.matrixWorld).invert();
-    for (const { start, end, line, rotation } of segments) {
+    for (const leg of segments) {
+      const { start, end, line, rotation } = leg;
       start.getWorldPosition(line.start).applyMatrix4(local);
       end.getWorldPosition(line.end).applyMatrix4(local);
+      if (leg.slit) leg.lift = THREE.MathUtils.smoothstep((line.end.z - line.start.z) / line.distance(), 0.7, 0.9);
       relative.multiplyMatrices(local, start.matrixWorld).decompose(point, rotation, away);
     }
     for (const [bone, matrix] of joints) {
@@ -292,9 +294,10 @@ function garment(model: THREE.Object3D, mesh: THREE.SkinnedMesh, panel: Seam[]) 
       posed.copy(rest).applyMatrix4(skin).addScaledVector(away, fade ? 1 / (neighbors.length + 2) : 0);
     }
     // Project whole folds onto the leg surface after tension pulls the fabric tight.
-    for (let pass = 0; pass < 7 && segments.length; pass++) {
+    for (let pass = 0; pass < 8 && segments.length; pass++) {
       const contact = pass >= 4;
-      for (let i = 0; i < points.length; i++) {
+      const outliers = pass === 7;
+      for (let i = 0; !outliers && i < points.length; i++) {
         const { posed, fade } = points[i];
         if (!fade) continue;
         for (const leg of nearby[i]) {
@@ -303,6 +306,11 @@ function garment(model: THREE.Object3D, mesh: THREE.SkinnedMesh, panel: Seam[]) 
           const radius = contact ? contactRadius(leg, t) : THREE.MathUtils.lerp(upper, lower, t);
           const d = line.at(t, away).sub(posed).length();
           if (d >= radius) continue;
+          // A high knee can split adjacent folds across the thigh's axis.
+          if (!contact && leg.lift) {
+            normal.copy(leg.normals[i]).applyQuaternion(leg.rotation).multiplyScalar(-radius);
+            away.lerp(normal, leg.lift * (1 - d / radius));
+          }
           if (contact) {
             away.multiplyScalar(Math.max(-0.08, d - radius) / Math.max(d, 0.01));
             for (const p of patches[i]) p.posed.addScaledVector(away, p.weight);
@@ -311,13 +319,15 @@ function garment(model: THREE.Object3D, mesh: THREE.SkinnedMesh, panel: Seam[]) 
           }
         }
       }
+      // Relax only doubled edges on the final pass to avoid moving the whole panel.
+      const limit = contact ? 1.5 : 1.25;
+      const threshold = outliers ? 4 : limit * limit;
+      const stiffness = outliers ? 2 / 3 : 1;
       for (const { a, b, length, share } of edges) {
         if (b.fixed && pass < 6) continue;
-        away.subVectors(a.posed, b.posed);
-        const d = away.length();
-        const max = length * (contact ? 1.5 : 1.25);
-        if (d <= max) continue;
-        away.multiplyScalar(1 - max / d);
+        const distanceSq = a.posed.distanceToSquared(b.posed);
+        if (distanceSq <= length * length * threshold) continue;
+        away.subVectors(a.posed, b.posed).multiplyScalar(stiffness * (1 - length * limit / Math.sqrt(distanceSq)));
         if (contact) {
           pull(a, -share);
           pull(b, 1 - share);

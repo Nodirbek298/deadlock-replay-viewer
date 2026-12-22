@@ -19,7 +19,6 @@ import { createMinimap, minimapHeroAt } from './viewer/minimap.ts';
 import { createView, teamColor } from './viewer/scene.ts';
 
 const TEAM_NAMES = ['Amber', 'Sapphire'];
-const MARKER_LEAD_SECONDS = 3;
 const ARROW_SEEK_SECONDS = 5;
 
 const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
@@ -46,6 +45,7 @@ const speed = $<HTMLSelectElement>('speed');
 const slower = $<HTMLButtonElement>('slower');
 const faster = $<HTMLButtonElement>('faster');
 const eventType = $<HTMLSelectElement>('event-type');
+const effectOption = eventType.querySelector('option[value=effect]')!;
 const prevEvent = $<HTMLButtonElement>('prev-event');
 const nextEvent = $<HTMLButtonElement>('next-event');
 const cameraButton = $('camera');
@@ -139,6 +139,32 @@ labelsReady.then(() => {
   if (eventType.value === 'effect' || eventType.value === 'all') buildMarkers();
 });
 
+function arrangeMarkers() {
+  const limits = { effect: 8, kill: 8, fight: 3, objective: 1 };
+  const lanes = Object.entries(limits).flatMap(([type, limit]) => {
+    let ends: number[] = [];
+    return Array.from(markers.querySelectorAll<HTMLButtonElement>('.' + type), (button) => {
+      const left = button.offsetLeft;
+      if (ends.every((end) => end < left)) ends = [];
+      let lane = ends.findIndex((end) => end < left);
+      if (lane === -1) lane = ends.length;
+      // Stagger crowded markers horizontally before their rows shrink below a pixel.
+      if (lane >= limit) lane = ends.indexOf(Math.min(...ends));
+      const shift = Math.max(0, (ends[lane] ?? -1) + 1 - left);
+      ends[lane] = left + shift + (type === 'objective' ? 0 : button.offsetWidth);
+      return { button, lane, ends, type, shift };
+    });
+  });
+  for (const { button, lane, ends, type, shift } of lanes) {
+    const sides = type === 'effect' ? 2 : 1;
+    button.style.setProperty('--rows', String(Math.ceil(ends.length / sides)));
+    button.style.setProperty('--row', String(Math.floor(lane / sides)));
+    button.style.translate = shift ? shift + 'px' : '';
+    button.classList.toggle('above', lane % sides === 1);
+  }
+}
+new ResizeObserver(arrangeMarkers).observe(markers);
+
 function buildMarkers() {
   const player = playback;
   if (!player) return;
@@ -148,12 +174,13 @@ function buildMarkers() {
   events = replayEvents(player.replay, fights, eventType.value, selected);
   const scope = selected >= 0 && (eventType.value === 'kill' || eventType.value === 'effect') ? heroes[selected].hero : 'All heroes';
   eventType.title = `${scope} · ${events.length} events`;
+  effectOption.textContent = eventType.value === 'effect' && !events.length ? 'No effects' : 'Effects';
   markers.replaceChildren(loop, ...events.map((event) => {
     const { tick } = event;
     const button = el('button');
     button.tabIndex = -1;
     button.style.left = `${(100 * tick) / lastTick}%`;
-    button.addEventListener('click', () => player.seek(tick - MARKER_LEAD_SECONDS * tickRate));
+    button.addEventListener('click', () => player.seekMarker(event));
     let description: string;
     if ('fight' in event) {
       const { fight } = event;
@@ -182,6 +209,7 @@ function buildMarkers() {
     button.setAttribute('aria-label', button.title);
     return button;
   }));
+  arrangeMarkers();
 }
 
 function select(index: number) {

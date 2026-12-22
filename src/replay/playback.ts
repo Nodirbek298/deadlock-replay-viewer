@@ -3,6 +3,8 @@ import { firstAtOrAfter } from './timeline.ts';
 import type { Fight } from './fights.ts';
 import type { Kill, Objective, ParticleLink, Replay } from './types.ts';
 
+const MARKER_LEAD_SECONDS = 3;
+
 export type ReplayEvent =
   | { tick: number; kill: Kill }
   | { tick: number; fight: Fight }
@@ -59,6 +61,11 @@ export class Playback {
     if (this.loopStart !== undefined && this.loopEnd !== undefined &&
         (this.tick < this.loopStart || this.tick > this.loopEnd)) this.clearLoop();
     if (this.tick === this.lastTick) this.playing = false;
+  }
+
+  seekMarker(event: ReplayEvent) {
+    const lead = !this.playing && 'effect' in event ? 0 : MARKER_LEAD_SECONDS * this.replay.tickRate;
+    this.seek(event.tick - lead);
   }
 
   seekEvent(events: ReplayEvent[], direction: -1 | 1) {

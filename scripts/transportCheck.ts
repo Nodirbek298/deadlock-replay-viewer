@@ -46,6 +46,19 @@ export function checkTransport() {
   frames.shift()!(4);
   assert.equal(frames.length, 0, 'pause settles after the last frame');
 
+  const marker = new Playback({ ...replay, tickRate: 10 });
+  marker.seekMarker(events('effect')[0]);
+  assert.equal(marker.tick, 52, 'paused effects show their first tick');
+  for (const filter of ['kill', 'fight', 'objective']) {
+    const event = events(filter).at(-1)!;
+    marker.seekMarker(event);
+    assert.equal(marker.tick, event.tick - 30, filter + ' retains its lead-in');
+  }
+  marker.toggle();
+  marker.seekMarker(events('effect')[1]);
+  assert.equal(marker.tick, 68, 'playing effects keep their lead-in');
+  assert.ok(marker.playing);
+
   const player = new Playback(replay);
   const all = events('all');
   player.seekEvent(all, -1);

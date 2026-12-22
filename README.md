@@ -20,7 +20,7 @@ A 3D viewer for Deadlock `.dem` replay files that runs entirely in the browser. 
 - Fights found from where heroes take damage, circled on the map and minimap and marked on the timeline
 - Team portraits, health, souls, respawn timers and a kill feed. The followed hero's panel shows ammunition, reloads and ability cooldowns. The HUD uses item, hero, ability and damage artwork from the local game export.
 - Free orbit camera with hero follow. At close range, foreground scenery fades away around the followed hero so walls do not force a camera jump.
-- Timeline with play/pause, scrubbing, 0.25× to 8× speed, tick stepping, section loops, and markers for fights, kills and destroyed objectives
+- Timeline with play/pause, scrubbing, 0.25× to 8× speed, tick stepping, section loops, and markers for fights, kills, effects and destroyed objectives
 - Minimap with hero icons, zipline routes, active lane troopers and standing objectives
 
 ## Controls
@@ -44,7 +44,7 @@ A 3D viewer for Deadlock `.dem` replay files that runs entirely in the browser. 
 | `L` | Clear the loop. Seeking outside it also clears it. |
 | `H` | Hide the HUD and map overlays. Tap the view or press H to restore them. |
 | `Esc` | Close Review, restore the HUD or release the followed hero |
-| Click a timeline marker | Jump to three seconds before the event |
+| Click a timeline marker | Jump to three seconds before the event. When paused, an effect marker jumps to its first tick to show the effect immediately. |
 | Event arrows | Seek to the next or previous matching event. Kill & Death follows the selected hero. Effects finds recorded links and debuffs involving that hero. All events includes every hero. |
 
 The demos tested contain sound events without playable samples. To hear the original mix, attach your own recording of the match. The recording replaces generated effects until you remove it or open another replay. It follows playback speed, pauses, seeks and loops. Outside its recorded interval the viewer stays silent. The audio stays on your device and follows the perspective of the recording when you switch heroes.

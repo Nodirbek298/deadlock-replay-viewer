@@ -132,7 +132,7 @@ function start(replay: Replay) {
   requestDraw();
 }
 
-loadMap().then((loaded) => {
+loadMap((loaded) => {
   map = loaded;
   view?.setMap(map);
 });

@@ -7,9 +7,10 @@ const SCALE = SIZE / 22000;
 const CENTER = SIZE / 2 - 0.5;
 const SKIP = /nosnowocclusion|portal|foliage|shrub|(?:^|_)tree(?:_|$)|grass|leaves|ivy_|plant|fern|flower|bush|candle|signage|ornament|lamp|light|smoke|decal|trash|newspaper|wreath|decoration|_prop(?:_|$)/;
 
-/** Highest solid surface at each texel center, before the Z-up map joins the viewer scene. */
-export function snowExposure(meshes: THREE.Mesh[]) {
-  const heights = new Float32Array(SIZE * SIZE).fill(-65536);
+/** Highest solid surface at each texel center, before the Z-up map joins the viewer scene. Adds to `texture` if given. */
+export function snowExposure(meshes: THREE.Mesh[], texture = new THREE.DataTexture(
+  new Float32Array(SIZE * SIZE).fill(-65536), SIZE, SIZE, THREE.RedFormat, THREE.FloatType)) {
+  const heights = texture.image.data as Float32Array;
   const identity = new THREE.Matrix4();
   for (const mesh of meshes) {
     const material = mesh.material;
@@ -50,7 +51,6 @@ export function snowExposure(meshes: THREE.Mesh[]) {
       }
     }
   }
-  const texture = new THREE.DataTexture(heights, SIZE, SIZE, THREE.RedFormat, THREE.FloatType);
   texture.needsUpdate = true;
   return texture;
 }

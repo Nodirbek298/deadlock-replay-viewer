@@ -2,11 +2,11 @@ import * as THREE from 'three';
 import { DRACOLoader } from 'three/addons/loaders/DRACOLoader.js';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 
-import { loadAsset } from './assets.ts';
+import { assetNames, loadAsset } from './assets.ts';
 import { applyLamps, lampField } from './lighting.ts';
 import { applySnow, snowExposure } from './snow.ts';
 
-// Written by scripts/export-assets.mjs.
+// Written by scripts/export-assets.mjs. Builds cut it in two with scripts/split-map.ts, streets and buildings first.
 const MAP_URL = 'game/map.glb';
 // Side of the square tiles the map is cut into, in Source units; meshes smaller than TILED_ABOVE
 // triangles stay whole, so the overview, which sees every tile, does not drown in draw calls.
@@ -367,28 +367,39 @@ export function mapMeshes(scene: THREE.Object3D) {
   return meshes;
 }
 
-/** The exported map in replay coordinates, or null if it cannot be loaded. */
-export async function loadMap(): Promise<THREE.Object3D | null> {
+/** Passes on the exported map in replay coordinates, and the same object again each time it has gained a part. */
+export async function loadMap(show: (map: THREE.Object3D) => void) {
+  const parts = assetNames('game/map');
+  if (!parts.length) parts.push(MAP_URL);
+  const map = new THREE.Group();
+  const { userData } = map;
   try {
-    const { scene } = await loader.parseAsync(await loadAsset(MAP_URL), '');
-    const meshes = mapMeshes(scene);
-    scene.userData.lamps = lampField(meshes);
-    if (meshes.some((mesh) => /winter_christmas_tree/.test((mesh.material as THREE.Material).name))) {
-      scene.userData.snow = snowExposure(meshes);
-    }
-    for (const mesh of meshes) {
-      if (!prepareMapMesh(mesh)) {
-        mesh.removeFromParent();
-        continue;
+    let next: Promise<ArrayBuffer> | undefined = loadAsset(parts[0]);
+    for (let i = 0; next; i++) {
+      const bytes: ArrayBuffer = await next;
+      next = parts[i + 1] ? loadAsset(parts[i + 1]) : undefined;
+      // Awaited after this part is on screen.
+      next?.catch(() => {});
+      const { scene } = await loader.parseAsync(bytes, '');
+      const meshes = mapMeshes(scene);
+      userData.lamps ??= lampField(meshes);
+      if (userData.snow || meshes.some((mesh) => /winter_christmas_tree/.test((mesh.material as THREE.Material).name))) {
+        userData.snow = snowExposure(meshes, userData.snow);
       }
-      const pieces = tile(mesh);
-      if (pieces[0] === mesh) continue;
-      mesh.parent!.add(...pieces);
-      mesh.removeFromParent();
+      for (const mesh of meshes) {
+        if (!prepareMapMesh(mesh)) {
+          mesh.removeFromParent();
+          continue;
+        }
+        const pieces = tile(mesh);
+        if (pieces[0] === mesh) continue;
+        mesh.parent!.add(...pieces);
+        mesh.removeFromParent();
+      }
+      map.add(scene);
+      show(map);
     }
-    return scene;
   } catch (error) {
-    console.warn('Showing the placeholder map instead:', error);
-    return null;
+    console.warn(map.children.length ? 'Part of the map is missing:' : 'Showing the placeholder map instead:', error);
   }
 }

@@ -1,18 +1,33 @@
 import { createHash } from 'node:crypto';
-import { readdirSync, readFileSync } from 'node:fs';
+import { readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { defineConfig } from 'vite';
 
-function assetHashes() {
-  const files = readdirSync('public/game', { recursive: true, encoding: 'utf8' }).filter((file) => /\.(glb|bin)$/.test(file));
-  return Object.fromEntries(files.map((file) => [
-    `game/${file.replaceAll('\\', '/')}`,
-    createHash('sha256').update(readFileSync(`public/game/${file}`)).digest('hex'),
-  ]));
-}
+import { splitMap } from './scripts/split-map.ts';
 
-export default defineConfig(({ command }) => ({
+const MAP = 'game/map.glb';
+
+export default defineConfig(async ({ command }) => {
   // Relative base so the build works under any GitHub Pages project path.
-  base: './',
-  worker: { format: 'es' },
-  define: command === 'build' ? { __ASSET_HASHES__: assetHashes() } : {},
-}));
+  const config = { base: './', worker: { format: 'es' as const } };
+  if (command !== 'build') return config;
+
+  const parts = (await splitMap(readFileSync(`public/${MAP}`))).map((bytes, i) => ({ url: `game/map-${i + 1}.glb`, bytes }));
+  const hashes: Record<string, string> = {};
+  const add = (url: string, bytes: Buffer) => (hashes[url] = createHash('sha256').update(bytes).digest('hex'));
+  for (const { url, bytes } of parts) add(url, bytes);
+  for (const file of readdirSync('public/game', { recursive: true, encoding: 'utf8' })) {
+    const url = `game/${file.replaceAll('\\', '/')}`;
+    if (/\.(glb|bin)$/.test(url) && url !== MAP) add(url, readFileSync(`public/${url}`));
+  }
+  return {
+    ...config,
+    define: { __ASSET_HASHES__: hashes },
+    plugins: [{
+      name: 'split-map',
+      closeBundle() {
+        for (const { url, bytes } of parts) writeFileSync(`dist/${url}`, bytes);
+        rmSync(`dist/${MAP}`);
+      },
+    }],
+  };
+});

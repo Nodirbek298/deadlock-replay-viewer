@@ -42,6 +42,8 @@ export interface HeroPose {
   melee?: Melee;
   sinceMeleeHit?: number;
   hitDirection?: number;
+  /** 1 while neither a shot nor a cast is near, when a sprint lowers the gun. */
+  calm?: number;
 }
 
 export function replayEffects(replay: Replay) {
@@ -384,6 +386,9 @@ export function heroTimeline(replay: Replay, index: number) {
     const rocket = cast && lastAtOrBefore(cast.launches, tick);
     pose.sinceRocket = rocket ? (tick - rocket.tick) / tickRate : Infinity;
     pose.sinceShot = shot ? (tick - shot.tick) / tickRate : Infinity;
+    const until = (Math.min(shots[firstAtOrAfter(shots, tick, false)]?.tick ?? Infinity, abilities[next]?.start ?? Infinity) - tick) / tickRate;
+    const since = Math.min(pose.sinceShot, cast ? (tick - cast.end) / tickRate : Infinity);
+    pose.calm = Math.max(0, Math.min(1, (since - 2.35) / 0.15, until / 0.15));
     pose.sinceCast = cast ? (tick - cast.tick) / tickRate : Infinity;
     pose.ability = cast?.ability ?? '';
     pose.windupSeconds = cast ? (cast.tick - cast.start) / tickRate : 0;

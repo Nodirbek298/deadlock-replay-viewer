@@ -8,7 +8,7 @@ import { bindCloth, createClothCollision } from '../animation/cloth.ts';
 import { applyLamps } from './lighting.ts';
 import { createEquipment } from './equipment.ts';
 import { heroAnimator, OVERLAY_WEIGHT } from '../animation/animator.ts';
-import { needsFall, prepareClip, REFERENCE_RIG, sharedClips } from '../animation/clips.ts';
+import { mergeMoves, needsFall, prepareClip, REFERENCE_RIG, sharedClips } from '../animation/clips.ts';
 import { createTrooperMotion } from '../animation/trooper.ts';
 import type { HeroPose, TrooperAttack } from '../replay/timeline.ts';
 import { MANTLE, ON_GROUND, ZIPLINE } from '../replay/types.ts';
@@ -69,12 +69,28 @@ const OBJECTIVE_SLACK = 1.5;
 export const XRAY_ORDER = 1;
 export const HERO_ORDER = 2;
 
+/** Movement clips, a gzipped GLB without meshes. Heroes that have none keep the clips of their model. */
+async function loadMoves(url: string) {
+  try {
+    const { body, ok } = await fetch(url);
+    if (!ok || !body) return [];
+    const bytes = await new Response(body.pipeThrough(new DecompressionStream('gzip'))).arrayBuffer();
+    return (await loader.parseAsync(bytes, '')).animations;
+  } catch {
+    return [];
+  }
+}
+
+async function loadHero(url: string) {
+  const [gltf, moves] = await Promise.all([loader.loadAsync(url), loadMoves(url.replace('/heroes/', '/moves/').replace('.glb', '.bin'))]);
+  mergeMoves(gltf, moves);
+  bindCloth(gltf);
+  return gltf;
+}
+
 /** Written by scripts/export-assets.mjs: meters, Y up, facing +Z. */
 function load(url: string) {
-  if (!loaded.has(url)) loaded.set(url, loader.loadAsync(url).then((gltf) => {
-    if (url.startsWith('game/heroes/')) bindCloth(gltf);
-    return gltf;
-  }).catch(() => null));
+  if (!loaded.has(url)) loaded.set(url, (url.startsWith('game/heroes/') ? loadHero(url) : loader.loadAsync(url)).catch(() => null));
   return loaded.get(url)!;
 }
 

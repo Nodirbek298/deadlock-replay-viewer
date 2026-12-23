@@ -67,6 +67,33 @@ function matchCycle(clip: THREE.AnimationClip) {
   }
 }
 
+/** Swaps in the clips the game plays now, which also move coats, hair and props. */
+export function mergeMoves({ scene, animations }: Pick<GLTF, 'scene' | 'animations'>, moves: THREE.AnimationClip[]) {
+  for (const clip of moves) {
+    clip.userData.native = true;
+    if (clip.name === 'land') clip.blendMode = THREE.AdditiveAnimationBlendMode;
+    if (clip.name === 'idle') {
+      // Only the idle has fingers, so its grip has to be the pose every other clip falls back to.
+      const [grip, body] = [true, false].map((fingers) => clip.tracks.filter((track) => track.name.startsWith('finger_') === fingers));
+      for (const track of grip) {
+        const [joint, property] = track.name.split('.');
+        if (property === 'quaternion') scene.getObjectByName(joint)?.quaternion.fromArray(track.values);
+      }
+      clip.tracks = body;
+    }
+    const old = animations.findIndex(({ name }) => name === clip.name);
+    if (old < 0) animations.push(clip);
+    else animations[old] = clip;
+  }
+  const jump = moves.find((clip) => clip.name === 'jump');
+  if (jump && !moves.some((clip) => clip.name === 'jump_air')) {
+    // Most heroes repeat the ground jump in the air. It can start before the first one has faded.
+    const again = jump.clone();
+    again.name = 'jump_air';
+    animations.push(again);
+  }
+}
+
 export function prepareClip(clip: THREE.AnimationClip) {
   if (clip.name === 'air' || clip.name === 'slide') clip = closeLoop(clip);
   if (clip.name === 'shoot') {
@@ -88,8 +115,8 @@ export function prepareClip(clip: THREE.AnimationClip) {
     const foot = clip.tracks.find((track) => track.name === `leg_${side}_IKTARGET.position`)?.values;
     return foot && foot[2] > 0 && foot[2] < z / 2;
   });
-  const sourceAxes = (lowSlide || z > Math.max(0.13, 1.5 * Math.abs(y))) && !clip.tracks.some((track) => track.name === 'root_motion.quaternion');
-  const moving = pelvis && (clip.name.startsWith('run_') || clip.name === 'sprint');
+  const sourceAxes = !clip.userData.native && (lowSlide || z > Math.max(0.13, 1.5 * Math.abs(y))) && !clip.tracks.some((track) => track.name === 'root_motion.quaternion');
+  const moving = pelvis && (/^(run|sprint|crouch)(_|$)/.test(clip.name));
   const cyclic = moving || clip.name === 'idle' || clip.name === 'zipline';
   if (!sourceAxes && !cyclic) return clip;
   const result = clip.clone();
@@ -132,9 +159,7 @@ export function prepareSlide(model: THREE.Object3D, slide: THREE.AnimationClip) 
   const hanging = new Map<THREE.Object3D, THREE.Vector3>();
   const roots = /^(tail_0|coattail_0_[LR]|coatrope_0_[LR]|suitcase|reliquary_base|club_0|purse_case_0)$/;
   model.traverse((bone) => {
-    if (bone instanceof THREE.Bone && roots.test(bone.name) && !slide.tracks.some((t) => t.name === bone.name + '.quaternion')) {
-      hanging.set(bone, new THREE.Vector3());
-    }
+    if (bone instanceof THREE.Bone && roots.test(bone.name)) hanging.set(bone, new THREE.Vector3());
   });
   let lowest = 0;
   model.traverse((mesh) => {
@@ -156,7 +181,7 @@ export function prepareSlide(model: THREE.Object3D, slide: THREE.AnimationClip) 
     }
   });
   const lift = THREE.MathUtils.clamp(-lowest - 0.01, 0, 0.12);
-  const tracks = slide.tracks.slice();
+  let tracks = slide.tracks;
   // Rotate dangling pieces from their attachment instead of raising the whole rider.
   for (const [joint, tip] of hanging) {
     if (tip.y + lift >= 0 || !joint.parent) continue;
@@ -169,7 +194,8 @@ export function prepareSlide(model: THREE.Object3D, slide: THREE.AnimationClip) 
     const parent = new THREE.Quaternion().setFromRotationMatrix(new THREE.Matrix4().multiplyMatrices(local, joint.parent.matrixWorld)).invert();
     const rotation = new THREE.Quaternion().setFromUnitVectors(tip.normalize().applyQuaternion(parent), target.normalize().applyQuaternion(parent));
     rotation.multiply(joint.quaternion);
-    tracks.push(new THREE.QuaternionKeyframeTrack(joint.name + '.quaternion', [0], rotation.toArray()));
+    const name = joint.name + '.quaternion';
+    tracks = tracks.filter((track) => track.name !== name).concat(new THREE.QuaternionKeyframeTrack(name, [0], rotation.toArray()));
   }
   mixer.stopAllAction();
   return { clip: new THREE.AnimationClip(slide.name, slide.duration, tracks), lift };

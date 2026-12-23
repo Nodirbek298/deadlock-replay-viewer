@@ -1,12 +1,13 @@
 import assert from 'node:assert/strict';
 import { readFile, readdir } from 'node:fs/promises';
+import { gunzipSync } from 'node:zlib';
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { MeshoptDecoder } from 'three/addons/libs/meshopt_decoder.module.js';
 
 import { checkCloth } from './clothCheck.ts';
 import { heroAnimator } from '../src/animation/animator.ts';
-import { prepareClip, REFERENCE_RIG, sharedClips } from '../src/animation/clips.ts';
+import { mergeMoves, prepareClip, REFERENCE_RIG, sharedClips } from '../src/animation/clips.ts';
 import { bindCloth, createClothCollision } from '../src/animation/cloth.ts';
 import { castMotion } from '../src/animation/combat.ts';
 import { createWeaponMotion } from '../src/animation/weapon.ts';
@@ -22,7 +23,7 @@ loader.register((parser) => ({
   name: 'geometryOnly',
   beforeRoot() {
     // Node has no image decoder. Keep material factors and alpha modes.
-    for (const material of parser.json.materials) {
+    for (const material of parser.json.materials ?? []) {
       delete material.normalTexture;
       delete material.pbrMetallicRoughness.baseColorTexture;
     }
@@ -31,8 +32,11 @@ loader.register((parser) => ({
 }));
 
 async function model(id: number) {
-  const bytes = await readFile(new URL(`${id}.glb`, directory));
-  return loader.parseAsync(bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength), '');
+  const parse = (bytes: Uint8Array) => loader.parseAsync(new Uint8Array(bytes).buffer, '');
+  const gltf = await parse(await readFile(new URL(`${id}.glb`, directory)));
+  const moves = await readFile(new URL(`../moves/${id}.bin`, directory)).catch(() => undefined);
+  if (moves) mergeMoves(gltf, (await parse(gunzipSync(moves))).animations);
+  return gltf;
 }
 
 async function checkZipline(runner: HeroTrack) {
@@ -59,21 +63,9 @@ async function checkZipline(runner: HeroTrack) {
     const anchor = new THREE.Vector3(left, up, forward).multiplyScalar(0.0254);
     const grip = scene.getObjectByName(name)!;
     const coat = heroId === 19 ? scene.getObjectByName('coat_0') : undefined;
-    const rest = coat?.quaternion.clone();
     const hem = coat?.getObjectByName('coat_end');
     if (heroId === 19) {
       assert.ok(coat && hem);
-      scene.traverse((mesh) => {
-        if (!(mesh instanceof THREE.SkinnedMesh)) return;
-        const { skinIndex, skinWeight } = mesh.geometry.attributes;
-        const loose = mesh.skeleton.bones.map((bone) => /^(coat|sleeve)_/.test(bone.name));
-        for (let i = 0; i < skinIndex.count; i++) {
-          for (let j = 0; j < 4; j++) {
-            if (!skinWeight.getComponent(i, j)) continue;
-            assert.equal(loose[skinIndex.getComponent(i, j)], mesh.name === 'shivjacket', 'keep neck and sleeve weights separate');
-          }
-        }
-      });
     }
     const point = new THREE.Vector3();
     const before = new THREE.Vector3();
@@ -81,11 +73,9 @@ async function checkZipline(runner: HeroTrack) {
       for (const sample of [0, 4, 6.5, 8, 8.5, 10, 11.5, 16, 44.5, 86, 141, 146, 159, 44.5, 8, 0]) {
         animate({ sample, seconds: sample / 32, pitch: 40, turn: -50, sinceShot: Infinity, sinceCast: Infinity,
           sinceDeath: Infinity, ability: '', meshMask: 2n, meshPhase: 0.5 }, size);
-        if (coat && hem && rest) {
-          if (sample >= 8 && sample < 144) {
-            const shoulder = coat.getWorldPosition(point).y;
-            assert.ok(hem.getWorldPosition(point).y < shoulder - 0.5, 'jacket hangs below the inverted rider');
-          } else if (!sample || sample === 159) assert.ok(coat.quaternion.equals(rest), 'release coat on dismount or rewind');
+        if (coat && hem && sample >= 8 && sample < 144) {
+          const shoulder = coat.getWorldPosition(point).y;
+          assert.ok(hem.getWorldPosition(point).y < shoulder - 0.5, 'jacket hangs below the inverted rider');
         }
         if (vertex !== undefined) {
           assert.ok(grip instanceof THREE.SkinnedMesh);
@@ -112,75 +102,67 @@ async function checkZipline(runner: HeroTrack) {
   console.log(`${rides.length} zipline rigs checked at both camera scales`);
 }
 
-async function checkRoll(runner: HeroTrack) {
+async function checkMoves(runner: HeroTrack) {
   const { scene, animations } = await model(19);
-  const moves = new Uint16Array(96).fill(ON_GROUND).fill(ON_GROUND | DASH | RELOAD, 10, 20)
-    .fill(ON_GROUND | SLIDE | RELOAD, 20, 34).fill(DASH, 40, 55).fill(ON_GROUND | DASH, 55, 57)
-    .fill(ON_GROUND | DASH, 60, 64).fill(ON_GROUND | DASH, 70, 92);
-  const motion = new Float32Array(4 * moves.length);
-  for (let i = 0; i < moves.length; i++) motion.set([0, 547, 0, 0.33], i * 4);
-  const hero = { ...runner, heroId: 19, moves, motion, health: new Uint16Array(moves.length).fill(100) };
-  const animate = heroAnimator(scene, animations, hero, 1 / 32);
-  const pose = { pitch: 4, turn: -50, sinceShot: Infinity, sinceCast: Infinity, ability: '', sinceDeath: Infinity };
-  const sample = (sample: number) => animate({ ...pose, sample, seconds: sample / 32 });
+  const size = 256;
+  const moves = new Uint16Array(size).fill(ON_GROUND).fill(ON_GROUND | DASH, 10, 56)
+    .fill(ON_GROUND | DASH, 130, 150).fill(ON_GROUND | SLIDE, 150, 170).fill(0, 200, 236);
+  const motion = new Float32Array(4 * size);
+  const pos = new Float32Array(3 * size);
+  for (let i = 0; i < size; i++) motion.set([0, 300, 0, 0.33], i * 4);
+  for (let i = 200; i < 236; i++) pos[i * 3 + 2] = 5 * (i - 199);
+  const hero = { ...runner, heroId: 19, moves, motion, pos, airJumps: [218], health: new Uint16Array(size).fill(100) };
+  const animate = heroAnimator(scene, animations, hero, 1 / 64);
+  const sample = (sample: number) => animate({ sample, seconds: sample / 64, pitch: 4, turn: -50,
+    sinceShot: Infinity, sinceCast: Infinity, ability: '', sinceDeath: Infinity });
   const point = (name: string) => scene.getObjectByName(name)!.getWorldPosition(new THREE.Vector3());
   const parts: THREE.SkinnedMesh[] = [];
   scene.traverse((mesh) => { if (mesh instanceof THREE.SkinnedMesh) parts.push(mesh); });
   const vertex = new THREE.Vector3();
-  // The short cancel and full dash share an opening pose at equal elapsed time.
-  for (const offset of [3, 4.75, 7]) {
+  const over = (from: number, to: number) => {
+    let turned = 0;
+    for (let i = from; i < to; i++) {
+      sample(i);
+      if (point('head').y < point('pelvis').y) turned++;
+    }
+    return turned;
+  };
+  assert.ok(over(10, 30) > 5, 'a ground dash flips over');
+  for (const offset of [3, 9.5, 14]) {
     sample(10 + offset);
     const head = point('head');
-    const ankle = point('ankle_L');
-    sample(70 + offset);
-    assert.ok(head.distanceTo(point('head')) < 1e-5 && ankle.distanceTo(point('ankle_L')) < 1e-5,
-      'a future slide must not retime the launch');
+    sample(130 + offset);
+    assert.ok(head.distanceTo(point('head')) < 1e-5, 'a later slide must not retime the roll');
   }
-  for (const mid of [14.75, 74.75]) {
-    sample(mid);
-    const head = point('head');
-    assert.ok(point('ankle_R').y > head.y + 0.5 && point('ankle_L').y > head.y, 'boots clear the tucked head');
-    for (const side of ['L', 'R']) {
-      const knee = point('leg_lower_' + side);
-      const thigh = knee.clone().sub(point('leg_upper_' + side));
-      const shin = point('ankle_' + side).sub(knee);
-      assert.ok(thigh.angleTo(shin) < THREE.MathUtils.degToRad(145), 'release both knees from the deep slide crouch');
-    }
-    const barrel = point('shiv_gun_barrel_joint');
-    for (const time of [9, 46, 55, 62, 94]) {
-      sample(time);
-      assert.ok(scene.rotation.x === 0, 'air dashes, brief cancels and running keep their original stance');
-    }
-    sample(mid);
-    assert.ok(head.distanceTo(point('head')) < 1e-6 && barrel.distanceTo(point('shiv_gun_barrel_joint')) < 1e-6);
-  }
-  for (let i = 9.5; i < 23; i += 0.5) {
+  sample(80);
+  const recovering = point('pelvis');
+  sample(126);
+  assert.ok(recovering.distanceTo(point('pelvis')) > 0.02, 'the roll finishes after its recorded burst ends');
+  assert.ok(sample(165).slide > 0.99, 'a slide cancels the roll');
+  assert.ok(sample(169).slide > 0.99 && sample(190).slide === 0);
+  for (let i = 12; i < 100; i += 2) {
     sample(i);
     scene.updateMatrixWorld(true);
     let bottom = Infinity;
     for (const part of parts) {
-      for (let j = 0; j < part.geometry.attributes.position.count; j++) {
+      for (let j = 0; j < part.geometry.attributes.position.count; j += 4) {
         bottom = Math.min(bottom, part.getVertexPosition(j, vertex).applyMatrix4(part.matrixWorld).y);
       }
     }
-    assert.ok(bottom > -0.05 && bottom < 0.2, 'roll stays near the ground at ' + i);
+    assert.ok(bottom > -0.25 && bottom < 0.8, `roll at ${bottom}m from the ground at ${i}`);
   }
-  for (const [edge, inside] of [[9.5, 9.50001], [20, 19.99999], [23, 22.99999], [69.5, 69.50001], [92, 91.99999]]) {
-    sample(edge);
-    const height = point('pelvis').y;
-    sample(inside);
-    assert.ok(Math.abs(point('pelvis').y - height) < 0.001, 'continuous roll support at ' + edge);
-  }
-  sample(19.99);
-  const hip = point('pelvis');
-  assert.ok(sample(20).slide > 0.99 && hip.distanceTo(point('pelvis')) < 0.06, 'cancel starts the slide without a jump');
-  const angle = scene.rotation.x;
-  sample(22);
-  assert.ok(angle > Math.PI && scene.rotation.x > angle, 'finish the roll during the slide handoff');
-  sample(23);
-  assert.equal(Math.abs(scene.rotation.x), 0);
-  sample(80.75);
-  assert.ok(point('head').y > point('ankle_R').y, 'recover before a full dash ends');
+  const ankle = () => point('ankle_R').y - point('pelvis').y;
+  sample(214);
+  const falling = ankle();
+  sample(224);
+  assert.ok(Math.abs(ankle() - falling) > 0.03, 'a double jump kicks off again');
+  const hips = point('pelvis');
+  for (const i of [30, 240, 150, 224]) sample(i);
+  assert.ok(hips.distanceTo(point('pelvis')) < 1e-6, 'rewinding repeats the jump');
+  sample(180);
+  const standing = point('ankle_R').y;
+  sample(242);
+  assert.ok(Math.min(point('ankle_R').y, point('ankle_L').y) > -0.02 && standing > 0, 'a landing keeps the boots on the ground');
 }
 
 async function checkThrow(runner: HeroTrack) {
@@ -227,21 +209,7 @@ async function checkThrow(runner: HeroTrack) {
 
 export async function checkModels(runner: HeroTrack) {
   await checkThrow(runner);
-  await checkRoll(runner);
-  const jumper = await model(19);
-  const moves = new Uint16Array(64).fill(ON_GROUND, 40);
-  const jumpTrack = { ...runner, heroId: 19, moves, health: new Uint16Array(64).fill(100),
-    motion: new Float32Array(256), airJumps: [14, 37] };
-  const jump = heroAnimator(jumper.scene, jumper.animations, jumpTrack, 1 / 32);
-  const ankle = jumper.scene.getObjectByName('ankle_R')!;
-  const height = (sample: number) => {
-    jump({ sample, seconds: sample / 32, sinceDeath: Infinity, pitch: 0, turn: 0, ability: '', sinceShot: Infinity, sinceCast: Infinity });
-    return ankle.getWorldPosition(new THREE.Vector3()).y;
-  };
-  const rise = height(21);
-  assert.ok(rise - height(16) > 0.4, 'double jump drives off and pulls the foot up');
-  assert.ok(Math.abs(height(39.99) - height(40)) < 0.01, 'landing blends away the impulse');
-  assert.ok(Math.abs(height(21) - rise) < 1e-6, 'rewinding repeats the leg motion');
+  await checkMoves(runner);
   checkCloth(await model(4));
   await checkZipline(runner);
   const reference = await model(REFERENCE_RIG);

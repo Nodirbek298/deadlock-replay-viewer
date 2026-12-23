@@ -166,30 +166,6 @@ export function createGestures(model: THREE.Object3D) {
   const wings = ['L', 'R'].map((side) => joint('wing_0_' + side));
   const hatch = joint('rocketPackDoor_0');
   const nod = joint('head');
-  function leg(side: string) {
-    const hip = joint('leg_upper_' + side);
-    const bend = joint('leg_lower_' + side);
-    const knee = model.getObjectByName('leg_lower_' + side);
-    const foot = model.getObjectByName('ankle_' + side);
-    const shin = new THREE.Vector3();
-    const axis = new THREE.Vector3();
-    const inverse = new THREE.Quaternion();
-    function launch(weight: number) {
-      if (!hip || !bend || !knee || !foot || foot.parent !== knee || knee.parent?.name !== 'leg_upper_' + side) return;
-      // Use the current bend plane. Several rigs have a mirrored or turned-out knee.
-      shin.copy(foot.position).applyQuaternion(knee.quaternion);
-      axis.crossVectors(knee.position, shin);
-      if (axis.lengthSq() < 1e-7) return;
-      const angle = knee.position.angleTo(shin);
-      const delta = ((weight > 0 ? 2.15 : 0.5) - angle) * Math.abs(weight);
-      hip(-0.25 * weight - delta * 0.55, axis.normalize());
-      bend(delta, axis.applyQuaternion(inverse.copy(knee.quaternion).invert()));
-    }
-    return { hip, bend, launch };
-  }
-  const rightLeg = leg('R');
-  const leftLeg = leg('L');
-  const wristRoll = joint('hand_R', 'rotateY');
   const balloon = model.getObjectByName('balloon_scale');
   const balloonRest = balloon?.quaternion.clone();
   const up = new THREE.Quaternion();
@@ -228,18 +204,6 @@ export function createGestures(model: THREE.Object3D) {
       right?.restore();
       left?.restore();
       fist.restore();
-    },
-    launch(weight: number) {
-      rightLeg.launch(weight);
-      leftLeg.launch(-0.85 * weight);
-    },
-    tuck(weight: number) {
-      rightLeg.hip?.(-0.42 * weight);
-      rightLeg.bend?.(-0.43 * weight);
-      wristRoll?.(0.8 * weight);
-      leftLeg.hip?.(-0.2 * weight);
-      leftLeg.bend?.(-0.43 * weight);
-      nod?.(0.42 * weight);
     },
     release({ x, y, z }: NonNullable<HeroPose['throw']>, weight: number) {
       right?.reach(weight, x, y, z, 0.18);

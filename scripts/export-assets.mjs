@@ -1,7 +1,7 @@
 // Exports the Deadlock map, hero models and ability names from a local install to public/game/ with
 // Source2Viewer-CLI (https://github.com/ValveResourceFormat/ValveResourceFormat).
 //
-//   npm run export-assets -- --game "<Steam>/steamapps/common/Deadlock" --cli <path to Source2Viewer-CLI> [--map dl_midtown] [--only map|heroes|objectives|troopers|abilities|icons] [--hero <hero id>] [--allow-mods]
+//   npm run export-assets -- --game "<Steam>/steamapps/common/Deadlock" --cli <path to Source2Viewer-CLI> [--map dl_midtown] [--only map|heroes|moves|objectives|troopers|abilities|icons] [--hero <hero id>] [--allow-mods]
 //
 // As the game ships them, the map is several GiB and each hero hundreds of MiB, so meshes are
 // simplified and textures scaled down.
@@ -11,6 +11,7 @@ import { existsSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync
 import { tmpdir } from 'node:os';
 import { basename, join, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
+import { gzipSync } from 'node:zlib';
 
 import { Document, NodeIO } from '@gltf-transform/core';
 import { ALL_EXTENSIONS, EXTTextureWebP, KHRDracoMeshCompression } from '@gltf-transform/extensions';
@@ -48,19 +49,44 @@ const FOLIAGE_TINT = [0.16, 0.36, 0.1];
 const FOLIAGE_KEPT = 0.5;
 const MAP_TEXTURE = 2048;
 
+const COMPASS = ['n', 'ne', 'e', 'se', 's', 'sw', 'w', 'nw'];
 // Hero clips the viewer plays, by the name it plays them under.
 // Each clip is the first of its source names the model has, as named or after a prefix such as
 // vampirebat_; heroes name theirs differently.
 const HERO_CLIPS = {
   idle: ['primary_stand_idle', 'weapon_stand_idle', 'out_of_combat_stand_idle', 'primary_idle'],
   sprint: ['primary_sprint_n', 'primary_sprint_center', 'primary_sprint_aim', 'weapon_sprint_n', 'overview_sprint', 'sprint_n'],
-  ...Object.fromEntries(['n', 'ne', 'e', 'se', 's', 'sw', 'w', 'nw'].map((d) => [`run_${d}`, [`primary_run_${d}`, `weapon_run_${d}`, `out_of_combat_run_${d}`]])),
+  ...Object.fromEntries(COMPASS.map((d) => [`run_${d}`, [`primary_run_${d}`, `weapon_run_${d}`, `out_of_combat_run_${d}`]])),
   zipline: ['zipline_loop', 'zipline_attached_loop'],
   air: ['jump_in_air_loop', 'in_air_loop_down', 'in_air_loop_apex', 'jump_loop', 'jump_in_air'],
   slide: ['slide_forward', 'slide_loop'],
   cast: ['generic_cast_end', 'cast_end', 'generic_cast_start', 'cast_start'],
   shoot: ['primary_stand_fire_r', 'primary_fire_r', 'primary_stand_fire', 'primary_idle_fire_one_shot', 'primary_hip_fire', 'shoot_idle_r', 'shoot_idle', 'idle_shoot', 'weapon_shoot', 'primary_shoot', 'primary_fire', 'primary_stand_fire_l', 'shoot'],
   death: ['death_static_1', 'death_running_1', 'death_undefined', 'death_static_2', 'death_running_2', 'death_1', 'death'],
+};
+// Movement clips of the current animation graphs, which also carry coats and hair. They replace the HERO_CLIPS
+// of the same name, and are kept apart from the models so they can change without exporting the meshes again.
+const HERO_MOVES = {
+  idle: ['weapon_stand_idle', 'primary_stand_idle', 'primary_idle'],
+  ...Object.fromEntries(COMPASS.map((d) => [`run_${d}`, [`weapon_run_${d}`, `primary_run_${d}`]])),
+  ...Object.fromEntries(COMPASS.map((d) => [`sprint_${d}`, [`out_of_combat_run_${d}`, `out_of_combat_sprint_${d}`]])),
+  zipline: ['zipline_attached_loop', 'zipline_loop'],
+  air: ['in_air_loop_down', 'in_air_down', 'in_air_down_loop', 'jump_downwards_loop', 'in_air_loop_apex', 'in_air_apex', 'in_air_loop', 'jump_in_air_loop'],
+  slide: ['slide_loop', 'slide_forward'],
+  dash: ['dash_ground', 'ground_dash', 'leap_forward'],
+  dash_air_forward: ['dash_air_forward', 'air_dash_forward', 'primary_airdash'],
+  dash_air_back: ['dash_air_back', 'dash_air_backward', 'air_dash_back', 'primary_airdash_bkward'],
+  dash_air_left: ['dash_air_left', 'air_dash_left', 'primary_airdash_left'],
+  dash_air_right: ['dash_air_right', 'air_dash_right', 'primary_airdash_right'],
+  jump: ['jump_ground', 'jump_start'],
+  jump_air: ['jump_air'],
+  jump_zipline: ['jump_zipline'],
+  land: ['landing_impact_idle', 'land_impact_idle', 'landing_impact', 'jump_landing', 'jump_impact'],
+  slide_start: ['slide_start', 'slide_intro'],
+  slide_end: ['slide_getup'],
+  ...Object.fromEntries([32, 64, 96, 128].map((height) => [`mantle_${height}`, [`mantle_${height}`]])),
+  crouch: ['weapon_crouch_idle', 'primary_crouch_idle', 'crouch_idle'],
+  ...Object.fromEntries(COMPASS.map((d) => [`crouch_${d}`, [`weapon_crouch_run_${d}`, `weapon_crouch_walk_${d}`, `primary_crouch_run_${d}`, `primary_crouch_walk_${d}`]])),
 };
 // Bones of the clips that play over the legs' run or idle.
 const UPPER_BODY = /^(spine_[1-9]|neck_|head$|clavicle_|arm_|hand_|weapon)/;
@@ -110,7 +136,7 @@ const mods = existsSync(addons) ? readdirSync(addons).filter((name) => /^pak\d+_
 if (mods.length && !options['allow-mods']) {
   fail(`Mods are enabled (${mods.join(', ')} in ${addons}) and would end up in the export. Disable them, or pass --allow-mods.`);
 }
-const PARTS = { map: exportMap, heroes: exportHeroes, objectives: exportObjectives, troopers: exportTroopers, abilities: exportAbilityNames, icons: exportIcons };
+const PARTS = { map: exportMap, heroes: exportHeroes, moves: exportMoves, objectives: exportObjectives, troopers: exportTroopers, abilities: exportAbilityNames, icons: exportIcons };
 if (options.only && !(options.only in PARTS)) fail(`--only takes one of: ${Object.keys(PARTS).join(', ')}.`);
 
 const mapPackage = join(citadel, 'maps', `${options.map}.vpk`);
@@ -394,13 +420,9 @@ async function exportMap(temp) {
   console.log(`Wrote ${file} (${triangles} triangles, ${textures.size} textures, ${(statSync(file).size / 2 ** 20).toFixed(1)} MiB)`);
 }
 
-/** Exports public/game/heroes/<hero id>.glb: a textured, simplified model with the HERO_CLIPS. */
-async function exportHeroes(temp) {
+function* heroModels(temp) {
   runCli(['--input', assetPackage, '--vpk_filepath', 'scripts/heroes.vdata_c', '--decompile', '--output', temp], { quiet: true });
   const vdata = readFileSync(join(temp, 'scripts', 'heroes.vdata'), 'utf8');
-  const heroOutput = join(output, 'heroes');
-  mkdirSync(heroOutput, { recursive: true });
-
   for (const body of vdata.split(/^\t(?=\w+ =\s*$)/m)) {
     const id = Number(body.match(/m_HeroID = (\d+)/)?.[1]);
     const model = body.match(/m_strModelName = resource_name:"([^"]+)"/)?.[1];
@@ -408,8 +430,155 @@ async function exportHeroes(temp) {
     const name = HERO_NAMES[id] ?? `hero ${id}`;
     // Unfinished heroes use this stand-in; the viewer shows a capsule for them instead.
     if (model.includes('/gen_man/') || (options.hero && options.hero !== String(id))) continue;
+    yield { id, model, name, body };
+  }
+}
+
+/** Exports public/game/heroes/<hero id>.glb: a textured, simplified model with the HERO_CLIPS. */
+async function exportHeroes(temp) {
+  const heroOutput = join(output, 'heroes');
+  mkdirSync(heroOutput, { recursive: true });
+  for (const { id, model, name, body } of heroModels(temp)) {
     await exportModel(temp, model, join(heroOutput, `${id}.glb`), name, heroOptions(body));
   }
+}
+
+/** Exports public/game/moves/<hero id>.bin: the HERO_MOVES on a bare skeleton, as a gzipped GLB. */
+async function exportMoves(temp) {
+  const moveOutput = join(output, 'moves');
+  mkdirSync(moveOutput, { recursive: true });
+  await MeshoptEncoder.ready;
+  const io = new NodeIO().registerExtensions(ALL_EXTENSIONS).registerDependencies({ 'meshopt.encoder': MeshoptEncoder });
+  const modelTemp = join(temp, 'model');
+  for (const { id, model, name } of heroModels(temp)) {
+    try {
+      runCli(['--input', assetPackage, '--vpk_filepath', `${model}_c`, '--gltf_export_format', 'glb', '--gltf_export_animations', '--output', modelTemp], { quiet: true });
+      const document = await io.read(join(modelTemp, model.replace(/\.vmdl$/, '.glb')));
+      const missing = await slimMoves(document);
+      const file = join(moveOutput, `${id}.bin`);
+      writeFileSync(file, gzipSync(await io.writeBinary(document), { level: 9 }));
+      console.log(`Wrote ${file} (${name}, ${(statSync(file).size / 1024).toFixed(0)} KiB${missing.length ? `, without ${missing.join(', ')}` : ''})`);
+    } catch (error) {
+      console.warn(`Skipped the moves of ${name}: ${error.message}`);
+    } finally {
+      rmSync(modelTemp, { recursive: true, force: true });
+    }
+  }
+}
+
+/** When the game starts to leave each clip, in seconds. Clips without a marker play to the end. */
+function clipExits(paths) {
+  const text = runCli(['--input', assetPackage, '--vpk_filepath', paths.map((path) => `${path}.vnmclip_c`).join(','), '--block', 'DATA'], { quiet: true });
+  const exits = new Map();
+  for (const body of text.split(/^(?=\[\d+\/\d+\] )/m)) {
+    const path = body.match(/\] (\S+)\.vnmclip_c/)?.[1];
+    if (!path) continue;
+    const duration = Number(body.match(/m_flDuration = ([\d.]+)/)?.[1]);
+    const start = body.slice(body.lastIndexOf('m_events =')).split('_class = ').slice(1)
+      .filter((event) => event.startsWith('"CNmTransitionEvent"') || event.includes('"TAG_GroundDash_CanExit"'))
+      .map((event) => duration * Number(event.match(/m_flStartTime =\s*\{\s*m_flValue = ([\d.]+)/)?.[1]))
+      // Markers at the start let another move interrupt the opening.
+      .filter((time) => time > 0.3 * duration);
+    if (start.length) exits.set(path, Math.min(...start));
+  }
+  return exits;
+}
+
+const multiply = ([ax, ay, az, aw], [bx, by, bz, bw]) => [
+  aw * bx + ax * bw + ay * bz - az * by, aw * by - ax * bz + ay * bw + az * bx,
+  aw * bz + ax * by - ay * bx + az * bw, aw * bw - ax * bx - ay * by - az * bz,
+];
+
+function sampleAt(times, values, time) {
+  let i = times.findIndex((t) => t >= time);
+  if (i < 0) i = times.length - 1;
+  const t = i ? Math.min(1, (time - times[i - 1]) / (times[i] - times[i - 1])) : 0;
+  return [0, 1, 2].map((k) => (i ? values[(i - 1) * 3 + k] * (1 - t) : 0) + values[i * 3 + k] * (i ? t : 1));
+}
+
+/** Leaves only the skeleton and the HERO_MOVES, in place. Returns the moves the model lacks. */
+async function slimMoves(document) {
+  const root = document.getRoot();
+  // The animation graph plays the clips named by path. Bare names are left over from an older system.
+  const sources = new Map(root.listAnimations().filter((a) => a.getName().includes('/')).map((a) => [a.getName().split('/').pop(), a]));
+  const chosen = new Map();
+  for (const [move, names] of Object.entries(HERO_MOVES)) {
+    const source = names.find((name) => sources.has(name)) ?? [...sources.keys()].find((key) => names.some((name) => key.endsWith(`_${name}`)));
+    if (source) chosen.set(sources.get(source), move);
+  }
+  if (!chosen.size) throw new Error('No movement clips.');
+  const exits = clipExits([...chosen.keys()].map((animation) => animation.getName()));
+  for (const animation of root.listAnimations()) {
+    const move = chosen.get(animation);
+    const channels = animation.listChannels();
+    const additive = move === 'land';
+    const track = (bone, path) => channels.find((c) => c.getTargetNode()?.getName() === bone && c.getTargetPath() === path)?.getSampler();
+    const replace = (sampler, values) => sampler.setOutput(document.createAccessor().setType(sampler.getOutput().getType()).setArray(values).setBuffer(root.listBuffers()[0]));
+    const base = move && root.listNodes().find((node) => node.getName() === 'root_motion');
+    if (base) {
+      // The root also turns Source axes into glTF axes. Its children take that over, so clips with and without it can blend.
+      const turn = track('root_motion', 'rotation')?.getOutput().getArray().slice(0, 4) ?? base.getRotation();
+      const [x, y, z, w] = base.getRotation();
+      const axes = multiply([-x, -y, -z, w], turn);
+      const children = new Set(base.listChildren());
+      for (const channel of channels) {
+        const path = channel.getTargetPath();
+        if (!children.has(channel.getTargetNode()) || path === 'scale' || (additive && path === 'rotation')) continue;
+        const values = channel.getSampler().getOutput().getArray().slice();
+        const size = path === 'rotation' ? 4 : 3;
+        for (let i = 0; i < values.length; i += size) {
+          const value = [...values.subarray(i, i + size)];
+          values.set(size === 4 ? multiply(axes, value) : multiply(multiply(axes, [...value, 0]), [-axes[0], -axes[1], -axes[2], axes[3]]).slice(0, 3), i);
+        }
+        replace(channel.getSampler(), values);
+      }
+      const pelvis = track('pelvis', 'translation');
+      const travel = track('root_motion', 'translation');
+      if (pelvis && travel && ![...children].some((node) => node.getName() === 'pelvis')) {
+        // The replay already moves the pawn.
+        const values = pelvis.getOutput().getArray().slice();
+        pelvis.getInput().getArray().forEach((time, i) => {
+          sampleAt(travel.getInput().getArray(), travel.getOutput().getArray(), time).forEach((v, k) => { values[i * 3 + k] -= v; });
+        });
+        replace(pelvis, values);
+      }
+    }
+    // Physics props can keep a baked path that leaves the body behind.
+    const strays = new Set(additive ? [] : channels.filter((channel) => {
+      const node = channel.getTargetNode();
+      if (channel.getTargetPath() !== 'translation' || !node || node === base) return false;
+      const [x, y, z] = node.getTranslation(), values = channel.getSampler().getOutput().getArray();
+      return values.some((_, i) => i % 3 === 0 && Math.hypot(values[i] - x, values[i + 1] - y, values[i + 2] - z) > 5);
+    }).map((channel) => channel.getTargetNode()));
+    for (const channel of channels) {
+      const node = channel.getTargetNode(), path = channel.getTargetPath(), sampler = channel.getSampler();
+      const rest = additive ? { translation: [0, 0, 0], rotation: [0, 0, 0, 1], scale: [1, 1, 1] }[path]
+        : { translation: node.getTranslation(), rotation: node.getRotation(), scale: node.getScale() }[path];
+      const values = sampler.getOutput().getArray();
+      const tolerance = path === 'translation' ? 1e-3 : 1e-4;
+      // The viewer keeps the fingers in their idle grip, and places simulated cloth and carried props itself.
+      let drop = !move || !rest || strays.has(node) || /^root_motion$|^\$cloth|^door_|^jar|IKTARGET|_OFFSET$/.test(node.getName()) || (move !== 'idle' && node.getName().startsWith('finger_'));
+      if (!drop) {
+        drop = true;
+        for (let i = 0; drop && i < values.length; i += rest.length) {
+          const sign = path === 'rotation' && rest.reduce((sum, r, k) => sum + r * values[i + k], 0) < 0 ? -1 : 1;
+          drop = rest.every((r, k) => Math.abs(values[i + k] * sign - r) <= tolerance);
+        }
+      }
+      if (!drop) continue;
+      channel.dispose();
+      sampler.dispose();
+    }
+    if (!move) {
+      animation.dispose();
+      continue;
+    }
+    const exit = exits.get(animation.getName());
+    animation.setName(move).setExtras(exit ? { exit: Number(exit.toFixed(3)) } : {});
+  }
+  for (const item of [...root.listMeshes(), ...root.listSkins(), ...root.listMaterials(), ...root.listTextures()]) item.dispose();
+  await document.transform(resample({ tolerance: 5e-4 }), dedup(), prune({ keepLeaves: true }), meshopt({ encoder: MeshoptEncoder, level: 'high' }));
+  return Object.keys(HERO_MOVES).filter((move) => ![...chosen.values()].includes(move));
 }
 
 /** Exports public/game/objectives/<name>.glb for each of the OBJECTIVE_MODELS, idling. */

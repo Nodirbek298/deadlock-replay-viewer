@@ -120,6 +120,8 @@ The viewer matches projectile IDs to names in the demo's entity and combat log t
 
 `public/game/heroes/<hero id>.glb` contains a skinned hero and its available animation clips. The bundled assets use textures up to 1024 pixels. The viewer preserves opaque parts when drawing through-wall silhouettes. It estimates missing vertex colors for some untextured parts from the portraits. New exports keep more geometry, material maps, secondary bone tracks and matching signature clips. The new texture limit is 2048 pixels for heroes and map color textures. Larger exports can increase download time and graphics memory use.
 
+`public/game/moves/<hero id>.bin` is a gzipped GLB with the hero's movement clips and no meshes: runs, sprints, dashes, jumps, slides, mantles, crouching and landing. These clips also move coats, hair and props. They replace the clips of the same name in the hero's model. A hero without this file keeps the clips in its model.
+
 `public/game/objectives/<name>.glb` holds each objective's model the same way, with its idle animation; Base Guardians, Shrines and Patrons have one per team.
 
 `public/game/troopers/<team>.glb` holds each team's lane trooper the same way, with its idle, run and shooting animations.
@@ -134,7 +136,7 @@ To re-export them after a game update, download `cli-windows-x64.zip` (or the bu
 npm run export-assets -- --game "D:/SteamLibrary/steamapps/common/Deadlock" --cli path/to/Source2Viewer-CLI.exe
 ```
 
-Add `--only map`, `--only heroes`, `--only objectives`, `--only troopers`, `--only icons` or `--only abilities` to export one part, and `--hero <hero id>` to export one hero. The map takes about 15 minutes and the heroes about a minute each. The export needs about 5 GiB of free disk space and up to 8 GiB of free memory.
+Add `--only map`, `--only heroes`, `--only moves`, `--only objectives`, `--only troopers`, `--only icons` or `--only abilities` to export one part, and `--hero <hero id>` to export one hero. The map takes about 15 minutes and the heroes about a minute each. The export needs about 5 GiB of free disk space and up to 8 GiB of free memory.
 
 Disable any mods first: Source2Viewer-CLI loads `game/citadel/addons` when a mod manager has added it to `gameinfo.gi`, so modded models and textures would replace the game's own. The export stops when it finds mods there, unless you pass `--allow-mods`.
 

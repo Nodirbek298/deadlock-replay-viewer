@@ -18,63 +18,10 @@ const anchors: Record<string, string> = {
   unicornunicorn_jacket: 'spine_2',
 };
 
-const hangingCoats = new WeakSet<THREE.BufferGeometry>();
-const coatBone = /^(coat|sleeve)_/;
-
-function bindCoat(scene: THREE.Object3D, animations: THREE.AnimationClip[]) {
-  const jacket = scene.getObjectByName('shivjacket');
-  const root = scene.getObjectByName('coat_0');
-  if (!(jacket instanceof THREE.SkinnedMesh) || !root?.parent || !root.getObjectByName('coat_end')) return;
-  if (animations.some((clip) => clip.tracks.some((track) => coatBone.test(track.name)))) return;
-
-  // Stray weights tie neck vertices to the loose coat and the cuffs to the arms.
-  scene.traverse((mesh) => {
-    if (!(mesh instanceof THREE.SkinnedMesh)) return;
-    const { bones } = mesh.skeleton;
-    const loose = bones.map((bone) => coatBone.test(bone.name));
-    const anchor = bones.findIndex((bone) => bone === (mesh === jacket ? root : root.parent));
-    if (anchor < 0) return;
-    const { skinIndex, skinWeight } = mesh.geometry.attributes;
-    for (let i = 0; i < skinIndex.count; i++) {
-      for (let j = 0; j < 4; j++) {
-        if (skinWeight.getComponent(i, j) && loose[skinIndex.getComponent(i, j)] !== (mesh === jacket)) {
-          skinIndex.setComponent(i, j, anchor);
-        }
-      }
-    }
-  });
-  hangingCoats.add(jacket.geometry);
-}
-
-export function createHangingCoat(model: THREE.Object3D) {
-  const jacket = model.getObjectByName('shivjacket');
-  if (!(jacket instanceof THREE.SkinnedMesh) || !hangingCoats.has(jacket.geometry)) return;
-  const root = model.getObjectByName('coat_0')!;
-  const hem = root.getObjectByName('coat_end')!;
-  const shoulder = root.parent!;
-  const rest = root.quaternion.clone();
-  const rotation = new THREE.Quaternion();
-  const target = new THREE.Vector3();
-  const hanging = hem.getWorldPosition(new THREE.Vector3()).sub(root.getWorldPosition(target)).normalize();
-  const local = hanging.clone().applyQuaternion(shoulder.getWorldQuaternion(rotation).invert());
-  hanging.applyQuaternion(model.getWorldQuaternion(rotation).invert());
-  return {
-    restore() {
-      root.quaternion.copy(rest);
-    },
-    apply(weight: number) {
-      target.copy(hanging).applyQuaternion(model.getWorldQuaternion(rotation));
-      target.applyQuaternion(shoulder.getWorldQuaternion(rotation).invert());
-      root.quaternion.slerp(rotation.setFromUnitVectors(local, target).multiply(rest), weight);
-    },
-  };
-}
-
 // The export includes physics joints at rest but no solver to move them with the body.
 export function bindCloth({ scene, animations }: Pick<GLTF, 'scene' | 'animations'>) {
   if (animations.some((clip) => clip.tracks.some((track) => track.name.startsWith('$cloth')))) return;
   scene.updateMatrixWorld(true);
-  bindCoat(scene, animations);
   scene.traverse((mesh) => {
     if (!(mesh instanceof THREE.SkinnedMesh)) return;
     const { bones } = mesh.skeleton;

@@ -19,6 +19,8 @@ const SPRINT_DELAY = 1.8;
 const DIRECTIONS = ['n', 'nw', 'w', 'sw', 's', 'se', 'e', 'ne'];
 // The rear diagonals of these heroes are named the wrong way round: their planted feet move against the run.
 const REVERSED_DIAGONALS = new Set([20, 58]);
+// Mo & Krill, Ivy and Vyper have left and right swapped in the names of their crouched steps.
+const MIRRORED_CROUCH = new Set([18, 20, 58]);
 
 // Match repeated native phases gradually. A missing frame or a loop boundary must never reverse a stride.
 export function strideOffsets(hero: HeroTrack, duration: number, sampleSeconds: number) {
@@ -122,6 +124,7 @@ export function createLocomotion(hero: HeroTrack, sampleSeconds: number, actions
   const crouch = actions.get('crouch');
   const compass = (gait: string) => {
     const clips = DIRECTIONS.map((dir) => actions.get(`${gait}_${dir}`));
+    if (gait === 'crouch') return MIRRORED_CROUCH.has(hero.heroId) ? clips.map((_, k) => clips[(8 - k) % 8]) : clips;
     if (REVERSED_DIAGONALS.has(hero.heroId)) [clips[3], clips[5]] = [clips[5], clips[3]];
     return clips;
   };

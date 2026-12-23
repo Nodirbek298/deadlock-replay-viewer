@@ -14,7 +14,7 @@ import { createWeaponMotion } from '../src/animation/weapon.ts';
 import { prepareHeroMaterial } from '../src/viewer/heroModel.ts';
 import { createEquipment, meshGroupBit } from '../src/viewer/equipment.ts';
 import { heroTimeline } from '../src/replay/timeline.ts';
-import { CHANNEL, DASH, LIGHT_MELEE, MELEE, MELEE_LUNGE, MELEE_WINDUP, ON_GROUND, PARRY, RELOAD, RELOAD_STEP, SLIDE, WINDUP, ZIPLINE } from '../src/replay/types.ts';
+import { CHANNEL, DASH, DUCKED, LIGHT_MELEE, MELEE, MELEE_LUNGE, MELEE_WINDUP, ON_GROUND, PARRY, RELOAD, RELOAD_STEP, SLIDE, WINDUP, ZIPLINE } from '../src/replay/types.ts';
 import type { HeroTrack, Replay } from '../src/replay/types.ts';
 
 const directory = new URL('../public/game/heroes/', import.meta.url);
@@ -377,7 +377,9 @@ export async function checkModels(runner: HeroTrack) {
     const ankles = ['ankle_L', 'ankle_R'].map((name) => scene.getObjectByName(name)!);
     const feet = ankles.map(() => new THREE.Vector3());
     const lastFeet = ankles.map(() => new THREE.Vector3());
-    for (let d = 0; d < 8; d++) {
+    for (let step = 0; step < 16; step++) {
+      const d = step % 8;
+      hero.moves[0] = step < 8 ? ON_GROUND : ON_GROUND | DUCKED;
       const travel = new THREE.Vector3();
       const angle = d * Math.PI / 4;
       motion[1] = 300 * Math.cos(angle);
@@ -391,16 +393,16 @@ export async function checkModels(runner: HeroTrack) {
         if (frame) assert.ok(previous.distanceTo(position) < 0.4, `${file} broken stride, direction ${d}`);
         if (head) assert.ok(head.getWorldPosition(top).y > position.y, `${file} inverted pose, direction ${d}`);
         previous.copy(position);
-        if (d === 3 || d === 5) {
+        if (d % 4) {
           ankles.forEach((bone, i) => bone.getWorldPosition(feet[i]));
           const planted = feet[0].y < feet[1].y ? 0 : 1;
           if (frame) travel.add(lastFeet[planted]).sub(feet[planted]);
           feet.forEach((foot, i) => lastFeet[i].copy(foot));
         }
       }
-      // Hovering rigs have no measurable planted-foot travel.
-      if (Math.hypot(travel.x, travel.z) > 0.5) {
-        assert.ok(travel.z < 0 && travel.x * motion[2] > 0, `${file} wrong rear diagonal ${d}`);
+      // Hovering rigs and low shuffles have no clear planted-foot travel.
+      if (Math.hypot(travel.x, travel.z) > 1) {
+        assert.ok(travel.x * motion[2] > 0 && (d % 2 === 0 || travel.z * motion[1] > 0), `${file} steps the wrong way, direction ${step}`);
       }
     }
     const weapon = createWeaponMotion(scene);

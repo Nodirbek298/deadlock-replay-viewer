@@ -102,11 +102,11 @@ export function checkCloth(gltf: GLTF) {
     return stretched;
   };
 
-  for (const name of ['air', 'zipline', 'slide', 'sprint_n', 'dash', 'jump', 'run_n', 'run_ne', 'run_e', 'run_se', 'run_s', 'run_sw', 'run_w', 'run_nw']) {
+  for (const name of ['air', 'zipline', 'slide', 'sprint', 'dash', 'jump', 'run_n', 'run_ne', 'run_e', 'run_se', 'run_s', 'run_sw', 'run_w', 'run_nw']) {
     const clip = prepareClip(animations.find((c) => c.name === name)!);
     mixer.clipAction(clip).play();
     // The previous 60 samples missed both the sprint knee lift and a diagonal hem crossing.
-    const frames = name === 'run_ne' || name === 'run_sw' ? 240 : ['sprint_n', 'run_n', 'run_e'].includes(name) ? 180 : 60;
+    const frames = name === 'run_ne' || name === 'run_sw' ? 240 : ['sprint', 'run_n', 'run_e'].includes(name) ? 180 : 60;
     const limit = name === 'air' || name === 'zipline' ? 2 : name === 'run_sw' ? 5 : 4;
     let stretched = 0;
     for (let i = 0; i < frames; i++) {

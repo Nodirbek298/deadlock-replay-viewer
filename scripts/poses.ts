@@ -149,7 +149,7 @@ async function checkMoves(runner: HeroTrack) {
         bottom = Math.min(bottom, part.getVertexPosition(j, vertex).applyMatrix4(part.matrixWorld).y);
       }
     }
-    assert.ok(bottom > -0.25 && bottom < 0.8, `roll at ${bottom}m from the ground at ${i}`);
+    assert.ok(bottom > -0.25 && bottom < (i < 30 ? 1 : 0.5), `roll at ${bottom}m from the ground at ${i}`);
   }
   const ankle = () => point('ankle_R').y - point('pelvis').y;
   sample(214);

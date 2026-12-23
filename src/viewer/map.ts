@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { DRACOLoader } from 'three/addons/loaders/DRACOLoader.js';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 
+import { loadAsset } from './assets.ts';
 import { applyLamps, lampField } from './lighting.ts';
 import { applySnow, snowExposure } from './snow.ts';
 
@@ -369,9 +370,7 @@ export function mapMeshes(scene: THREE.Object3D) {
 /** The exported map in replay coordinates, or null if it cannot be loaded. */
 export async function loadMap(): Promise<THREE.Object3D | null> {
   try {
-    const response = await fetch(MAP_URL);
-    if (!response.ok) throw new Error(`${MAP_URL}: HTTP ${response.status}`);
-    const { scene } = await loader.parseAsync(await response.arrayBuffer(), '');
+    const { scene } = await loader.parseAsync(await loadAsset(MAP_URL), '');
     const meshes = mapMeshes(scene);
     scene.userData.lamps = lampField(meshes);
     if (meshes.some((mesh) => /winter_christmas_tree/.test((mesh.material as THREE.Material).name))) {

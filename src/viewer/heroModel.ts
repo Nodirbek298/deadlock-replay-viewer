@@ -5,6 +5,7 @@ import type { GLTF } from 'three/addons/loaders/GLTFLoader.js';
 import { clone } from 'three/addons/utils/SkeletonUtils.js';
 
 import { bindCloth, createClothCollision } from '../animation/cloth.ts';
+import { loadAsset } from './assets.ts';
 import { applyLamps } from './lighting.ts';
 import { createEquipment } from './equipment.ts';
 import { heroAnimator, OVERLAY_WEIGHT } from '../animation/animator.ts';
@@ -72,17 +73,18 @@ export const HERO_ORDER = 2;
 /** Movement clips, a gzipped GLB without meshes. Heroes that have none keep the clips of their model. */
 async function loadMoves(url: string) {
   try {
-    const { body, ok } = await fetch(url);
-    if (!ok || !body) return [];
-    const bytes = await new Response(body.pipeThrough(new DecompressionStream('gzip'))).arrayBuffer();
+    const { body } = new Response(await loadAsset(url));
+    const bytes = await new Response(body!.pipeThrough(new DecompressionStream('gzip'))).arrayBuffer();
     return (await loader.parseAsync(bytes, '')).animations;
   } catch {
     return [];
   }
 }
 
+const loadModel = async (url: string) => loader.parseAsync(await loadAsset(url), '');
+
 async function loadHero(url: string) {
-  const [gltf, moves] = await Promise.all([loader.loadAsync(url), loadMoves(url.replace('/heroes/', '/moves/').replace('.glb', '.bin'))]);
+  const [gltf, moves] = await Promise.all([loadModel(url), loadMoves(url.replace('/heroes/', '/moves/').replace('.glb', '.bin'))]);
   mergeMoves(gltf, moves);
   bindCloth(gltf);
   return gltf;
@@ -90,7 +92,7 @@ async function loadHero(url: string) {
 
 /** Written by scripts/export-assets.mjs: meters, Y up, facing +Z. */
 function load(url: string) {
-  if (!loaded.has(url)) loaded.set(url, (url.startsWith('game/heroes/') ? loadHero(url) : loader.loadAsync(url)).catch(() => null));
+  if (!loaded.has(url)) loaded.set(url, (url.startsWith('game/heroes/') ? loadHero(url) : loadModel(url)).catch(() => null));
   return loaded.get(url)!;
 }
 

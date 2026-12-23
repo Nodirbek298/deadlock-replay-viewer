@@ -57,6 +57,7 @@ import { checkModifiers } from './modifierCheck.ts';
 import { checkObjectives } from './objectiveCheck.ts';
 import { checkPulses, checkPulseEffects } from './pulseCheck.ts';
 import { checkPickups } from './pickupCheck.ts';
+import { checkAssets } from './assetCheck.ts';
 import { checkUpgrades } from './upgradeCheck.ts';
 import { checkKillData } from './killDataCheck.ts';
 import { checkHeroStats, checkInvestment } from './heroStatsCheck.ts';
@@ -202,6 +203,7 @@ prepareMapMesh(asphalt);
 assert.ok(asphalt.geometry.attributes.color.getX(2) > 0.6);
 assert.equal(asphalt.geometry.attributes.color.getX(0), 1);
 console.log('map materials ok');
+await checkAssets();
 
 const state = {} as HeroState;
 

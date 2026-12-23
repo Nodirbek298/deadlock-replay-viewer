@@ -1,0 +1,48 @@
+import assert from 'node:assert/strict';
+import { Entity } from '@deademx/deadlock';
+
+import { libraryGetField, untilUpdate } from '../src/replay/fastFields.ts';
+
+interface Internals {
+  getField(name: string): unknown;
+  applyFromExtractor(extractor: { applyTo(entity: unknown): void }): void;
+  applyFromBatch(batch: { ids: number[]; values: unknown[] }): void;
+}
+const prototype = Entity.prototype as unknown as Internals;
+
+export function checkFieldCache() {
+  let health = 100;
+  let reads = 0;
+  const derived = untilUpdate(() => (reads++, health));
+  const other = untilUpdate(() => undefined);
+  const entity = Object.create(Entity.prototype) as Entity & Internals;
+  entity.applyFromBatch({ ids: [], values: [] });
+  assert.deepEqual([derived(entity), derived(entity), other(entity), reads], [100, 100, undefined, 1]);
+  entity.applyFromExtractor({ applyTo: () => { health = 50; } });
+  assert.deepEqual([derived(entity), reads], [50, 2], 'an update drops what was kept');
+  const plain = { getField: () => 1 } as unknown as Entity;
+  assert.deepEqual([derived(plain), derived(plain), reads], [50, 50, 4], 'nothing is kept without update notices');
+  console.log('field cache ok');
+}
+
+/** Compares a sample of the field reads made by `run` with the library's own reader. */
+export async function compareFieldReads<T>(run: () => Promise<T>) {
+  const { getField } = prototype;
+  let reads = 0;
+  let compared = 0;
+  prototype.getField = function (name) {
+    const value = getField.call(this, name);
+    if (reads++ % 499 === 0) {
+      assert.deepEqual(value, (libraryGetField as typeof getField).call(this, name), name);
+      compared++;
+    }
+    return value;
+  };
+  try {
+    const result = await run();
+    assert.ok(compared > 1000);
+    return result;
+  } finally {
+    prototype.getField = getField;
+  }
+}

@@ -58,6 +58,7 @@ import { checkObjectives } from './objectiveCheck.ts';
 import { checkPulses, checkPulseEffects } from './pulseCheck.ts';
 import { checkPickups } from './pickupCheck.ts';
 import { checkAssets } from './assetCheck.ts';
+import { checkFieldCache, compareFieldReads } from './fieldCheck.ts';
 import { checkUpgrades } from './upgradeCheck.ts';
 import { checkKillData } from './killDataCheck.ts';
 import { checkHeroStats, checkInvestment } from './heroStatsCheck.ts';
@@ -204,6 +205,7 @@ assert.ok(asphalt.geometry.attributes.color.getX(2) > 0.6);
 assert.equal(asphalt.geometry.attributes.color.getX(0), 1);
 console.log('map materials ok');
 await checkAssets();
+checkFieldCache();
 
 const state = {} as HeroState;
 
@@ -947,7 +949,7 @@ console.log('combat effects ok');
 const demoPath = process.argv[2];
 if (demoPath) {
   const started = performance.now();
-  const replay = await deademParser.parse(await openAsBlob(demoPath), () => {});
+  const replay = await compareFieldReads(async () => deademParser.parse(await openAsBlob(demoPath), () => {}));
   const seconds = ((performance.now() - started) / 1000).toFixed(1);
 
   const { lastTick } = new Playback(replay);

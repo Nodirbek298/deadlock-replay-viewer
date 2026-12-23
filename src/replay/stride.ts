@@ -3,18 +3,21 @@ import type { Entity } from '@deademx/deadlock';
 const controller = 'CBodyComponent.m_animationController.';
 const slots = Array.from({ length: 32 }, (_, i) =>
   `${controller}m_SerializePoseRecipeAG2Slots.${String(i).padStart(4, '0')}.m_topology`);
+const VERSION = `${controller}m_nSerializePoseRecipeVersionAG2`;
+const ACTIVE_SLOT = `${controller}m_nSerializePoseRecipeAG2ActiveSlot`;
+const DYNAMIC = `${controller}m_SerializePoseRecipeAG2Dynamic`;
 
 // Only accept v3 paired clip samples with the same 16-bit phase and a current server tick.
 export function recordedStride(pawn: Entity, tick: number | null): number {
-  if (tick === null || pawn.getField(controller + 'm_nSerializePoseRecipeVersionAG2') !== 3) return 0;
-  const slot = pawn.getField<number>(controller + 'm_nSerializePoseRecipeAG2ActiveSlot');
+  if (tick === null || pawn.getField(VERSION) !== 3) return 0;
+  const slot = pawn.getField<number>(ACTIVE_SLOT);
   if (slot === undefined || !slots[slot]) return 0;
   const topology = pawn.getField<Uint8Array>(slots[slot]);
   if (!topology || topology.length < 3) return 0;
   const width = topology[0] & 15;
   const header = topology[0] | (topology[1] << 8) | (topology[2] << 16);
   if (width < 2 || width > 5 || ((header >>> (4 + width)) & 255) !== 0x11) return 0;
-  const data = pawn.getField<number[]>(controller + 'm_SerializePoseRecipeAG2Dynamic');
+  const data = pawn.getField<number[]>(DYNAMIC);
   if (!data || data.length < 10) return 0;
   const stamp = data[0] | (data[1] << 8) | (data[2] << 16) | (data[3] << 24);
   if (stamp !== tick) return 0;

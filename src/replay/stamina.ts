@@ -4,15 +4,16 @@ import { lastAtOrBefore } from './timeline.ts';
 import { DASH } from './types.ts';
 import type { HeroTrack, StaminaState } from './types.ts';
 
-const RESOURCE = 'm_CCitadelAbilityComponent.m_ResourceStamina.';
+const LATCH_TIME = 'm_CCitadelAbilityComponent.m_ResourceStamina.m_flLatchTime';
+const LATCH_VALUE = 'm_CCitadelAbilityComponent.m_ResourceStamina.m_flLatchValue';
 
 export function staminaTrack() {
   const samples: { tick: number; value: number; age: number }[] = [];
   let lastTime: number | undefined;
 
   function record(pawn: Entity, tick: number, now: number, interval: number) {
-    const time = pawn.getField<number>(RESOURCE + 'm_flLatchTime');
-    const value = pawn.getField<number>(RESOURCE + 'm_flLatchValue');
+    const time = pawn.getField<number>(LATCH_TIME);
+    const value = pawn.getField<number>(LATCH_VALUE);
     if (time === undefined || value === undefined || !(interval > 0) || !Number.isFinite(time + value) || value < 0) return;
     if (time === lastTime && value === samples.at(-1)?.value) return;
     lastTime = time;

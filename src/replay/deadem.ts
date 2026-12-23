@@ -2,6 +2,7 @@ import { InterceptorStage, Logger, MessagePacketType, Parser, ParserConfiguratio
 import type { CModifierTableEntry } from '@deademx/deadlock/proto';
 import type { Entity } from '@deademx/deadlock';
 
+import { untilUpdate } from './fastFields.ts';
 import { abilityId, abilityIndex, isGun } from './ability.ts';
 import { HERO_NAMES } from './heroNames.ts';
 import { heroStats, inventorySlots, shopInvestments } from './heroStats.ts';
@@ -152,6 +153,7 @@ const AXES = ['X', 'Y', 'Z'].map((axis) => [`${ORIGIN}.m_cell${axis}`, `${ORIGIN
 // The origin is networked as a 512-unit cell index (64 is world zero) plus an offset.
 const coord = (entity: Entity, axis: number) =>
   (entity.getField<number>(AXES[axis][0])! - 64) * 512 + entity.getField<number>(AXES[axis][1])!;
+const position = untilUpdate((entity): [number, number, number] => [coord(entity, 0), coord(entity, 1), coord(entity, 2)]);
 
 function incomingYaw(source: Entity | null, target: Entity | null, { x, y, z }: { x: number; y: number; z: number }) {
   if (!source?.active || !target?.active) return;
@@ -204,21 +206,42 @@ function activeItemSlot(slot: number | undefined) {
   return slot === 8 || slot === 10 || slot === 12 || slot === 14;
 }
 
-function abilityCooldown(ability: Entity) {
+const vitals = untilUpdate((unit) => ({
+  life: unit.getField<number>('m_lifeState'),
+  health: unit.getField<number>('m_iHealth'),
+  maxHealth: unit.getField<number>('m_iMaxHealth'),
+  yaw: unit.getField<ArrayLike<number>>(ROTATION)?.[1],
+}));
+
+const dropState = untilUpdate((drop) => ({
+  shown: !!drop.getField('m_bActive') && !((drop.getField<number>('m_fEffects') ?? 0) & EF_NODRAW),
+  frame: drop.getField<number>('m_ubInterpolationFrame'),
+}));
+
+const abilityState = untilUpdate((ability) => ({
+  id: ability.getField<number>('m_nSubclassID'),
+  slot: ability.getField<number>('m_eAbilitySlot'),
+  rank: ability.getField<number>('m_nUpgradeInfo'),
+  charges: ability.getField<number>('m_iRemainingCharges'),
+  rechargeStart: ability.getField<number>('m_flChargeRechargeStart'),
+  rechargeEnd: ability.getField<number>('m_flChargeRechargeEnd') ?? 0,
+}));
+
+const abilityCooldown = untilUpdate((ability) => {
   let end = ability.getField<number>('m_flCooldownEnd');
   let start = ability.getField<number>('m_flCooldownStart');
   if (end === undefined || start === undefined) return;
-  const recharge = ability.getField<number>('m_flChargeRechargeEnd') ?? 0;
-  if (recharge > end && ability.getField('m_iRemainingCharges') === 0) {
-    start = ability.getField<number>('m_flChargeRechargeStart') ?? start;
-    end = recharge;
+  const { charges, rechargeStart, rechargeEnd } = abilityState(ability);
+  if (rechargeEnd > end && charges === 0) {
+    start = rechargeStart ?? start;
+    end = rechargeEnd;
   }
   if (!Number.isFinite(end) || !Number.isFinite(start)) return;
   return { start, end };
-}
+});
 
 export function recordCooldown(timers: Record<number, Cooldown[]>, ability: Entity, tick: number, now: number, interval: number) {
-  const id = ability.getField<number>('m_nSubclassID');
+  const { id } = abilityState(ability);
   if (!id || !(interval > 0)) return;
   const window = abilityCooldown(ability);
   if (!window) return;
@@ -238,7 +261,7 @@ export function recordUltimate(history: UltimateState[], controller: Entity, abi
   tick: number, now: number, interval: number) {
   if (!(interval > 0) || !Number.isFinite(now)) return;
   // Controller updates lag the live slot by several ticks, but survive a missing pawn.
-  const rank = ability?.getField<number>('m_nUpgradeInfo');
+  const rank = ability && abilityState(ability).rank;
   const trained = rank === undefined ? controller.getField<boolean>('m_PlayerDataGlobal.m_bUltimateTrained') : !!(rank & 0x10000);
   if (trained === undefined) return;
   const previous = history.at(-1);
@@ -317,7 +340,7 @@ function recordUpgrade(slot: Signature, controller: Entity, tick: number, info?:
 }
 
 function recordSignature(track: TrackBuilder, index: number, ability: Entity, tick: number, now: number, interval: number) {
-  const id = ability.getField<number>('m_nSubclassID');
+  const { id, charges: count, rechargeStart: start = NaN, rechargeEnd: end } = abilityState(ability);
   if (!id) return;
   const primary = track.signatures[index] ??= { id };
   if (id === primary.id) track.primaryHandles[index] = ability.handle;
@@ -325,12 +348,9 @@ function recordSignature(track: TrackBuilder, index: number, ability: Entity, ti
     (primary.changes ??= []).push({ tick, id });
   }
 
-  const count = ability.getField<number>('m_iRemainingCharges');
   if (count === undefined || !Number.isInteger(count) || count < 0 || !(interval > 0)) return;
-  const end = ability.getField<number>('m_flChargeRechargeEnd') ?? 0;
   const previous = track.charges[id]?.at(-1);
   if (!previous && !count && end <= now) return;
-  const start = ability.getField<number>('m_flChargeRechargeStart') ?? NaN;
   const active = end > now && end > start && Number.isFinite(end - start);
   const ready = active ? tick + (end - now) / interval : tick;
   const duration = active ? (end - start) / interval : 0;
@@ -438,7 +458,6 @@ export const deademParser: ReplayParser = {
     let tick = 0;
 
     let projectileClasses: string[] = [];
-    const position = (entity: Entity): [number, number, number] => [coord(entity, 0), coord(entity, 1), coord(entity, 2)];
 
     const trackTarget = (unit: Entity, bounds = unit.getField<ArrayLike<number>>('m_Collision.m_vecMaxs')) => {
       const existing = liveTargets.get(unit.handle);
@@ -460,7 +479,7 @@ export const deademParser: ReplayParser = {
     };
 
     const updateObjective = (objective: Objective, entity: Entity) => {
-      const yaw = entity.getField<ArrayLike<number>>(ROTATION)?.[1];
+      const { yaw } = vitals(entity);
       if (yaw !== undefined && Number.isFinite(yaw) && yaw !== (objective.turns?.at(-1)?.yaw ?? objective.yaw)) {
         (objective.turns ??= []).push({ tick, yaw });
       }
@@ -485,8 +504,7 @@ export const deademParser: ReplayParser = {
       for (const entity of demo.getEntitiesByClassNameIterator('CNPC_Trooper')) {
         let live = liveUnits.get(entity.index);
         if (!entity.active && !live) continue;
-        const life = entity.getField<number>('m_lifeState');
-        const health = entity.getField<number>('m_iHealth');
+        const { life, health, maxHealth, yaw = 0 } = vitals(entity);
         if (life === undefined || health === undefined) continue;
         if (!entity.active || life !== 0 || health <= 0) {
           if (live?.unit.handle === entity.handle) {
@@ -495,7 +513,7 @@ export const deademParser: ReplayParser = {
           }
           continue;
         }
-        const x = coord(entity, 0), y = coord(entity, 1), z = coord(entity, 2);
+        const [x, y, z] = position(entity);
         if (live) {
           const last = live.pos.length - 4;
           const dx = x - live.pos[last], dy = y - live.pos[last + 1];
@@ -505,14 +523,13 @@ export const deademParser: ReplayParser = {
           }
         }
         if (!live) {
-          const maxHealth = entity.getField<number>('m_iMaxHealth');
           const team = toTeam(entity.getField('m_iTeamNum'));
           live = { unit: { handle: entity.handle, team, maxHealth, start: n, pos: new Int16Array() }, pos: [], health: [] };
           liveUnits.set(entity.index, live);
           units.push(live.unit);
         }
         live.health.push(health);
-        live.pos.push(x, y, z, entity.getField<number[]>(ROTATION)?.[1] ?? 0);
+        live.pos.push(x, y, z, yaw);
       }
       // Every live unit adds one health sample per tick, including when standing still.
       for (const [index, live] of liveUnits) if (live.unit.start + live.health.length <= n) endUnit(index, live);
@@ -697,8 +714,8 @@ export const deademParser: ReplayParser = {
       activeDrops.clear();
       for (const [name, kind] of PICKUP_DROPS) {
         for (const entity of demo.getEntitiesByClassNameIterator(name)) {
-          if (!entity.active || !entity.getField('m_bActive') || ((entity.getField<number>('m_fEffects') ?? 0) & EF_NODRAW)) continue;
-          const frame = entity.getField<number>('m_ubInterpolationFrame');
+          const { shown, frame } = dropState(entity);
+          if (!entity.active || !shown) continue;
           let drop = drops.get(entity.handle);
           if (!drop || frame !== drop.frame) {
             // Trooper heals and statue rewards share these classes, but spawn away from the fixed pads.
@@ -982,7 +999,7 @@ export const deademParser: ReplayParser = {
           if (!ability) continue;
           if (ability.class.name === 'CCitadel_Ability_Jump' && track.health[n] && !(moves & (ON_GROUND | ZIPLINE | MANTLE))
             && track.airJump(ability, n)) track.airJumps.push(n);
-          const slot = ability.getField<number>('m_eAbilitySlot');
+          const { slot, rank } = abilityState(ability);
           if (slot === 42 && findWeapon) weapon = ability;
           if (slot === 6) ultimate = ability;
           const signature = slot !== undefined && slot >= 0 && slot <= 7;
@@ -997,7 +1014,6 @@ export const deademParser: ReplayParser = {
             if (slot % 2 === 0) {
               const index = slot / 2;
               recordSignature(track, index, ability, tick, now, interval);
-              const rank = ability.getField<number>('m_nUpgradeInfo');
               if (rank !== undefined) {
                 const bit = 1 << index;
                 track.knownSlots |= bit;
@@ -1392,10 +1408,9 @@ export const deademParser: ReplayParser = {
         }
         const unit = demo.getEntityByHandle(handle);
         const prev = target.states.at(-1);
-        const health = unit?.getField<number>('m_iHealth') ?? 0;
-        const maxHealth = unit?.getField<number>('m_iMaxHealth') ?? 0;
+        const { life, health = 0, maxHealth = 0 } = unit ? vitals(unit) : {};
         const objective = liveObjectives.get(handle);
-        const dead = health <= 0 || unit?.getField('m_lifeState') || (objective?.kind === 'Shrine' && unit?.getField('m_bDestroyed'));
+        const dead = health <= 0 || life || (objective?.kind === 'Shrine' && unit?.getField('m_bDestroyed'));
         if (!unit?.active || dead || maxHealth <= 1 || objective?.destroyedTick != null) {
           if (objective) {
             if (unit?.active && dead) objective.destroyedTick ??= tick;
@@ -1409,7 +1424,7 @@ export const deademParser: ReplayParser = {
         if (objective) updateObjective(objective, unit);
         const changed = !prev || prev.health !== health || prev.maxHealth !== maxHealth || (persistent && tick === lastHit);
         if (!changed && (!persistent || objective)) continue;
-        const x = coord(unit, 0), y = coord(unit, 1), z = coord(unit, 2);
+        const [x, y, z] = position(unit);
         if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(z)) continue;
         if (!prev && persistent && !objective) neutrals.push(target);
         if (changed || x !== prev.x || y !== prev.y || z !== prev.z) {

@@ -9,7 +9,8 @@ import { applyLamps } from './lighting.ts';
 import { createEquipment } from './equipment.ts';
 import { heroAnimator, OVERLAY_WEIGHT } from '../animation/animator.ts';
 import { needsFall, prepareClip, REFERENCE_RIG, sharedClips } from '../animation/clips.ts';
-import type { HeroPose } from '../replay/timeline.ts';
+import { createTrooperMotion } from '../animation/trooper.ts';
+import type { HeroPose, TrooperAttack } from '../replay/timeline.ts';
 import { MANTLE, ON_GROUND, ZIPLINE } from '../replay/types.ts';
 import type { HeroTrack, Team } from '../replay/types.ts';
 
@@ -80,16 +81,34 @@ function load(url: string) {
 /** Wraps a glTF model, which is in meters with Y up, so it stands in Source units facing +X. */
 function toSource(model: THREE.Object3D, scale: number) {
   // glTF (x, y, z) is Source (y, z, x) in meters.
-  const units = scale / 0.0254;
   const object = new THREE.Group().add(model);
-  object.matrixAutoUpdate = false;
-  object.matrix.set(0, 0, units, 0, units, 0, 0, 0, 0, units, 0, 0, 0, 0, 0, 1);
+  // Attachments need the current parent transform before the renderer traverses the scene.
+  object.quaternion.set(0.5, 0.5, 0.5, 0.5);
+  object.scale.setScalar(scale / 0.0254);
   return object;
 }
 
 export interface ObjectiveModel {
   object: THREE.Object3D;
-  animate(seconds: number): void;
+  animate(seconds: number, mask?: number): void;
+}
+
+export function patronMeshes(model: THREE.Object3D) {
+  const beams: { mesh: THREE.Mesh; bit: number }[] = [];
+  const standard: THREE.Mesh[] = [], alternate: THREE.Mesh[] = [];
+  model.traverse(object => {
+    if (!(object instanceof THREE.Mesh)) return;
+    const beam = /^patron_amberpatron_amber_beam([1-4])_model/.exec(object.name);
+    if (beam) beams.push({ mesh: object, bit: 1 << Number(beam[1]) });
+    if (object.name.startsWith('patron_sapphirebase_model')) standard.push(object);
+    if (object.name.startsWith('patron_sapphirephase3_model')) alternate.push(object);
+  });
+  return (mask = 1) => {
+    for (const { mesh, bit } of beams) mesh.visible = !!(mask & bit);
+    const switched = alternate.length > 0 && mask === 2;
+    for (const mesh of standard) mesh.visible = !switched;
+    for (const mesh of alternate) mesh.visible = switched;
+  };
 }
 
 /** An objective's model, written by scripts/export-assets.mjs to game/objectives/, playing its idle clip if it has one. */
@@ -99,11 +118,13 @@ export async function createObjectiveModel(name: string): Promise<ObjectiveModel
   const model = clone(gltf.scene);
   shareSkeletons(model);
   fitBounds(model, OBJECTIVE_SLACK);
+  const parts = name.startsWith('patron_') ? patronMeshes(model) : undefined;
+  parts?.();
   model.traverse((object) => {
     if (!(object instanceof THREE.Mesh)) return;
-    const material = object.material as THREE.MeshStandardMaterial;
-    const cloak = material.name === 'patron_amber_coat';
+    const cloak = object.material.name === 'patron_amber_coat';
     if (cloak) {
+      const material = object.material = (object.material as THREE.MeshStandardMaterial).clone();
       material.alphaTest = 0;
       material.transparent = true;
       material.depthWrite = false;
@@ -126,7 +147,13 @@ export async function createObjectiveModel(name: string): Promise<ObjectiveModel
   const mixer = new THREE.AnimationMixer(model);
   const idle = gltf.animations.find((clip) => clip.name === 'idle');
   if (idle) mixer.clipAction(idle).play();
-  return { object: toSource(model, 1), animate: (seconds) => mixer.setTime(seconds) };
+  return {
+    object: toSource(model, 1),
+    animate(seconds, mask) {
+      parts?.(mask);
+      mixer.setTime(seconds);
+    },
+  };
 }
 
 const contact = new THREE.PlaneGeometry(2, 2, 12, 12);
@@ -272,6 +299,7 @@ export function heroLens(lamps?: THREE.IUniform<THREE.Data3DTexture | null>) {
 
 export interface HeroModel {
   lens?: ReturnType<typeof heroLens>;
+  head?: THREE.Object3D;
   hand?: THREE.Object3D;
   muzzle?: THREE.Object3D;
   rearExtent: number;
@@ -323,7 +351,7 @@ export async function createHeroModel(hero: HeroTrack, sampleSeconds: number, sc
   const muzzle = weaponMuzzle(model, hero.heroId);
   const bow = model.getObjectByName('crossbow_muzzle_fx');
   const heroModel: HeroModel = {
-    object, lens, hand: model.getObjectByName('hand_R'), rearExtent: -bounds.min.z / 0.0254,
+    object, lens, head: model.getObjectByName('head'), hand: model.getObjectByName('hand_R'), rearExtent: -bounds.min.z / 0.0254,
     muzzle,
     animate(pose, view) {
       heroModel.muzzle = pose.alternateForm ? bow : muzzle;
@@ -344,7 +372,8 @@ export async function createHeroModel(hero: HeroTrack, sampleSeconds: number, sc
 
 export interface TrooperModel {
   object: THREE.Object3D;
-  animate(speed: number, sinceShot: number, seconds: number, stride: number, death: number): void;
+  muzzle?: THREE.Object3D;
+  animate(speed: number, attack: TrooperAttack, seconds: number, stride: number, death: number): void;
 }
 
 /** Makes lane troopers of this team, written by scripts/export-assets.mjs to game/troopers/. */
@@ -378,10 +407,17 @@ export function createTrooperModel(gltf: GLTF): TrooperModel {
   const run = action('run')?.play();
   const shoot = action('shoot')?.play();
   const recoil = shoot?.blendMode === THREE.AdditiveAnimationBlendMode ? 1 : OVERLAY_WEIGHT;
+  const motion = createTrooperMotion(model);
   return {
     object: toSource(model, 1.1),
-    animate(speed, sinceShot, seconds, stride, death) {
-      if (spine && bent) spine.quaternion.copy(upright);
+    muzzle: motion?.muzzle,
+    animate(speed, attack, seconds, stride, death) {
+      motion?.restore();
+      const { sinceShot } = attack;
+      if (bent) {
+        spine?.quaternion.copy(upright);
+        model.rotation.x = model.position.y = 0;
+      }
       const alive = 1 - THREE.MathUtils.smoothstep(death, 0, 0.2);
       const running = THREE.MathUtils.smoothstep(speed, 30, 100) * alive;
       if (idle) {
@@ -394,10 +430,11 @@ export function createTrooperModel(gltf: GLTF): TrooperModel {
       }
       if (shoot) {
         shoot.enabled = alive > 0 && sinceShot < shoot.getClip().duration;
-        shoot.weight = alive * recoil;
+        shoot.weight = alive * recoil * 0.3 * attack.aim;
         shoot.time = Math.min(sinceShot, shoot.getClip().duration);
       }
       mixer.update(0);
+      if (!death) motion?.apply(attack);
       if (!death && !bent) return;
       bent = death > 0;
       const fall = THREE.MathUtils.smoothstep(death, 0, 0.66);

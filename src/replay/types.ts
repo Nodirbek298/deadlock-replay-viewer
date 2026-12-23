@@ -7,6 +7,11 @@ export interface Cooldown {
   duration: number;
 }
 
+export interface ReloadState extends Cooldown {
+  /** Reload progress is held until this tick. */
+  resume: number;
+}
+
 export interface ChargeState extends Cooldown {
   count: number;
 }
@@ -35,12 +40,36 @@ export interface Zoom {
   bias: number;
 }
 
+export interface StaminaState {
+  tick: number;
+  value: number;
+  max: number;
+  /** Ticks per pip, only for a verified refill interval. */
+  period?: number;
+  delayed?: boolean;
+  until?: number;
+}
+
+export interface ItemTransaction {
+  tick: number;
+  hero: number;
+  item: string;
+  sell: boolean;
+  quickbuy: boolean;
+  /** Signed soul change when a single payment matches the transaction. */
+  delta?: number;
+}
+
 export interface HeroStats {
   tick: number;
   /** Boons shown on the HUD, starting at zero. */
   level: number;
   regen?: number;
   capacity?: number;
+  abilityPoints?: number;
+  inventorySlots?: number;
+  /** Shop category bonuses, excluding hero levels, individual item effects and temporary buffs. */
+  investment?: { weapon: number; vitality: number; spirit: number };
   /** Carried items in inventory order, keyed by internal name. */
   items: string[];
 }
@@ -50,6 +79,8 @@ export interface Signature {
   name?: string;
   /** Slot changes in replay ticks, including returns to the primary ID. */
   changes?: { tick: number; id: number; name?: string }[];
+  /** Primary ability rank, from 0 when learned through 3 upgrades, including refunds. */
+  upgrades?: { tick: number; rank: number }[];
 }
 
 export interface HeroTrack {
@@ -69,6 +100,7 @@ export interface HeroTrack {
   zoom?: Zoom[];
   camera?: CameraTrack;
   stats?: HeroStats[];
+  stamina?: StaminaState[];
   /** Body yaw, forward speed, leftward speed and accumulated stride time per sample. */
   motion: Float32Array;
   /** Agreement between two native animation tracks, in 1/65536 cycles. Zero means unavailable. */
@@ -76,6 +108,8 @@ export interface HeroTrack {
   /** 0 while dead or not yet spawned. */
   health: Uint16Array;
   maxHealth: Uint16Array;
+  /** Pending Bloodletting damage, separate from health already lost. */
+  deferredDamage?: { tick: number; amount: number }[];
   /** Souls earned so far (net worth), per sample. */
   souls: Uint32Array;
   /** Spendable souls per sample, excluding purchases. */
@@ -84,6 +118,7 @@ export interface HeroTrack {
   unlocked?: Uint8Array;
   /** Rounds in the current magazine, or -1 when unavailable. */
   ammo?: Int16Array;
+  reloads?: ReloadState[];
   /** Cable contact relative to the pawn, in forward, left and up Source units. */
   ziplineOffset?: [number, number, number];
   /** Approach samples ending at a confirmed cable attachment. */
@@ -128,6 +163,11 @@ export interface Kill {
   victim: number;
   /** Index into Replay.heroes, or -1 when the killer was not a hero. */
   killer: number;
+  /** Hero indices in the order recorded in the kill feed. */
+  assisters?: number[];
+  ability?: string;
+  gold?: number;
+  firstBlood?: boolean;
 }
 
 /** Damage one hero dealt another on one tick. */
@@ -139,11 +179,49 @@ export interface Hit {
   damage: number;
   crit?: boolean;
   melee?: boolean;
+  projectilePulse?: boolean;
+  /** A damage tick attributed to an earlier attack. */
+  periodicAbility?: string;
+  /** An independent projectile or sentry inflicted this hit. */
+  projectileAbility?: string;
   beam?: 'tether' | 'drain' | 'lightning' | 'laser';
   impact?: { weapon: number; x: number; y: number; z: number };
 }
 
+export interface Absorption {
+  tick: number;
+  victim: number;
+  /** Hero index, or -1 for a nonhero source. */
+  attacker: number;
+  amount: number;
+  /** Unabsorbed damage from the same packet, already counted in incoming damage. */
+  damage: number;
+  /** World yaw in degrees from the victim back toward the damage source. */
+  sourceYaw?: number;
+  periodicAbility?: string;
+  /** A shield snapshot after the hit, only when the packet identifies a shield. */
+  shield?: number;
+  shieldMax?: number;
+  impact?: Hit['impact'];
+}
+
+/** Recorded healing popup, which can exceed the recipient's actual HP gain. */
+export interface Heal {
+  tick: number;
+  from: number;
+  to: number;
+  amount: number;
+}
+
 export type ObjectiveKind = 'Guardian' | 'Walker' | 'Base Guardian' | 'Shrine' | 'Patron' | 'Mid Boss';
+
+export interface Camp {
+  x: number;
+  y: number;
+  boss: boolean;
+  /** Next spawn on the match clock, or zero when the countdown clears. */
+  timers: { tick: number; at: number }[];
+}
 
 export interface UnitTarget {
   handle?: number;
@@ -152,6 +230,7 @@ export interface UnitTarget {
   kind: ObjectiveKind | 'Trooper' | 'Neutral' | 'Sinner’s Sacrifice' | 'Sentry' | 'Chess Piece' | 'Slide Trap';
   team: Team;
   npc?: string;
+  ability?: string;
   height: number;
   states: { tick: number; health: number; maxHealth: number; x: number; y: number; z: number }[];
 }
@@ -169,16 +248,20 @@ export interface UnitHit {
   z: number;
   crit?: boolean;
   melee?: boolean;
+  projectilePulse?: boolean;
+  periodicAbility?: string;
   impact?: Hit['impact'];
 }
 
-/** A bullet struck an airborne soul without dealing damage. */
-export interface OrbHit {
+/** Contact on an airborne soul, independent of who earns the reward. */
+export type OrbHit = {
   tick: number;
   attacker: number;
   handle: number;
-  impact: NonNullable<Hit['impact']>;
-}
+} & (
+  | { impact: NonNullable<Hit['impact']>; melee?: false }
+  | { impact?: never; melee: true; abilityId: number; x: number; y: number; z: number }
+);
 
 /** A recorded soul gain at its source, one event per recipient. */
 export interface SoulAward {
@@ -190,6 +273,8 @@ export interface SoulAward {
   y: number;
   z: number;
   pickup?: 'orb' | 'ground';
+  /** Hero who drew in the drop, including when several heroes share the reward. */
+  collector?: number;
   denied?: boolean;
 }
 
@@ -210,10 +295,22 @@ export interface IncomingDamage {
   /** Index into Replay.heroes, or -1 for a nonhero source. */
   attacker: number;
   damage: number;
+  preDamage?: number;
+  /** World yaw in degrees from the victim back toward the damage source. */
+  sourceYaw?: number;
+  periodicAbility?: string;
   kind: 'Gun damage' | 'Melee' | 'Trooper' | 'Medic trooper' | 'Ability' | 'Other' |
     'Sinner’s Sacrifice' | 'Neutral' | 'Guardian' | 'Mid Boss' | 'Base Defense' | 'Walker' | 'Base Guardian' | 'Patron';
   ability?: string;
   npc?: string;
+}
+
+export interface ShieldContact {
+  tick: number;
+  /** The recipient of the sound and the hero whose shield was struck. */
+  hero: number;
+  victim: number;
+  sourceYaw?: number;
 }
 
 export interface TrooperMeleeSound {
@@ -238,7 +335,66 @@ export interface Cast {
   ability: string;
 }
 
+/** A stationary wall in Source coordinates. Dimensions run along local X (depth), Y (width) and Z (height). */
+export interface TimeWall {
+  tick: number;
+  /** Exclusive expiration, possibly between ticks. */
+  end: number;
+  /** Index of the caster in Replay.heroes. */
+  hero: number;
+  x: number;
+  y: number;
+  z: number;
+  pitch: number;
+  yaw: number;
+  roll: number;
+  width: number;
+  height: number;
+  depth: number;
+}
+
+export interface Pickup {
+  kind: 'snack' | 'bridge';
+  x: number;
+  y: number;
+  z: number;
+  /** Next scheduled drop, when known, uses match-clock seconds. */
+  states: {
+    tick: number;
+    active: boolean;
+    next?: number;
+    handle?: number;
+    subclass?: number;
+    /** Hero index receiving a confirmed effect from the preceding drop. */
+    collector?: number;
+    buff?: 'vitality' | 'movement' | 'weapon' | 'bridge';
+    /** Exclusive tick at which that effect ends. */
+    until?: number;
+  }[];
+}
+
+export interface StatGain {
+  tick: number;
+  hero: number;
+  /** Confirmed increase in maximum health, excluding ordinary level and item changes. */
+  maxHealth: number;
+}
+
+export interface Shop {
+  team: Team;
+  x: number;
+  y: number;
+  z: number;
+  states: { tick: number; open: boolean }[];
+}
+
 export interface Objective {
+  target?: UnitTarget;
+  turns?: { tick: number; yaw: number }[];
+  phases?: { tick: number; phase: number; aliveState: number }[];
+  meshMasks?: { tick: number; mask: number }[];
+  scales?: { tick: number; scale: number }[];
+  core?: { tick: number; x: number; y: number; z: number; height: number };
   npc?: string;
   kind: ObjectiveKind;
   team: Team;
@@ -263,9 +419,19 @@ export interface Replay {
   kills: Kill[];
   /** In order of tick. */
   hits: Hit[];
+  absorptions?: Absorption[];
+  heals?: Heal[];
   unitHits?: UnitHit[];
   /** Neutral camps, sentries and vaults, in spawn order. */
   neutrals?: UnitTarget[];
+  camps?: Camp[];
+  shops?: Shop[];
+  transactions?: ItemTransaction[];
+  pickups?: Pickup[];
+  statGains?: StatGain[];
+  /** First synchronized spawns, in match-clock seconds. */
+  mapSpawns?: { snacks?: number; bridge?: number; crates?: number; tunnelCrates?: number };
+  minimapBounds?: { minX: number; maxX: number; minY: number; maxY: number };
   orbHits?: OrbHit[];
   soulAwards?: SoulAward[];
   soulOrbs?: SoulOrb[];
@@ -279,21 +445,29 @@ export interface Replay {
   shots: Shot[];
   movementSounds?: MovementSound[];
   trooperMeleeSounds?: TrooperMeleeSound[];
+  shieldContacts?: ShieldContact[];
   unitStride: number;
   units: Unit[];
   projectiles: Projectile[];
+  timeWalls?: TimeWall[];
+  pulseFields?: PulseField[];
   links?: ParticleLink[];
   /** Independently timed debuffs, including overlapping applications to the same hero. */
   statuses?: ParticleLink[];
+  modifiers?: ModifierEffect[];
 }
 
-/** One shot of a hero's or trooper's weapon. */
+/** One shot of a hero's or NPC's weapon. */
 export interface Shot {
   weapon?: number;
   /** Entity handle, including the serial to distinguish reused indices. */
   trooper?: number;
+  /** Non-lane shooter, such as a neutral or sentry. */
+  npcHandle?: number;
+  maxRange?: number;
+  npcImpact?: { tick: number; x: number; y: number; z: number } | null;
   tick: number;
-  /** Index into Replay.heroes, or -1 for a trooper. */
+  /** Index into Replay.heroes, or -1 for an NPC. */
   hero: number;
   team: Team;
   /** Muzzle position and aim, pitch and yaw in degrees. */
@@ -320,22 +494,44 @@ export interface Unit {
   pos: Int16Array;
 }
 
-/** A recorded particle link between two hero indices on [tick, end). */
-export interface ParticleLink {
+/** A recorded interval on [tick, end). World effects have no target hero. */
+export interface ActiveEffect {
   tick: number;
   end: number;
   from: number;
-  to: number;
+  to?: number;
   ability: string;
+  phase?: 'warning' | 'immobilized';
+  stacks?: { tick: number; count: number }[];
+  armor?: { tick: number; remaining: number; max: number }[];
+}
+
+export interface PulseField extends ActiveEffect {
+  x: number;
+  y: number;
+  z: number;
+  launch?: Shot;
+  pulses: { tick: number; radius: number }[];
+}
+
+export interface ParticleLink extends ActiveEffect {
+  to: number;
+}
+
+export interface ModifierEffect extends ActiveEffect {
+  to: number;
 }
 
 /** An ability's projectile, from launch to impact. */
 export interface Projectile {
   team: Team;
+  hero?: number;
   /** Internal name when the replay identifies the ability unambiguously. */
   ability?: string;
-  /** Size of its effect, in Source units. */
+  /** Particle radius in Source units, not a limit on contact distance. */
   radius: number;
+  /** Positions at the damage packet, before this tick's entity updates. */
+  pulses?: { tick: number; from: [number, number, number]; to: [number, number, number]; damage: number; absorbed: number }[];
   /** Index of its first sample. */
   start: number;
   /** x, y, z per sample. */
@@ -344,7 +540,9 @@ export interface Projectile {
 
 /** A span of zipline cable between two nodes. */
 export interface Zipline {
+  /** Initial owner. A span is unclaimed unless both endpoints belong to the same team. */
   team: Team;
+  states?: { tick: number; team: Team }[];
   /** A cubic Bézier: start, two control points and end, x, y, z each. */
   curve: number[];
 }

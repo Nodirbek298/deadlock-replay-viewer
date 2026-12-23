@@ -55,6 +55,10 @@ export function checkRecording() {
     assert.equal(media.currentTime, 0.5);
     at(128, 1, 0);
     assert.ok(media.paused);
+    at(129, 0.5, 0.42);
+    assert.equal(media.volume, 0.42, 'unmuting a recording restores volume on the media element');
+    assert.equal(media.currentTime, 65 / 64);
+    assert.ok(!media.paused);
     doc.hidden = true;
     at(129);
     assert.ok(media.paused);

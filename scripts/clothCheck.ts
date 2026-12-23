@@ -46,10 +46,10 @@ export function checkCloth(gltf: GLTF) {
   const edges: { start: THREE.Vector3; end: THREE.Vector3; length: number }[] = [];
   const anchors = new Map<number, THREE.Vector3>();
   const vertices = new Map<number, THREE.Vector3>();
-  function vertex(i: number) {
+  const vertex = (i: number) => {
     if (!vertices.has(i)) vertices.set(i, dress.getVertexPosition(i, new THREE.Vector3()));
     return vertices.get(i)!;
-  }
+  };
   for (let i = 0; i < triangles.length; i++) {
     const a = triangles[i];
     const b = triangles[i % 3 === 2 ? i - 2 : i + 1];

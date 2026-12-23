@@ -1,5 +1,30 @@
 import type { Entity } from '@deademx/deadlock';
-import type { MovementSound, TrooperMeleeSound } from './types.ts';
+import type { Absorption, MovementSound, ShieldContact, TrooperMeleeSound } from './types.ts';
+
+export const SHIELD_CONTACT = 2653697070;
+
+export function recordShieldContact(tick: number, victim: number, hero: number,
+  absorptions: Absorption[], sounds: ShieldContact[]) {
+  if (victim < 0 || hero < 0) return;
+  // Recipient lists can include spectators. The matching damage packet precedes this sound by one tick.
+  let eligible = false;
+  let sourceYaw: number | undefined;
+  for (let i = absorptions.length - 1; i >= 0 && absorptions[i].tick >= tick - 1; i--) {
+    const hit = absorptions[i];
+    if (hit.tick !== tick - 1 || hit.victim !== victim || !hit.shieldMax) continue;
+    if (hit.damage > 0) return;
+    if (hero === victim) {
+      if (!eligible) sourceYaw = hit.sourceYaw;
+      else if (sourceYaw !== hit.sourceYaw) sourceYaw = undefined;
+    }
+    if (hero === victim || hero === hit.attacker) eligible = true;
+  }
+  if (!eligible) return;
+  for (let i = sounds.length - 1; i >= 0 && sounds[i].tick === tick; i--) {
+    if (sounds[i].hero === hero && sounds[i].victim === victim) return;
+  }
+  sounds.push({ tick, hero, victim, sourceYaw });
+}
 
 export function movementSound(tick: number, hero: number, hash: number): MovementSound | undefined {
   if (hero < 0) return;

@@ -6,20 +6,21 @@ const files: Record<string, string> = { ...assets, ...unitIcons };
 const unknown = 'hud/unknown';
 const resource = (key: string) => Object.hasOwn(files, key) ? files[key] : undefined;
 
-function image(path: string, alt: string) {
+function image(path: string, alt: string, fallback = unknown) {
   const icon = new Image();
   icon.alt = alt;
-  if (path !== unknown) icon.onerror = () => {
-    icon.onerror = null;
-    icon.src = 'game/icons/' + unknown + '.webp';
-  };
-  icon.src = 'game/icons/' + path + '.webp';
+  function load(key: string, next = unknown) {
+    icon.onerror = key === unknown ? null : () => load(next);
+    icon.src = 'game/icons/' + key + '.webp';
+  }
+  load(path, fallback);
   return icon;
 }
 
-export function heroImage(id: number, alt = '', minimap = false) {
+export function heroImage(id: number, alt = '', variant: boolean | 'top' = false) {
   const portrait = resource('hero_' + id) ?? unknown;
-  return image(minimap ? resource('map_' + id) ?? portrait : portrait, alt);
+  const art = variant && resource((variant === 'top' ? 'top_' : 'map_') + id);
+  return art && art !== portrait ? image(art, alt, portrait) : image(portrait, alt);
 }
 
 export function abilityImage(name: string, alt: string, primary = '') {
@@ -38,14 +39,28 @@ export function damageImage(kind: IncomingDamage['kind'], key?: string) {
   return image((key && resource(key)) || damageTypes[kind], '');
 }
 
+export function mapImage(kind: 'shop' | 'bridge' | 'snack', requestDraw?: () => void) {
+  const path = resource('minimap_' + kind);
+  if (!path) return;
+  const icon = image(path, kind);
+  icon.onerror = null;
+  if (requestDraw) icon.onload = requestDraw;
+  return icon;
+}
+
 export function unitImages(requestDraw?: () => void) {
   const icons = new Map<string, HTMLImageElement>();
-  return ({ kind, npc }: Pick<UnitTarget, 'kind' | 'npc'>) => {
-    if (kind === 'Shrine' || kind === 'Chess Piece' || kind === 'Slide Trap') return;
-    const key = npc ?? kind;
+  return ({ kind, npc, ability }: Pick<UnitTarget, 'kind' | 'npc' | 'ability'>) => {
+    if (kind === 'Shrine') return;
+    const key = kind === 'Chess Piece' ? ability : kind === 'Slide Trap' ? 'ability_priest_beartrap'
+      : kind === 'Sentry' ? 'citadel_ability_shieldedsentry' : npc ?? kind;
+    if (!key) return;
     let icon = icons.get(key);
     if (!icon) {
-      icon = kind === 'Sentry' ? abilityImage('citadel_ability_shieldedsentry', '') : damageImage(kind, npc);
+      if (kind === 'Sentry' || kind === 'Slide Trap' || kind === 'Chess Piece') {
+        if (!resource(key)) return;
+        icon = abilityImage(key, '');
+      } else icon = damageImage(kind, npc);
       if (requestDraw) icon.onload = requestDraw;
       icons.set(key, icon);
     }

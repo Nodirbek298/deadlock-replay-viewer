@@ -13,19 +13,23 @@ import { CSS2DObject, CSS2DRenderer } from 'three/addons/renderers/CSS2DRenderer
 
 import type { Fight } from '../replay/fights.ts';
 import { applyCameraLag, cameraAt, verticalFov } from '../replay/zoom.ts';
-import { isStanding } from '../replay/sample.ts';
-import { heroTimeline } from '../replay/timeline.ts';
+import { heroTimeline, lastAtOrBefore, ziplineTeams } from '../replay/timeline.ts';
 import { createHeroModel, createObjectiveModel, grounded, HERO_ORDER, XRAY_ORDER } from './heroModel.ts';
 import type { HeroModel, ObjectiveModel } from './heroModel.ts';
 import { createDamageOverlay } from './damage.ts';
+import { createObjectivePose } from './objectives.ts';
 import { labelFor } from './labels.ts';
+import { updateOrbit } from './frames.ts';
 import { createHits } from './hits.ts';
 import { createDashTrails } from './dashTrails.ts';
+import { createModifierVisuals } from './modifierVisuals.ts';
 import { createShots } from './shots.ts';
+import { createSnowfall } from './snow.ts';
+import { createTimeWalls } from './timeWalls.ts';
 import { createTroopers } from './troopers.ts';
 import { createVitals, type Nameplate } from './vitals.ts';
 import { orbitCutaway } from './map.ts';
-import { createWalls, fadesNearCamera, shoulderDistance } from './walls.ts';
+import { createWalls, fadesNearCamera, orbitClearance, shoulderDistance } from './walls.ts';
 import type { Objective, Replay, Team } from '../replay/types.ts';
 
 const TEAM_COLORS = ['#e9a23b', '#4d8df0'];
@@ -60,9 +64,11 @@ const FAST_RUN = 180;
 // Longer gaps are a hidden tab or a pause, not a slow frame.
 const STALLED = 250;
 const ORBIT_FOV = 50;
-// The fog fades into the horizon.
-const SKY: [number, string][] = [[0, '#263559'], [0.45, '#726987'], [0.75, '#b77c65']];
-const HORIZON = '#776c83';
+const HORIZON = '#38435c';
+const SKY: [number, string][] = [
+  [0, '#1e2946'], [0.30, '#263559'], [0.42, '#726987'], [0.48, '#b77c65'], [0.5, HORIZON],
+  [0.55, '#343240'], [0.68, '#191823'], [1, '#0c0b10'],
+];
 // Ambient occlusion reach and depth tolerance, in Source units (inches).
 const AO_RADIUS = 90;
 const AO_THICKNESS = 60;
@@ -109,15 +115,17 @@ export function createView(container: HTMLElement, replay: Replay, fights: Fight
 
   const scene = new THREE.Scene();
   const sky = document.createElement('canvas');
-  sky.width = 1;
+  sky.width = 512;
   sky.height = 256;
   const skyContext = sky.getContext('2d')!;
   const gradient = skyContext.createLinearGradient(0, 0, 0, sky.height);
   for (const [stop, color] of SKY) gradient.addColorStop(stop, color);
   skyContext.fillStyle = gradient;
-  skyContext.fillRect(0, 0, 1, sky.height);
-  scene.background = new THREE.CanvasTexture(sky);
-  scene.background.colorSpace = THREE.SRGBColorSpace;
+  skyContext.fillRect(0, 0, sky.width, sky.height);
+  const skyTexture = new THREE.CanvasTexture(sky);
+  skyTexture.colorSpace = THREE.SRGBColorSpace;
+  skyTexture.mapping = THREE.EquirectangularReflectionMapping;
+  scene.background = skyTexture;
   const fog = new THREE.Fog(HORIZON, ...OVERVIEW_HAZE);
   scene.fog = fog;
   // Lights heroes and troopers from all around, as the game's own image-based lighting does.
@@ -187,45 +195,72 @@ export function createView(container: HTMLElement, replay: Replay, fights: Fight
   );
   world.add(placeholder);
 
-  const cablePositions: number[] = [];
-  const cableColors: number[] = [];
-  const cableColor = new THREE.Color();
-  for (const { team, curve } of replay.ziplines) {
+  const teamsAt = ziplineTeams(replay.ziplines);
+  const spans = replay.ziplines.map(({ curve }) => {
     const [a, b, c, d] = [0, 3, 6, 9].map((i) => new THREE.Vector3(curve[i], curve[i + 1], curve[i + 2]));
     const points = new THREE.CubicBezierCurve3(a, b, c, d).getPoints(CABLE_STEPS);
-    cableColor.set(team < 0 ? '#9a9a9a' : teamColor(team));
-    for (let i = 1; i < points.length; i++) {
-      cablePositions.push(...points[i - 1].toArray(), ...points[i].toArray());
-      cableColors.push(...cableColor.toArray(), ...cableColor.toArray());
+    const span = new Float32Array(CABLE_STEPS * 6);
+    for (let i = 0; i < CABLE_STEPS; i++) {
+      points[i].toArray(span, i * 6);
+      points[i + 1].toArray(span, i * 6 + 3);
     }
-  }
+    return span;
+  });
+  const cablePositions = new Float32Array(spans.length * CABLE_STEPS * 6);
+  const cableColors = new Float32Array(cablePositions.length);
+  const cableColor = new THREE.Color();
+  let cableTeams: number[];
+  let cableSide: Team | undefined;
   const cableMaterial = new LineMaterial({ vertexColors: true, linewidth: 3 });
   // A faint copy shows where cables run behind buildings and trees.
   const hiddenCableMaterial = new LineMaterial({ vertexColors: true, linewidth: 2, transparent: true, opacity: 0.3, depthTest: false });
   const cableGeometry = new LineSegmentsGeometry().setPositions(cablePositions).setColors(cableColors);
   const hiddenCables = new LineSegments2(cableGeometry, hiddenCableMaterial);
-  world.add(new LineSegments2(cableGeometry, cableMaterial), hiddenCables);
+  const cables = new LineSegments2(cableGeometry, cableMaterial);
+  cables.frustumCulled = hiddenCables.frustumCulled = false;
+  world.add(cables, hiddenCables);
+
+  function updateCables(tick: number, side?: Team) {
+    const teams = teamsAt(tick);
+    if (teams === cableTeams && side === cableSide) return;
+    cableTeams = teams;
+    cableSide = side;
+    let offset = 0;
+    for (let i = 0; i < spans.length; i++) {
+      const span = spans[i];
+      const team = teams[i];
+      if (side !== undefined && team < 0) continue;
+      cablePositions.set(span, offset);
+      cableColor.set(team < 0 ? '#9a9a9a' : teamColor(team));
+      if (side !== undefined && side !== team) cableColor.multiplyScalar(0.11);
+      for (let j = 0; j < span.length; j += 3) cableColor.toArray(cableColors, offset + j);
+      offset += span.length;
+    }
+    cableGeometry.instanceCount = offset / 6;
+    cableGeometry.attributes.instanceStart.needsUpdate = true;
+    cableGeometry.attributes.instanceColorStart.needsUpdate = true;
+  }
 
   const objectiveGeometry = new THREE.BoxGeometry(220, 220, 380).translate(0, 0, 190);
   const objectiveRing = new THREE.RingGeometry(170, 200, 64).translate(0, 0, 4);
-  const objectiveModels = new Map<THREE.Group, ObjectiveModel>();
   const objectives = replay.objectives.map((objective) => {
     const color = new THREE.Color(teamColor(objective.team));
-    const group = new THREE.Group();
-    group.position.set(objective.x, objective.y, objective.z);
-    group.rotation.z = THREE.MathUtils.degToRad(objective.yaw);
+    const pose = createObjectivePose(objective, color, replay.tickRate);
     const block = new THREE.Mesh(objectiveGeometry, new THREE.MeshLambertMaterial({ color: color.clone().multiplyScalar(0.55) }));
     const ring = new THREE.Mesh(objectiveRing, new THREE.MeshBasicMaterial({ color }));
-    group.add(block, ring);
-    world.add(group);
+    pose.body.add(block);
+    pose.group.add(ring);
+    world.add(pose.group);
+    const reach = Math.max(700, objective.target?.height ?? 0);
+    const entry = { pose, ring, reach, masks: objective.meshMasks, model: null as ObjectiveModel | null };
     createObjectiveModel(objectiveModelName(objective)).then((model) => {
       if (!model || disposed) return;
       block.visible = false;
-      group.add(model.object);
-      objectiveModels.set(group, model);
+      pose.body.add(model.object);
+      entry.model = model;
       requestDraw();
     });
-    return { group, ring };
+    return entry;
   });
 
   // Drawn over the map so fights inside buildings and tunnels stay visible.
@@ -283,6 +318,7 @@ export function createView(container: HTMLElement, replay: Replay, fights: Fight
 
     const element = document.createElement('button');
     element.className = 'label';
+    element.setAttribute('aria-label', 'Watch ' + hero.hero);
     element.style.setProperty('--team', teamColor(hero.team));
     const name = document.createElement('b');
     name.textContent = hero.hero;
@@ -316,11 +352,16 @@ export function createView(container: HTMLElement, replay: Replay, fights: Fight
   const troopers = createTroopers(replay, world, requestDraw);
   const frustum = new THREE.Frustum();
   const projection = new THREE.Matrix4();
+  const sight = new THREE.Vector3();
   const spot = new THREE.Vector3();
   const seen = new THREE.Sphere();
   const hits = createHits(replay, world, heroes, teamColor);
-  const shots = createShots(replay, world, teamColor, heroes);
+  const shots = createShots(replay, world, teamColor, heroes, troopers.muzzle);
+  const snow = createSnowfall();
+  world.add(snow);
+  const updateTimeWalls = createTimeWalls(replay, world, teamColor);
   const updateDashTrails = createDashTrails(replay, world, heroes);
+  const updateModifiers = createModifierVisuals(replay, world, heroes);
 
   let lastFrame = 0;
   let slowFrames = 0;
@@ -432,6 +473,7 @@ export function createView(container: HTMLElement, replay: Replay, fights: Fight
     controls.enabled = !close;
   }
   const orbitFocus = new THREE.Vector2();
+  const orbitDrop = { value: 0 };
   const shoulderCut = new THREE.Vector2();
   let currentMap: THREE.Object3D | null = null;
 
@@ -482,7 +524,7 @@ export function createView(container: HTMLElement, replay: Replay, fights: Fight
           camera.position.add(offset);
           controls.target.copy(target);
         }
-        controls.update();
+        updateOrbit(controls);
       }
       camera.updateMatrixWorld();
       frustum.setFromProjectionMatrix(projection.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse));
@@ -492,14 +534,44 @@ export function createView(container: HTMLElement, replay: Replay, fights: Fight
       const tracking = !close && followed >= 0 && heroes[followed].group.visible;
       const radius = tracking ? 120 * scale * (1 - THREE.MathUtils.smoothstep(distance, FOLLOW_DISTANCE, 2 * FOLLOW_DISTANCE)) : 0;
       orbitFocus.set(distance, radius);
+      orbitDrop.value = 0;
+      if (radius > 0) {
+        const { hero, group, timeline } = heroes[followed];
+        if (timeline.state.health > 0 && !grounded(hero.moves[Math.floor(timeline.pose.sample)])) {
+          orbitDrop.value = orbitClearance(wallDistance, group.getWorldPosition(spot), radius);
+        }
+      }
       if (!close) shoulderCut.set(0, 0);
       const { width, height } = labelRenderer.getSize();
       const nameplates: Nameplate[] = [];
       heroes.forEach(({ group, label, model, timeline }, index) => {
         group.scale.setScalar(scale);
-        label.position.copy(group.position).setZ(group.position.z + LABEL_HEIGHT * scale);
-        if (close) label.visible &&= index !== followed && group.position.distanceTo(heroes[followed].group.position) < LABEL_RANGE;
-        const size = label.visible && sizes.get(label.element);
+        const position = world.localToWorld(spot.copy(group.position));
+        const visible = group.visible && (index === followed || frustum.intersectsSphere(seen.set(position, 350)));
+        if (model) {
+          model.object.visible = model.object.matrixWorldAutoUpdate = visible;
+          if (visible) model.animate(timeline.pose, close && index === followed && timeline.state.health ? camera : undefined);
+        }
+        if (close) label.visible &&= visible && index !== followed && group.position.distanceTo(heroes[followed].group.position) < LABEL_RANGE;
+        if (!label.visible) return;
+        if (close) {
+          if (model?.head) model.head.getWorldPosition(position);
+          else position.y += timeline.state.viewHeight;
+          const distance = sight.subVectors(position, camera.position).length();
+          const projected = label.position.copy(position).applyMatrix4(projection);
+          if (Math.abs(projected.x) > 1 || Math.abs(projected.y) > 1 || Math.abs(projected.z) > 1) {
+            label.visible = false;
+            return;
+          }
+          const covered = wallDistance && wallDistance(camera.position, sight.normalize(), distance) < distance - 8;
+          const detail = covered ? 'covered' : distance < 320 ? 'near' : distance > 900 ? 'far' : 'street';
+          if (label.element.dataset.detail !== detail) label.element.dataset.detail = detail;
+          position.y += 10;
+          world.worldToLocal(label.position.copy(position));
+        } else {
+          label.position.copy(group.position).setZ(group.position.z + LABEL_HEIGHT * scale);
+        }
+        const size = sizes.get(label.element);
         if (size) {
           const { x, y, z } = spot.copy(label.position).applyMatrix4(world.matrixWorld).applyMatrix4(projection);
           if (Math.abs(x) <= 1 && Math.abs(y) <= 1 && Math.abs(z) <= 1) {
@@ -507,26 +579,26 @@ export function createView(container: HTMLElement, replay: Replay, fights: Fight
               width: size.width, height: size.height, center: label.center });
           } else label.center.y = 1;
         }
-        if (!model) return;
-        const position = world.localToWorld(spot.copy(group.position));
-        const visible = group.visible && (index === followed || frustum.intersectsSphere(seen.set(position, 350)));
-        model.object.visible = model.object.matrixWorldAutoUpdate = visible;
-        if (visible) model.animate(timeline.pose, close && index === followed && timeline.state.health ? camera : undefined);
       });
       troopers.update(tick, (position) => frustum.intersectsSphere(seen.set(world.localToWorld(spot.copy(position)), TROOPER_REACH)));
 
       hits.update(tick, CHEST_HEIGHT * scale);
-      shots.update(tick, followed);
+      shots.update(tick, followed, camera);
+      updateTimeWalls(tick);
+      updateCables(tick, close ? heroes[followed].hero.team : undefined);
       updateDashTrails(tick);
+      updateModifiers(tick);
+      snow.visible = close && !!snow.material.uniforms.snowHeight.value;
+      snow.material.uniforms.seconds.value = seconds;
+      snow.material.uniforms.pixels.value = renderer.domElement.height * camera.zoom;
       if (overlays) drawDamage(tick, close ? followed : -1, CHEST_HEIGHT * scale, { nameplates, above, below, walls: wallDistance });
-      replay.objectives.forEach((objective, index) => {
-        objectives[index].group.visible = isStanding(objective, tick);
-        objectives[index].ring.visible = overlays && !close;
-      });
-      for (const [group, model] of objectiveModels) {
-        const visible = group.visible && frustum.intersectsSphere(seen.set(world.localToWorld(spot.copy(group.position)), 700));
+      for (const { pose, ring, reach, masks, model } of objectives) {
+        pose.update(tick);
+        ring.visible = overlays && !close;
+        if (!model) continue;
+        const visible = pose.body.visible && frustum.intersectsSphere(seen.set(world.localToWorld(spot.copy(pose.group.position)), reach));
         model.object.visible = model.object.matrixWorldAutoUpdate = visible;
-        if (visible) model.animate(seconds);
+        if (visible) model.animate(seconds, masks && lastAtOrBefore(masks, tick)?.mask);
       }
       fights.forEach((fight, index) => {
         fightRings[index].visible = overlays && !close && tick >= fight.startTick && tick <= fight.endTick;
@@ -593,6 +665,7 @@ export function createView(container: HTMLElement, replay: Replay, fights: Fight
       if (currentMap) world.remove(currentMap);
       currentMap = map;
       streetLamps.value = map?.userData.lamps ?? null;
+      snow.material.uniforms.snowHeight.value = map?.userData.snow ?? null;
       sun.intensity = map?.userData.snow ? 0.53 : 1.45;
       placeholder.visible = !map;
       if (!map) {
@@ -605,8 +678,8 @@ export function createView(container: HTMLElement, replay: Replay, fights: Fight
       // The map never moves, so its matrices are worked out once rather than every frame.
       map.updateWorldMatrix(true, true);
       map.matrixWorldAutoUpdate = false;
-      const cutaway = orbitCutaway(orbitFocus, undefined, map.userData.snow, map.userData.lamps);
-      const propCutaway = orbitCutaway(orbitFocus, shoulderCut, undefined, map.userData.lamps);
+      const cutaway = orbitCutaway(orbitFocus, undefined, map.userData.snow, map.userData.lamps, orbitDrop);
+      const propCutaway = orbitCutaway(orbitFocus, shoulderCut, undefined, map.userData.lamps, orbitDrop);
       map.traverse((object) => {
         if (!(object instanceof THREE.Mesh)) return;
         object.castShadow = object.receiveShadow = object.material.depthWrite;
@@ -629,6 +702,7 @@ export function createView(container: HTMLElement, replay: Replay, fights: Fight
       controls.removeEventListener('change', requestDraw);
       controls.dispose();
       composer.dispose();
+      skyTexture.dispose();
       environment.dispose();
       ao.dispose();
       bloom.dispose();

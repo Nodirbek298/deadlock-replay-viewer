@@ -160,11 +160,13 @@ export function createHits(replay: Replay, world: THREE.Object3D, heroes: { grou
       const hit = replay.hits[i];
       const age = (tick - hit.tick) / replay.tickRate;
       if (age >= 0.35) break;
+      if (hit.projectilePulse || (hit.periodicAbility && !hit.impact && !hit.melee && !hit.beam)) continue;
       const { attacker, victim, beam } = hit;
       if (!beam || hit.melee) {
-        if (age >= (hit.melee ? 0.18 : 0.22)) continue;
+        const burst = hit.melee || (hit.projectileAbility && !hit.impact);
+        if (age >= (burst ? 0.18 : 0.22)) continue;
         hitPosition(replay, hit, height, to);
-        if (hit.melee) {
+        if (burst) {
           drawn = sparks(drawn, to, age, hit.tick);
           continue;
         }
@@ -184,6 +186,7 @@ export function createHits(replay: Replay, world: THREE.Object3D, heroes: { grou
       const hit = unitHits[i];
       const age = (tick - hit.tick) / replay.tickRate;
       if (age >= 0.18) break;
+      if (hit.projectilePulse || (hit.periodicAbility && !hit.impact && !hit.melee)) continue;
       drawn = sparks(drawn, to.set(hit.x, hit.y, hit.z), age, hit.tick + hit.handle);
     }
     geometry.instanceCount = drawn;

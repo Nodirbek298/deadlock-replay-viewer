@@ -30,7 +30,7 @@ export function castMotion(ability: string) {
 }
 
 // Rotate towards a direction in model space, leaving bone lengths and the wrist pose intact.
-function arm(model: THREE.Object3D, side: string) {
+export function createArm(model: THREE.Object3D, side: string) {
   const upper = model.getObjectByName(`arm_upper_${side}`);
   const lower = model.getObjectByName(`arm_lower_${side}`);
   const hand = model.getObjectByName(`hand_${side}`);
@@ -91,17 +91,19 @@ function arm(model: THREE.Object3D, side: string) {
       elbowTarget.addScaledVector(wrist, -elbowTarget.dot(wrist)).setLength(Math.sqrt(Math.max(0, a * a - along * along)));
       elbowTarget.addScaledVector(wrist, along);
       wrist.multiplyScalar(distance).sub(elbowTarget);
-      applied = true;
-      shoulder.copy(upper.quaternion);
-      elbow.copy(lower.quaternion);
-      baseHand.copy(hand.quaternion);
+      if (!applied) {
+        shoulder.copy(upper.quaternion);
+        elbow.copy(lower.quaternion);
+        baseHand.copy(hand.quaternion);
+        applied = true;
+      }
+      if (side === 'R') orientation.multiplyQuaternions(upper.quaternion, lower.quaternion).multiply(hand.quaternion);
       parent.identity();
       point(upper, lower, weight, elbowTarget.x, elbowTarget.y, elbowTarget.z);
       parent.copy(upper.quaternion).invert();
       point(lower, hand, weight, wrist.x, wrist.y, wrist.z);
       if (side === 'R') {
         // Bringing the weapon closer must not rotate its barrel with the elbow.
-        orientation.multiplyQuaternions(shoulder, elbow).multiply(baseHand);
         hand.quaternion.multiplyQuaternions(upper.quaternion, lower.quaternion).invert().multiply(orientation);
       }
     },
@@ -191,8 +193,8 @@ export function createGestures(model: THREE.Object3D) {
   const balloon = model.getObjectByName('balloon_scale');
   const balloonRest = balloon?.quaternion.clone();
   const up = new THREE.Quaternion();
-  const right = arm(model, 'R');
-  const left = arm(model, 'L');
+  const right = createArm(model, 'R');
+  const left = createArm(model, 'L');
   const weapon = createWeaponMotion(model);
   const swap = createWeaponSwap(model);
   const wolf = model.getObjectByName('werewolfprimary_weapon_only');
@@ -236,7 +238,11 @@ export function createGestures(model: THREE.Object3D) {
       rightLeg.bend?.(-0.43 * weight);
       wristRoll?.(0.8 * weight);
       leftLeg.hip?.(-0.2 * weight);
+      leftLeg.bend?.(-0.43 * weight);
       nod?.(0.42 * weight);
+    },
+    release({ x, y, z }: NonNullable<HeroPose['throw']>, weight: number) {
+      right?.reach(weight, x, y, z, 0.18);
     },
     attach(pose: HeroPose) {
       if (pose.alternateForm) swap?.apply();

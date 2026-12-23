@@ -1,25 +1,29 @@
-import { InterceptorStage, Logger, MessagePacketType, Parser, ParserConfiguration } from '@deademx/deadlock';
+import { InterceptorStage, Logger, MessagePacketType, Parser, ParserConfiguration, StringTableType } from '@deademx/deadlock';
+import type { CModifierTableEntry } from '@deademx/deadlock/proto';
 import type { Entity } from '@deademx/deadlock';
 
-import { abilityId, abilityIndex } from './ability.ts';
+import { abilityId, abilityIndex, isGun } from './ability.ts';
 import { HERO_NAMES } from './heroNames.ts';
-import { heroStats } from './heroStats.ts';
+import { heroStats, inventorySlots, shopInvestments } from './heroStats.ts';
+import { itemTransactions } from './transactions.ts';
+import { modifierEffects } from './modifierEffects.ts';
+import { recordNpcImpact } from './npcShots.ts';
 import { particleLinks } from './particles.ts';
+import { pulseGrenades } from './pulseGrenade.ts';
+import { pickupModifiers } from './pickupModifiers.ts';
 import unitIcons from './unitIcons.json' with { type: 'json' };
 import { clearCamera, recordCamera } from './zoom.ts';
-import { movementSound, trooperMeleeSound } from './soundEvents.ts';
+import { movementSound, recordShieldContact, SHIELD_CONTACT, trooperMeleeSound } from './soundEvents.ts';
 import { recordedStride } from './stride.ts';
+import { staminaTrack } from './stamina.ts';
 import { CHANNEL, DASH, DUCKED, LIGHT_MELEE, MANTLE, MELEE, MELEE_LUNGE, MELEE_WINDUP, ON_GROUND, PARRY, RELOAD, RELOAD_STEP, SLIDE, SPRINT, WINDUP, ZIPLINE } from './types.ts';
-import type { CameraTrack, Cast, ChargeState, Cooldown, Hit, IncomingDamage, Kill, MovementSound, Objective, ObjectiveKind, OrbHit, Projectile, Replay, ReplayParser, Shot, Signature, SoulAward, SoulOrb, Team, TrooperMeleeSound, UltimateState, Unit, UnitHit, UnitTarget, Zipline } from './types.ts';
+import type { Absorption, CameraTrack, Camp, Cast, ChargeState, Cooldown, Heal, Hit, IncomingDamage, Kill, MovementSound, Objective, ObjectiveKind, OrbHit, Pickup, Projectile, ReloadState, Replay, ReplayParser, ShieldContact, Shop, Shot, Signature, SoulAward, SoulOrb, Team, TimeWall, TrooperMeleeSound, UltimateState, Unit, UnitHit, UnitTarget, Zipline } from './types.ts';
 
-// 32 samples per second at the 64-tick server rate; the viewer interpolates between them.
-const TICKS_PER_SAMPLE = 2;
-// Troopers are sampled at 16 per second, which keeps a match's waves to a few megabytes.
-const UNIT_STRIDE = 2;
 // A trooper moving further than this between its samples was reused for a new trooper.
 const UNIT_JUMP = 1500;
 
 const GAME_STATE_IN_PROGRESS = 7;
+const HEAL_FLASH = 2;
 
 // Parser-only phase, discarded when movement flags are packed into 16 bits.
 const ZIPLINE_APPROACH = 1 << 16;
@@ -99,6 +103,25 @@ const BEAMS = new Map<number, Hit['beam']>([
   [abilityId('citadel_ability_bebop_laser_beam'), 'laser'],
 ]);
 
+const STATUS_TICKS = abilityIndex([
+  'ability_afterburn', 'citadel_ability_shiv_dagger', 'ability_ratking_ratnibble', 'upgrade_weapon_backstabber',
+  'upgrade_toxic_bullets', 'synth_affliction', 'mirage_fire_beetles', 'upgrade_spirit_burn', 'ability_werewolf_maulingleap',
+]);
+const AREA_TICKS = abilityIndex(['ability_flame_dash', 'ability_blood_bomb', 'citadel_ability_tengu_urn', 'upgrade_thermal_detonator']);
+const DEFERRED_TICKS = abilityIndex(['citadel_ability_shiv_defer_damage', 'ability_priest_flashbang']);
+const PULSE_GRENADE = abilityId('citadel_ability_chrono_pulse_grenade');
+const PROJECTILE_IMPACTS = abilityIndex(['ability_blood_bomb', 'citadel_ability_rocket_barrage', 'citadel_ability_shieldedsentry']);
+
+export function periodicAbility(id: number, type: number, citadelType: number) {
+  if (citadelType === 2 && id === PULSE_GRENADE) return 'citadel_ability_chrono_pulse_grenade';
+  // These type bits also occur on direct attacks. Require a known periodic source as well.
+  if (type & (1 << 22)) {
+    if (citadelType === 7) return DEFERRED_TICKS.get(id);
+    if (citadelType === 2) return STATUS_TICKS.get(id);
+  }
+  if (citadelType === 2 && (type & (1 << 23))) return AREA_TICKS.get(id);
+}
+
 const OBJECTIVE_KINDS: Record<string, ObjectiveKind> = {
   CNPC_TrooperBoss: 'Guardian',
   CNPC_Boss_Tier2: 'Walker',
@@ -130,6 +153,18 @@ const AXES = ['X', 'Y', 'Z'].map((axis) => [`${ORIGIN}.m_cell${axis}`, `${ORIGIN
 const coord = (entity: Entity, axis: number) =>
   (entity.getField<number>(AXES[axis][0])! - 64) * 512 + entity.getField<number>(AXES[axis][1])!;
 
+function incomingYaw(source: Entity | null, target: Entity | null, { x, y, z }: { x: number; y: number; z: number }) {
+  if (!source?.active || !target?.active) return;
+  const horizontal = Math.hypot(x, y);
+  if (!(horizontal > 0.05 && Math.abs(Math.hypot(horizontal, z) - 1) < 0.001)) return;
+  // A melee sweep or knockback can point away from the inflictor. Only show a corroborated incoming bearing.
+  const dx = coord(target, 0) - coord(source, 0);
+  const dy = coord(target, 1) - coord(source, 1);
+  const distance = Math.hypot(dx, dy);
+  if (!(distance >= 1 && x * dx + y * dy >= Math.cos(Math.PI / 12) * horizontal * distance)) return;
+  return Math.atan2(-y, -x) * 180 / Math.PI;
+}
+
 const ROTATION = 'CBodyComponent.m_skeletonInstance.m_angRotation';
 // m_vecConnectionDir of a link to the node after this one; 2 links back.
 const ZIPLINE_NEXT = 3;
@@ -150,11 +185,17 @@ const NPC_KINDS: Partial<Record<number, IncomingDamage['kind']>> = {
 };
 const NPC_ICONS = abilityIndex(Object.keys(unitIcons));
 const npcIcon = (unit: Entity) => NPC_ICONS.get(unit.getField<number>('m_nSubclassID') ?? 0);
+const LIGHTNING_BALL = abilityId('citadel_ability_lightning_ball');
+const SENTRY_ABILITY = abilityId('citadel_ability_shieldedsentry');
 const MEDIC_SUBCLASS = abilityId('trooper_medic');
 const SINNERS_SUBCLASS = abilityId('neutral_sinners_sacrifice');
+const PICKUP_SPAWNERS = [['CCitadel_PickupSpawner', 'snack'], ['CCitadel_PickupItemSpawner', 'bridge']] as const;
+const PICKUP_DROPS = [['CCitadel_Pickup_Health', 'snack'], ['CCitadel_Pickup_Modifier', 'bridge']] as const;
+const CRATE_TYPES = new Set([202631964, 3719077267, 3986897915]);
 const SOUL_CLASSES = ['CItemXP', 'CCitadel_Pickup_AssignedCurrencies', 'CCitadel_Pickup_Gold', 'CCitadel_Pickup_SoulBag'];
 const NEUTRAL_ORB_SUBCLASS = 7345281;
 const SOUL_DENY_SOURCE = 23;
+const MELEE_ABILITY = /^(citadel_)?ability_melee_/;
 const EF_NODRAW = 32;
 
 const toTeam = (teamNum: number | undefined): Team => (teamNum === 2 ? 0 : teamNum === 3 ? 1 : -1);
@@ -235,16 +276,20 @@ interface TrackBuilder {
   view: number[];
   camera: CameraTrack;
   stats: ReturnType<typeof heroStats>;
+  stamina: ReturnType<typeof staminaTrack>;
   motion: number[];
   stridePhase: number[];
   health: number[];
   maxHealth: number[];
+  deferredDamage?: { tick: number; amount: number }[];
   souls: number[];
   balance?: number[];
   unlocked: number[];
   knownSlots: number;
   signatures: Signature[];
+  primaryHandles: number[];
   ammo: number[];
+  reloads?: ReloadState[];
   moves: number[];
   airJump: ReturnType<typeof airJumpDetector>;
   airJumps: number[];
@@ -257,12 +302,26 @@ interface TrackBuilder {
   ultimate: UltimateState[];
 }
 
+const TRAINED_RANKS = [0x10000, 0x30000, 0x70000, 0xf0000];
+
+function recordUpgrade(slot: Signature, controller: Entity, tick: number, info?: number) {
+  if (info === undefined) {
+    // Controller updates can trail the ability by six ticks and include extra forms between slots.
+    const states = controller.getField<{ m_ItemID: number; m_nUpgradeInfo: number }[]>('m_PlayerDataGlobal.m_vecAbilityUpgradeState');
+    info = states?.find(state => state?.m_ItemID === slot.id)?.m_nUpgradeInfo;
+  }
+  if (!info) return;
+  const rank = TRAINED_RANKS.indexOf(info);
+  if (rank < 0 || slot.upgrades?.at(-1)?.rank === rank) return;
+  (slot.upgrades ??= []).push({ tick, rank });
+}
+
 function recordSignature(track: TrackBuilder, index: number, ability: Entity, tick: number, now: number, interval: number) {
   const id = ability.getField<number>('m_nSubclassID');
   if (!id) return;
-  const primary = track.signatures[index];
-  if (!primary) track.signatures[index] = { id };
-  else if ((primary.changes?.at(-1)?.id ?? primary.id) !== id) {
+  const primary = track.signatures[index] ??= { id };
+  if (id === primary.id) track.primaryHandles[index] = ability.handle;
+  if ((primary.changes?.at(-1)?.id ?? primary.id) !== id) {
     (primary.changes ??= []).push({ tick, id });
   }
 
@@ -299,19 +358,32 @@ export const deademParser: ReplayParser = {
         MessagePacketType.CITADEL_USER_MESSAGE_HERO_KILLED,
         MessagePacketType.CITADEL_USER_MESSAGE_BOSS_KILLED,
         MessagePacketType.CITADEL_USER_MESSAGE_DAMAGE,
+        MessagePacketType.CITADEL_USER_MESSAGE_TRIGGER_DAMAGE_FLASH,
+        MessagePacketType.CITADEL_USER_MESSAGE_ITEM_PURCHASE_NOTIFICATION,
+        MessagePacketType.CITADEL_USER_MESSAGE_ABILITY_CHANGED,
         MessagePacketType.CITADEL_USER_MESSAGE_CURRENCY_CHANGED,
         MessagePacketType.CITADEL_USER_MESSAGE_IMPORTANT_ABILITY_USED,
         MessagePacketType.CITADEL_USER_MESSAGE_CAMERA_CONTROLLER,
         MessagePacketType.USER_MESSAGE_PARTICLE_MANAGER,
         MessagePacketType.GE_FIRE_BULLETS,
         MessagePacketType.GE_SOS_START_SOUND_EVENT,
+        MessagePacketType.CITADEL_USER_MESSAGE_PARTICIPANT_START_SOUND_EVENT,
       ],
       entityClasses: [
+        'CBaseEntity',
         'CCitadelGameRulesProxy',
+        'CCitadelTeam',
         'CCitadelPlayerController',
         'CCitadelPlayerPawn',
         'CCitadelZipLineNode',
+        'CCitadel_ShopProp',
+        'CCitadel_BreakableProp',
+        ...PICKUP_SPAWNERS.map(([name]) => name),
+        ...PICKUP_DROPS.map(([name]) => name),
         'CCitadelBaseTriggerAbility',
+        'CNPC_BaseDefenseSentry',
+        'CNPC_Boss_Tier3Core',
+        'CCitadelBulletTimeWarp',
         ...Object.keys(MOVEMENT),
         ...SOUL_CLASSES,
         ...Object.keys(UNIT_KINDS),
@@ -332,10 +404,16 @@ export const deademParser: ReplayParser = {
     const clock: number[] = [];
     const kills: Kill[] = [];
     const hits: Hit[] = [];
+    const absorptions: Absorption[] = [];
+    const heals: Heal[] = [];
     const incoming: IncomingDamage[] = [];
     const incomingIds: number[] = [];
     const unitHits: UnitHit[] = [];
     const neutrals: UnitTarget[] = [];
+    const camps: Camp[] = [];
+    const shops: Shop[] = [];
+    const liveShops = new Map<number, Shop>();
+    let minimapBounds: Replay['minimapBounds'];
     const liveTargets = new Map<number, { target: UnitTarget; lastHit: number }>();
     const orbHits: OrbHit[] = [];
     const soulAwards: SoulAward[] = [];
@@ -349,15 +427,18 @@ export const deademParser: ReplayParser = {
     const shots: Shot[] = [];
     const movementSounds: MovementSound[] = [];
     const trooperMeleeSounds: TrooperMeleeSound[] = [];
+    const shieldContacts: ShieldContact[] = [];
     const units: Unit[] = [];
     const liveUnits = new Map<number, UnitBuilder>();
     const projectiles: Projectile[] = [];
-    const projectileIds = new Map<Projectile, number>();
+    const sourceIds = new Map<Projectile | UnitTarget | Kill, number>();
     const liveProjectiles = new Map<string, ProjectileBuilder>();
+    const timeWalls: TimeWall[] = [];
+    const liveWalls = new Map<number, TimeWall>();
     let tick = 0;
 
     let projectileClasses: string[] = [];
-    const position = (entity: Entity) => [coord(entity, 0), coord(entity, 1), coord(entity, 2)];
+    const position = (entity: Entity): [number, number, number] => [coord(entity, 0), coord(entity, 1), coord(entity, 2)];
 
     const trackTarget = (unit: Entity, bounds = unit.getField<ArrayLike<number>>('m_Collision.m_vecMaxs')) => {
       const existing = liveTargets.get(unit.handle);
@@ -368,30 +449,60 @@ export const deademParser: ReplayParser = {
       const height = bounds && Number.isFinite(bounds[2]) && bounds[2] > 0 ? bounds[2] : 80;
       const target: UnitTarget = { kind, team, npc, height, states: [] };
       if (Object.hasOwn(NEUTRAL_KINDS, unit.class.name)) target.handle = unit.handle;
+      if (kind === 'Chess Piece') {
+        const handle = unit.getField<number>('m_hAbility');
+        const id = handle === undefined ? undefined : demo.getEntityByHandle(handle)?.getField<number>('m_nSubclassID');
+        if (id !== undefined) sourceIds.set(target, id);
+      }
       const active = { target, lastHit: -1 };
       liveTargets.set(unit.handle, active);
       return active;
     };
 
+    const updateObjective = (objective: Objective, entity: Entity) => {
+      const yaw = entity.getField<ArrayLike<number>>(ROTATION)?.[1];
+      if (yaw !== undefined && Number.isFinite(yaw) && yaw !== (objective.turns?.at(-1)?.yaw ?? objective.yaw)) {
+        (objective.turns ??= []).push({ tick, yaw });
+      }
+      if (objective.kind !== 'Patron') return;
+      const mask = Number(entity.getField<bigint>('CBodyComponent.m_skeletonInstance.m_modelState.m_MeshGroupMask'));
+      if (Number.isSafeInteger(mask) && objective.meshMasks?.at(-1)?.mask !== mask) {
+        (objective.meshMasks ??= []).push({ tick, mask });
+      }
+      const phase = entity.getField<number>('m_ePhase');
+      const aliveState = entity.getField<number>('m_eAliveState');
+      const previous = objective.phases?.at(-1);
+      if (phase !== undefined && aliveState !== undefined && (phase !== previous?.phase || aliveState !== previous?.aliveState)) {
+        (objective.phases ??= []).push({ tick, phase, aliveState });
+      }
+      const scale = entity.getField<number>('CBodyComponent.m_skeletonInstance.m_flScale');
+      if (scale !== undefined && Number.isFinite(scale) && scale > 0 && scale !== (objective.scales?.at(-1)?.scale ?? 1)) {
+        (objective.scales ??= []).push({ tick, scale });
+      }
+    };
+
     const sampleUnits = (n: number) => {
-      const seen = new Set<number>();
-      for (const entity of demo.getEntitiesByClassName('CNPC_Trooper')) {
+      for (const entity of demo.getEntitiesByClassNameIterator('CNPC_Trooper')) {
+        let live = liveUnits.get(entity.index);
+        if (!entity.active && !live) continue;
         const life = entity.getField<number>('m_lifeState');
         const health = entity.getField<number>('m_iHealth');
-        let live = liveUnits.get(entity.index);
         if (life === undefined || health === undefined) continue;
         if (!entity.active || life !== 0 || health <= 0) {
           if (live?.unit.handle === entity.handle) {
-            const at = n * UNIT_STRIDE * TICKS_PER_SAMPLE;
-            if (life !== 0 || health <= 0) live.unit.deathTick = at;
-            else live.unit.dormantTick = at;
+            if (life !== 0 || health <= 0) live.unit.deathTick = n;
+            else live.unit.dormantTick = n;
           }
           continue;
         }
-        const [x, y, z] = position(entity);
-        if (live && (entity.handle !== live.unit.handle || Math.hypot(x - live.pos.at(-4)!, y - live.pos.at(-3)!) > UNIT_JUMP)) {
-          endUnit(entity.index, live);
-          live = undefined;
+        const x = coord(entity, 0), y = coord(entity, 1), z = coord(entity, 2);
+        if (live) {
+          const last = live.pos.length - 4;
+          const dx = x - live.pos[last], dy = y - live.pos[last + 1];
+          if (entity.handle !== live.unit.handle || dx * dx + dy * dy > UNIT_JUMP * UNIT_JUMP) {
+            endUnit(entity.index, live);
+            live = undefined;
+          }
         }
         if (!live) {
           const maxHealth = entity.getField<number>('m_iMaxHealth');
@@ -402,9 +513,9 @@ export const deademParser: ReplayParser = {
         }
         live.health.push(health);
         live.pos.push(x, y, z, entity.getField<number[]>(ROTATION)?.[1] ?? 0);
-        seen.add(entity.index);
       }
-      for (const [index, live] of liveUnits) if (!seen.has(index)) endUnit(index, live);
+      // Every live unit adds one health sample per tick, including when standing still.
+      for (const [index, live] of liveUnits) if (live.unit.start + live.health.length <= n) endUnit(index, live);
     };
     const endUnit = (index: number, live: UnitBuilder) => {
       live.unit.health = Uint16Array.from(live.health);
@@ -412,6 +523,46 @@ export const deademParser: ReplayParser = {
       liveUnits.delete(index);
     };
 
+    const sampleTimeWalls = () => {
+      for (const [handle, wall] of liveWalls) {
+        const entity = demo.getEntityByHandle(handle);
+        if (!entity?.active || ((entity.getField<number>('m_fEffects') ?? 0) & EF_NODRAW)) wall.end = Math.min(wall.end, tick);
+        if (tick >= wall.end) liveWalls.delete(handle);
+      }
+      if (!demo.server || casts.at(-1)?.tick !== tick || timeWalls.at(-1)?.tick === tick) return;
+      // The wall has no owner handle and can report the opposing team. Require a unique same-tick cast.
+      let hero: number | undefined;
+      for (let i = casts.length - 1; i >= 0 && casts[i].tick === tick; i--) {
+        if (casts[i].ability !== 'citadel_ability_chrono_time_wall') continue;
+        if (hero !== undefined) return;
+        hero = casts[i].hero;
+      }
+      if (hero === undefined) return;
+      const interval = demo.server.tickInterval;
+      const walls = demo.getEntitiesByClassName('CCitadelBulletTimeWarp').filter((entity) =>
+        entity.active && !((entity.getField<number>('m_fEffects') ?? 0) & EF_NODRAW) &&
+        Math.round((entity.getField<number>('m_flCreateTime') ?? NaN) / interval) === demo.serverTick);
+      if (walls.length !== 1) return;
+      const entity = walls[0];
+      const expires = entity.getField<number>('m_flExpireTime');
+      const created = entity.getField<number>('m_flCreateTime')!;
+      const rotation = entity.getField<ArrayLike<number>>(ROTATION);
+      const mins = entity.getField<ArrayLike<number>>('m_Collision.m_vecMins');
+      const maxs = entity.getField<ArrayLike<number>>('m_Collision.m_vecMaxs');
+      const scale = entity.getField<number>('CBodyComponent.m_skeletonInstance.m_flScale') ?? 1;
+      if (!rotation || !mins || !maxs || expires === undefined || !(expires > created) || !(scale > 0)) return;
+      if (![0, 1, 2].every((i) => maxs[i] > 0 && mins[i] === -maxs[i])) return;
+      const [x, y, z] = position(entity);
+      const [pitch, yaw, roll] = Array.from(rotation);
+      const end = tick + (expires - created) / interval;
+      const depth = 2 * maxs[0] * scale, width = 2 * maxs[1] * scale, height = 2 * maxs[2] * scale;
+      if (![x, y, z, pitch, yaw, roll, end, depth, width, height].every(Number.isFinite)) return;
+      const wall = { tick, end, hero, x, y, z, pitch, yaw, roll, depth, width, height };
+      timeWalls.push(wall);
+      liveWalls.set(entity.handle, wall);
+    };
+
+    const projectileKey = (entity: Entity) => `${entity.handle}:${entity.getField('m_flCreateTime')}`;
     const sampleProjectiles = (n: number) => {
       const seen = new Set<string>();
       if (!projectileClasses.length) {
@@ -421,7 +572,7 @@ export const deademParser: ReplayParser = {
         // Some ability and item class names contain "Projectile" but have no flight path.
         const point = position(entity);
         if (!point.every(Number.isFinite)) continue;
-        const key = `${entity.handle}:${entity.getField('m_flCreateTime')}`;
+        const key = projectileKey(entity);
         let live = liveProjectiles.get(key);
         if (!live) {
           const team = toTeam(entity.getField('m_iTeamNum'));
@@ -430,7 +581,10 @@ export const deademParser: ReplayParser = {
           liveProjectiles.set(key, live);
           projectiles.push(live.projectile);
           const id = entity.getField<number>('m_abilityID');
-          if (id !== undefined) projectileIds.set(live.projectile, id);
+          if (id !== undefined) sourceIds.set(live.projectile, id);
+          const owner = entity.getField<number>('m_hOwnerEntity');
+          const hero = owner === undefined ? -1 : heroOfPawn(demo.getEntityByHandle(owner)?.index);
+          if (hero >= 0 && tracks[hero].team === team) live.projectile.hero = hero;
         }
         live.pos.push(...point);
         seen.add(key);
@@ -442,9 +596,37 @@ export const deademParser: ReplayParser = {
       }
     };
 
-    // Ziplines do not move, so the first nodes seen are all of them.
-    const readZiplines = () => {
-      for (const node of demo.getEntitiesByClassName('CCitadelZipLineNode')) {
+    type ZiplineNode = { entity: Entity; team: Team };
+    const captureNodes: ZiplineNode[] = [];
+    const links: { span: Zipline; start: ZiplineNode; end: ZiplineNode }[] = [];
+    let ziplineTeamId: number | undefined;
+    const ziplineTeam = (start: ZiplineNode, end: ZiplineNode): Team => start.team === end.team ? start.team : -1;
+    const sampleZiplines = () => {
+      if (ziplines.length) {
+        if (ziplineTeamId === undefined) return;
+        let changed = false;
+        for (const point of captureNodes) {
+          const team = toTeam(point.entity.getFieldById(ziplineTeamId));
+          if (team === point.team) continue;
+          point.team = team;
+          changed = true;
+        }
+        if (!changed) return;
+        for (const { span, start, end } of links) {
+          const team = ziplineTeam(start, end);
+          if (team !== (span.states?.at(-1)?.team ?? span.team)) (span.states ??= []).push({ tick, team });
+        }
+        return;
+      }
+      captureNodes.length = 0;
+      const nodes = new Map<number, ZiplineNode>();
+      for (const entity of demo.getEntitiesByClassNameIterator('CCitadelZipLineNode')) {
+        ziplineTeamId ??= entity.class.getFieldAccessor('m_iTeamNum')?.fieldPath.id;
+        nodes.set(entity.handle, { entity, team: toTeam(entity.getField('m_iTeamNum')) });
+      }
+      for (const start of nodes.values()) {
+        const node = start.entity;
+        if (node.getField('m_bCapturable') !== false) captureNodes.push(start);
         const from = [0, 1, 2].map((axis) => coord(node, axis));
         const out = node.getField<number[]>('m_vTangentOut')!;
         for (let i = 0; ; i++) {
@@ -452,28 +634,156 @@ export const deademParser: ReplayParser = {
           const handle = node.getField<number>(`m_vecConnections.${slot}`);
           if (handle === undefined) break;
           if (node.getField<number>(`m_vecConnectionDir.${slot}`) !== ZIPLINE_NEXT) continue;
-          const next = demo.getEntityByHandle(handle);
-          if (!next) continue;
+          const end = nodes.get(handle);
+          if (!end) continue;
+          const next = end.entity;
           const to = [0, 1, 2].map((axis) => coord(next, axis));
           const into = next.getField<number[]>('m_vTangentIn')!;
-          ziplines.push({
-            team: toTeam(node.getField('m_iTeamNum')),
+          const span: Zipline = {
+            team: ziplineTeam(start, end),
             curve: [...from, ...from.map((c, k) => c + out[k]), ...to.map((c, k) => c + into[k]), ...to],
-          });
+          };
+          ziplines.push(span);
+          links.push({ span, start, end });
         }
+      }
+    };
+
+    const sampleShops = () => {
+      for (const entity of demo.getEntitiesByClassNameIterator('CCitadel_ShopProp')) {
+        if (!entity.active || liveShops.has(entity.handle)) continue;
+        const [x, y, z] = position(entity);
+        if (![x, y, z].every(Number.isFinite)) continue;
+        const shop: Shop = { team: toTeam(entity.getField('m_iTeamNum')), x, y, z, states: [] };
+        shops.push(shop);
+        liveShops.set(entity.handle, shop);
+      }
+      for (const [handle, shop] of liveShops) {
+        const entity = demo.getEntityByHandle(handle);
+        const open = !!entity?.active && entity.getField('m_bIsShopOpen') === true;
+        if (shop.states.at(-1)?.open !== open) shop.states.push({ tick, open });
+        if (!entity) liveShops.delete(handle);
+      }
+    };
+
+    const pickups: Pickup[] = [];
+    const mapSpawns: NonNullable<Replay['mapSpawns']> = {};
+    const spawners = new Map<Pickup, Entity>();
+    const drops = new Map<number, { frame?: number; point?: Pickup }>();
+    const activeDrops = new Map<Pickup, Entity>();
+    const breakables = new Set<number>();
+    const wave = new Set<number>();
+    let waveTime = -1;
+
+    const samplePickups = (playing: boolean, now: number, serverTime: number) => {
+      if (!playing) {
+        for (const pickup of pickups) {
+          const last = pickup.states.at(-1);
+          if (last?.active || last?.next) pickup.states.push({ tick, active: false });
+        }
+        return;
+      }
+      if (!pickups.length) {
+        for (const [name, kind] of PICKUP_SPAWNERS) {
+          for (const entity of demo.getEntitiesByClassNameIterator(name)) {
+            const [x, y, z] = position(entity);
+            if (!entity.active || ![x, y, z].every(Number.isFinite)) continue;
+            const pickup = { kind, x, y, z, states: [] };
+            pickups.push(pickup);
+            spawners.set(pickup, entity);
+          }
+        }
+      }
+      activeDrops.clear();
+      for (const [name, kind] of PICKUP_DROPS) {
+        for (const entity of demo.getEntitiesByClassNameIterator(name)) {
+          if (!entity.active || !entity.getField('m_bActive') || ((entity.getField<number>('m_fEffects') ?? 0) & EF_NODRAW)) continue;
+          const frame = entity.getField<number>('m_ubInterpolationFrame');
+          let drop = drops.get(entity.handle);
+          if (!drop || frame !== drop.frame) {
+            // Trooper heals and statue rewards share these classes, but spawn away from the fixed pads.
+            const [x, y, z] = position(entity);
+            const point = pickups.find(p => p.kind === kind && p.x === x && p.y === y && p.z === z);
+            drops.set(entity.handle, drop = { frame, point });
+          }
+          if (drop.point) activeDrops.set(drop.point, entity);
+        }
+      }
+      let newSnacks = 0, newBridges = 0;
+      for (const pickup of pickups) {
+        const entity = activeDrops.get(pickup);
+        const active = !!entity;
+        const last = pickup.states.at(-1);
+        if (!last && !active) continue;
+        let next: number | undefined;
+        if (pickup.kind === 'bridge') {
+          if (!last) newBridges++;
+          // The pre-round deadline is stale. Use the updated server deadline only after the first real drop.
+          const at = spawners.get(pickup)!.getField<number>('m_tNextDropTime');
+          if (at && Number.isFinite(at) && at > serverTime) next = Math.round(now + at - serverTime);
+        } else if (!last) newSnacks++;
+        if (last?.active !== active || last?.next !== next || last?.handle !== entity?.handle) {
+          const state: Pickup['states'][number] = { tick, active, next };
+          if (entity) {
+            state.handle = entity.handle;
+            state.subclass = entity.getField<number>('m_nSubclassID');
+          }
+          pickup.states.push(state);
+        }
+      }
+
+      if (newSnacks > 1) mapSpawns.snacks ??= Math.round(now);
+      if (newBridges > 1) mapSpawns.bridge ??= Math.round(now);
+      if (mapSpawns.tunnelCrates !== undefined) return;
+      for (const entity of demo.getEntitiesByClassNameIterator('CCitadel_BreakableProp')) {
+        if (breakables.has(entity.handle)) continue;
+        breakables.add(entity.handle);
+        const id = entity.getField<number>('m_nSubclassID');
+        if (!id || !CRATE_TYPES.has(id)) continue;
+        const second = Math.floor(now);
+        if (second !== waveTime) {
+          waveTime = second;
+          wave.clear();
+        }
+        wave.add(id);
+        if (wave.size !== CRATE_TYPES.size) continue;
+        if (mapSpawns.bridge === second) mapSpawns.tunnelCrates = second;
+        else mapSpawns.crates ??= second;
       }
     };
 
     const matchClock = () => {
       const rules = demo.getEntitiesByClassName('CCitadelGameRulesProxy')[0];
       if (!rules || !demo.server || demo.serverTick === null) return 0;
+      if (!minimapBounds) {
+        const min = rules.getField<ArrayLike<number>>('m_pGameRules.m_vMinimapMins');
+        const max = rules.getField<ArrayLike<number>>('m_pGameRules.m_vMinimapMaxs');
+        if (min && max && min[0] < max[0] && min[1] < max[1] && [min[0], min[1], max[0], max[1]].every(Number.isFinite)) {
+          minimapBounds = { minX: min[0], maxX: max[0], minY: min[1], maxY: max[1] };
+        }
+      }
+      const times = rules.getField<number[]>('m_pGameRules.m_vecNeutralCampNextSpawnTimes');
+      if (times?.length) {
+        if (!camps.length) {
+          const points = rules.getField<number[][]>('m_pGameRules.m_vecNeutralCampTimerOrigins');
+          const bosses = rules.getField<boolean[]>('m_pGameRules.m_vecNeutralCampTimerIsMidBoss');
+          if (points?.length === times.length && points.every(p => Number.isFinite(p?.[0]) && Number.isFinite(p?.[1]))) {
+            points.forEach(([x, y], i) => camps.push({ x, y, boss: !!bosses?.[i], timers: [] }));
+          }
+        }
+        for (let i = 0; i < camps.length; i++) {
+          const at = times[i] > 0 && Number.isFinite(times[i]) ? times[i] : 0;
+          const timers = camps[i].timers;
+          if ((timers.at(-1)?.at ?? 0) !== at) timers.push({ tick: clock.length, at });
+        }
+      }
       const atUpdate = rules.getField<number>('m_pGameRules.m_flMatchClockAtLastUpdate') ?? 0;
-      const running =
-        !rules.getField('m_pGameRules.m_bGamePaused') &&
-        rules.getField('m_pGameRules.m_eGameState') === GAME_STATE_IN_PROGRESS;
-      if (!running) return atUpdate;
+      const playing = rules.getField('m_pGameRules.m_eGameState') === GAME_STATE_IN_PROGRESS;
+      const running = playing && !rules.getField('m_pGameRules.m_bGamePaused');
       const updateTick = rules.getField<number>('m_pGameRules.m_nMatchClockUpdateTick') ?? demo.serverTick;
-      return atUpdate + (demo.serverTick - updateTick) * demo.server.tickInterval;
+      const now = running ? atUpdate + (demo.serverTick - updateTick) * demo.server.tickInterval : atUpdate;
+      if (running || !playing) samplePickups(playing, now, demo.serverTick * demo.server.tickInterval);
+      return now;
     };
 
     /** Index into tracks of the hero whose pawn has this entity index, or -1 for anything else. */
@@ -485,10 +795,20 @@ export const deademParser: ReplayParser = {
       return controller ? tracks.indexOf(trackByController.get(controller.index)!) : -1;
     };
 
+    const grenades = pulseGrenades(handle => {
+      const source = demo.getEntityByHandle(handle);
+      const owner = source?.getField<number>('m_hOwnerEntity');
+      return owner === undefined ? -1 : heroOfPawn(demo.getEntityByHandle(owner)?.index);
+    });
     const particles = particleLinks(tracks, (handle) => {
       const pawn = demo.getEntityByHandle(handle);
       return pawn?.active ? heroOfPawn(pawn.index) : -1;
     });
+
+    const vacuumHero = (entity: Entity) => {
+      const target = entity.getField<number>('m_hVacuumTarget');
+      return target === undefined ? -1 : heroOfPawn(demo.getEntityByHandle(target)?.index);
+    };
 
     const sampleSoulOrbs = (n: number) => {
       const seen = new Set<number>();
@@ -513,9 +833,8 @@ export const deademParser: ReplayParser = {
             soulOrbs.push(orb);
           }
           if (ground && !live.orb.vacuum) {
-            const target = entity.getField<number>('m_hVacuumTarget');
-            const hero = target === undefined ? -1 : heroOfPawn(demo.getEntityByHandle(target)?.index);
-            if (hero >= 0) live.orb.vacuum = { tick: n * TICKS_PER_SAMPLE, hero };
+            const hero = vacuumHero(entity);
+            if (hero >= 0) live.orb.vacuum = { tick: n, hero };
           }
           live.pos.push(...point);
           seen.add(handle);
@@ -530,7 +849,8 @@ export const deademParser: ReplayParser = {
 
     const movements = new Map<number, number>();
     const riders = new Map<number, Entity>();
-    const loading = new Map<TrackBuilder, { handle: number; clip: number; start: number }>();
+    const availableSlots: (number | undefined)[] = [];
+    const loading = new Map<TrackBuilder, { handle: number; clip: number; start: number; end: number; pause: number }>();
     const sample = () => {
       const n = clock.length;
       clock.push(matchClock());
@@ -555,6 +875,10 @@ export const deademParser: ReplayParser = {
         }
       }
 
+      for (const team of demo.getEntitiesByClassNameIterator('CCitadelTeam')) {
+        const side = toTeam(team.getField('m_iTeamNum'));
+        if (side >= 0) availableSlots[side] = inventorySlots(team.getField('m_nFlexSlotsUnlocked'));
+      }
       for (const controller of demo.getEntitiesByClassName('CCitadelPlayerController')) {
         let track = trackByController.get(controller.index);
         if (!track) {
@@ -572,6 +896,7 @@ export const deademParser: ReplayParser = {
             view: new Array(n * 3).fill(0),
             camera: {},
             stats: heroStats(),
+            stamina: staminaTrack(),
             motion: new Array(n * 4).fill(0),
             stridePhase: new Array(n).fill(0),
             health: new Array(n).fill(0),
@@ -580,6 +905,7 @@ export const deademParser: ReplayParser = {
             unlocked: new Array(n).fill(0),
             knownSlots: 0,
             signatures: [],
+            primaryHandles: [],
             ammo: new Array(n).fill(-1),
             moves: new Array(n).fill(0),
             airJump: airJumpDetector(),
@@ -595,16 +921,17 @@ export const deademParser: ReplayParser = {
         }
         const pawn = demo.getEntityByHandle(controller.getField<number>('m_hHeroPawn')!);
         if (!pawn) {
+          for (const slot of track.signatures) if (slot) recordUpgrade(slot, controller, tick);
           recordUltimate(track.ultimate, controller, undefined, tick, now, interval);
           continue;
         }
         const mask = pawn.getField<bigint>('CBodyComponent.m_skeletonInstance.m_modelState.m_MeshGroupMask');
         if (typeof mask === 'bigint' && mask !== track.meshGroups.at(-1)?.mask) {
-          track.meshGroups.push({ tick: n * TICKS_PER_SAMPLE, mask });
+          track.meshGroups.push({ tick: n, mask });
         }
         const eye = pawn.getField<ArrayLike<number>>('m_angEyeAngles');
         const alive = controller.getField('m_PlayerDataGlobal.m_bAlive');
-        if (!alive && track.health[n - 1] && demo.server) clearCamera(track.camera, n * TICKS_PER_SAMPLE, demo.server.tickRate);
+        if (!alive && track.health[n - 1] && demo.server) clearCamera(track.camera, n, demo.server.tickRate);
         track.pos.push(coord(pawn, 0), coord(pawn, 1), coord(pawn, 2));
         track.ang.push(eye?.[0] ?? 0, eye?.[1] ?? 0);
         const camera = pawn.getField<ArrayLike<number>>('m_angClientCamera');
@@ -613,13 +940,14 @@ export const deademParser: ReplayParser = {
           height > 0 && height < 256 ? height : track.view.at(-1) || 64);
         const yaw = pawn.getField<number[]>(ROTATION)?.[1] ?? eye?.[1] ?? 0;
         const radians = yaw * Math.PI / 180;
-        const dt = TICKS_PER_SAMPLE * (demo.server?.tickInterval ?? 1 / 64);
+        const dt = demo.server?.tickInterval ?? 1 / 64;
         const vx = pawn.getField<number>('m_vecVelocity.m_vecX') ?? (n ? (track.pos[n * 3] - track.pos[n * 3 - 3]) / dt : 0);
         const vy = pawn.getField<number>('m_vecVelocity.m_vecY') ?? (n ? (track.pos[n * 3 + 1] - track.pos[n * 3 - 2]) / dt : 0);
         const speed = Math.hypot(vx, vy);
         const stride = alive && track.health[n - 1] ? track.motion[n * 4 - 1] + dt * Math.min(speed / 300, 2.3) : 0;
         track.motion.push(yaw, vx * Math.cos(radians) + vy * Math.sin(radians), vy * Math.cos(radians) - vx * Math.sin(radians), stride);
         track.health.push(alive ? (controller.getField<number>('m_PlayerDataGlobal.m_iHealth') ?? 0) : 0);
+        track.stamina.record(pawn, n, now, interval);
         track.maxHealth.push(controller.getField<number>('m_PlayerDataGlobal.m_iHealthMax') ?? 0);
         track.souls.push(controller.getField<number>('m_PlayerDataGlobal.m_iGoldNetWorth') ?? 0);
         const gold = controller.getField<number>('m_PlayerDataGlobal.m_iGold');
@@ -648,6 +976,7 @@ export const deademParser: ReplayParser = {
         // A trigger or transformation can temporarily replace a learned ability.
         let unlocked = track.unlocked.at(-1) ?? 0;
         let ultimate: Entity | undefined;
+        let deferred = 0;
         for (const handle of pawn.getField<number[]>('m_CCitadelAbilityComponent.m_vecAbilities') ?? []) {
           const ability = demo.getEntityByHandle(handle);
           if (!ability) continue;
@@ -658,16 +987,31 @@ export const deademParser: ReplayParser = {
           if (slot === 6) ultimate = ability;
           const signature = slot !== undefined && slot >= 0 && slot <= 7;
           if (signature || activeItemSlot(slot) || (slot === 30 && ability.class.name === 'CCitadel_Ability_ZipLine_Boost')) {
-            recordCooldown(track.cooldowns, ability, n * TICKS_PER_SAMPLE, now, dt / TICKS_PER_SAMPLE);
+            recordCooldown(track.cooldowns, ability, n, now, dt);
           }
           if (signature) {
+            if (alive && ability.class.name === 'CCitadel_Ability_Shiv_Defer_Damage') {
+              const amount = ability.getField<number>('m_flTotalPendingDamage');
+              if (amount && Number.isFinite(amount) && amount > 0) deferred = amount;
+            }
             if (slot % 2 === 0) {
-              recordSignature(track, slot / 2, ability, tick, now, interval);
+              const index = slot / 2;
+              recordSignature(track, index, ability, tick, now, interval);
               const rank = ability.getField<number>('m_nUpgradeInfo');
               if (rank !== undefined) {
-                const bit = 1 << (slot / 2);
+                const bit = 1 << index;
                 track.knownSlots |= bit;
                 if (rank & 0x10000) unlocked |= bit;
+              }
+              const primary = track.signatures[index];
+              if (primary) {
+                let info = rank;
+                if (track.primaryHandles[index] !== handle) {
+                  const base = demo.getEntityByHandle(track.primaryHandles[index]);
+                  info = base?.active && base.getField('m_nSubclassID') === primary.id
+                    ? base.getField<number>('m_nUpgradeInfo') : undefined;
+                }
+                recordUpgrade(primary, controller, tick, info);
               }
             }
             const field = ability.class.name === 'CCitadel_Werewolf_Transformation' ? 'm_bIsTransformed'
@@ -675,24 +1019,43 @@ export const deademParser: ReplayParser = {
             if (field) {
               const active = !!ability.getField(field);
               if (active !== (track.alternateForm.at(-1)?.active ?? false)) {
-                track.alternateForm.push({ tick: n * TICKS_PER_SAMPLE, active });
+                track.alternateForm.push({ tick: n, active });
               }
             }
           }
+        }
+        if (deferred !== (track.deferredDamage?.at(-1)?.amount ?? 0)) {
+          (track.deferredDamage ??= []).push({ tick: n, amount: deferred });
         }
         recordUltimate(track.ultimate, controller, ultimate, tick, now, interval);
         track.unlocked.push(unlocked);
         if (windup?.getField('m_bInCastDelay')) moves |= WINDUP;
         if (channel?.getField('m_bChanneling')) moves |= CHANNEL;
         const clip = weapon?.getField<number>('m_iClip') ?? NaN;
-        track.stats.record(controller, n * TICKS_PER_SAMPLE, clip, weapon?.getField<number>('m_flAmmoFrac'));
+        track.stats.record(controller, n, clip, weapon?.getField<number>('m_flAmmoFrac'),
+          pawn.getField('m_nSpentCurrencies.0001'), availableSlots[track.team]);
         track.ammo.push(alive && Number.isInteger(clip) && clip >= 0 && clip <= 32767 ? clip : -1);
         if (alive && weapon?.getField('m_bInReload')) {
           moves |= RELOAD;
           const start = weapon.getField<number>('m_flLastReloadStartTime') ?? NaN;
+          const end = weapon.getField<number>('m_flNextAttackDelayEndTime') ?? 0;
+          const pause = weapon.getField<number>('m_flAttackDelayPauseEndTime') ?? 0;
           const previous = loading.get(track);
-          if (previous?.handle === weapon.handle && clip > previous.clip && start > previous.start) moves |= RELOAD_STEP;
-          loading.set(track, { handle: weapon.handle, clip, start });
+          const continuing = previous?.handle === weapon.handle;
+          if (continuing && clip > previous.clip && start > previous.start) moves |= RELOAD_STEP;
+          // Loading a shell restarts the step clock, but the attack deadline covers the entire magazine.
+          if (!continuing || end !== previous.end || pause !== previous.pause) {
+            const last = continuing ? track.reloads?.at(-1) : undefined;
+            const duration = last ? last.duration : (end - start) / dt;
+            const ready = n + (end - now) / dt;
+            // A stun can extend the attack lockout without undoing rounds already loaded.
+            const remaining = last ? Math.max(0, last.ready - Math.max(n, last.resume)) : duration;
+            const paused = last && pause > now ? n + (pause - now) / dt : n;
+            const resume = Math.max(paused, ready - remaining);
+            const valid = duration > 0 && Number.isFinite(duration + ready + resume);
+            (track.reloads ??= []).push({ tick: n, ready: valid ? ready : n, duration: valid ? duration : 0, resume: valid ? resume : n });
+          }
+          loading.set(track, { handle: weapon.handle, clip, start, end, pause });
         } else {
           loading.delete(track);
         }
@@ -711,6 +1074,7 @@ export const deademParser: ReplayParser = {
         track.stridePhase.push(0);
         track.health.push(0);
         track.maxHealth.push(0);
+        if (track.deferredDamage?.at(-1)?.amount) track.deferredDamage.push({ tick: n, amount: 0 });
         track.souls.push(n ? track.souls[n - 1] : 0);
         track.balance?.push(track.balance.at(-1) ?? 0);
         track.unlocked.push(track.unlocked.at(-1) ?? 0);
@@ -719,68 +1083,129 @@ export const deademParser: ReplayParser = {
         loading.delete(track);
       }
 
-      if (n % UNIT_STRIDE === 0) sampleUnits(n / UNIT_STRIDE);
+      sampleUnits(n);
       sampleProjectiles(n);
+      grenades.sample(n, demo.server?.tickRate ?? 64);
       sampleSoulOrbs(n);
-
-      if (!ziplines.length) readZiplines();
+      sampleZiplines();
 
       for (const className in OBJECTIVE_KINDS) {
-        for (const entity of demo.getEntitiesByClassName(className)) {
-          // Health guards against re-adding a corpse that lingers after its kill message.
-          if (liveObjectives.has(entity.index) || !(entity.getField<number>('m_iHealth')! > 0)) continue;
+        for (const entity of demo.getEntitiesByClassNameIterator(className)) {
+          if (!entity.active || liveObjectives.has(entity.handle) || !(entity.getField<number>('m_iHealth')! > 0) ||
+            !(entity.getField<number>('m_iMaxHealth')! > 1) || entity.getField('m_lifeState') || entity.getField('m_bDestroyed')) continue;
+          const [x, y, z] = position(entity);
+          if (![x, y, z].every(Number.isFinite)) continue;
+          const { target } = trackTarget(entity);
+          target.handle = entity.handle;
           const objective: Objective = {
             kind: OBJECTIVE_KINDS[className],
-            npc: npcIcon(entity),
-            team: toTeam(entity.getField('m_iTeamNum')),
-            x: coord(entity, 0),
-            y: coord(entity, 1),
-            z: coord(entity, 2),
+            target, npc: target.npc, team: target.team, x, y, z,
             yaw: entity.getField<number[]>(ROTATION)?.[1] ?? 0,
             spawnTick: tick,
             destroyedTick: null,
           };
-          liveObjectives.set(entity.index, objective);
+          liveObjectives.set(entity.handle, objective);
           objectives.push(objective);
         }
       }
+      for (const core of demo.getEntitiesByClassNameIterator('CNPC_Boss_Tier3Core')) {
+        const owner = core.getField<number>('m_hOwnerEntity');
+        const patron = owner === undefined ? undefined : liveObjectives.get(owner);
+        if (!core.active || patron?.kind !== 'Patron' || patron.core) continue;
+        const [x, y, z] = position(core);
+        const height = core.getField<ArrayLike<number>>('m_Collision.m_vecMaxs')?.[2];
+        if (height && height > 0 && [x, y, z, height].every(Number.isFinite)) patron.core = { tick, x, y, z, height };
+      }
     };
+
+    // Player slots start at zero, controller indices at one.
+    const heroOfSlot = (slot: number) => tracks.indexOf(trackByController.get(slot + 1)!);
+    const transactions = itemTransactions();
+    const pickupEffects = pickupModifiers();
+    const recordInvestment = shopInvestments();
+    const modifiers = modifierEffects();
+    parser.registerPostInterceptor(InterceptorStage.STRING_TABLE, (_packet, _message, events) => {
+      for (const event of events) {
+        if (event.table.type !== StringTableType.ACTIVE_MODIFIERS) continue;
+        for (const entry of event.entries) {
+          const modifier = entry.value as CModifierTableEntry | null;
+          if (!modifier) continue;
+          const hero = heroOfPawn(demo.getEntityByHandle(modifier.parent)?.index);
+          recordInvestment(tick, modifier, tracks[hero]?.stats);
+          pickupEffects.record(tick, hero, modifier, entry.id);
+          const caster = modifier.caster === modifier.parent ? hero : heroOfPawn(demo.getEntityByHandle(modifier.caster)?.index);
+          modifiers.record(tick, hero, modifier, entry.id, caster);
+        }
+      }
+    });
 
     parser.registerPostInterceptor(InterceptorStage.MESSAGE_PACKET, (_demoPacket, messagePacket) => {
       if (messagePacket.is(MessagePacketType.USER_MESSAGE_PARTICLE_MANAGER)) {
         particles.record(messagePacket.data, tick);
+        grenades.record(messagePacket.data);
       } else if (messagePacket.is(MessagePacketType.CITADEL_USER_MESSAGE_CAMERA_CONTROLLER)) {
         const op = messagePacket.data;
         const pawn = demo.getEntityByHandle(op.targetPawn);
         const track = tracks[heroOfPawn(pawn?.index)];
         if (track && demo.server) recordCamera(track.camera, op, tick, demo.server.tickRate);
       } else if (messagePacket.is(MessagePacketType.CITADEL_USER_MESSAGE_HERO_KILLED)) {
-        const { entindexVictim, entindexScorer, entindexAttacker } = messagePacket.data;
+        const { entindexVictim, entindexScorer, entindexAttacker, entindexAssisters,
+          killerAbilityId, killfeedGold, firstBlood } = messagePacket.data;
         const victim = heroOfPawn(entindexVictim);
-        if (victim >= 0) kills.push({ tick, victim, killer: heroOfPawn(entindexScorer ?? entindexAttacker) });
+        if (victim < 0) return;
+        const killer = heroOfPawn(entindexScorer >= 0 ? entindexScorer : entindexAttacker);
+        const assisters = [...new Set(entindexAssisters.map(heroOfPawn))]
+          .filter(hero => hero >= 0 && hero !== killer && hero !== victim);
+        const kill: Kill = { tick, victim, killer, assisters };
+        if (firstBlood) kill.firstBlood = true;
+        if (killfeedGold > 0) kill.gold = killfeedGold;
+        if (killerAbilityId) sourceIds.set(kill, killerAbilityId);
+        kills.push(kill);
+      } else if (messagePacket.is(MessagePacketType.CITADEL_USER_MESSAGE_ITEM_PURCHASE_NOTIFICATION)) {
+        transactions.notice(tick, messagePacket.data);
+      } else if (messagePacket.is(MessagePacketType.CITADEL_USER_MESSAGE_ABILITY_CHANGED)) {
+        transactions.change(tick, messagePacket.data);
       } else if (messagePacket.is(MessagePacketType.CITADEL_USER_MESSAGE_CURRENCY_CHANGED)) {
+        transactions.currency(tick, messagePacket.data);
         const { userid, currencyType, currencySource, delta, victim, victimPos } = messagePacket.data;
         if (currencyType !== 0 || !(delta > 0) || !victim || !victimPos) return;
         const { x, y, z } = victimPos;
         if (![x, y, z].every(Number.isFinite)) return;
-        // The message uses a zero-based player slot. Controller entities start at 1.
-        const hero = tracks.indexOf(trackByController.get(userid + 1)!);
+        const hero = heroOfSlot(userid);
         if (hero < 0) return;
         const award: SoulAward = { tick, hero, handle: victim, amount: delta, x, y, z };
-        const source = demo.getEntityByHandle(victim)?.class.name;
-        if (source && SOUL_CLASSES.includes(source)) award.pickup = source === 'CItemXP' ? 'orb' : 'ground';
+        const source = demo.getEntityByHandle(victim);
+        if (source && SOUL_CLASSES.includes(source.class.name)) {
+          award.pickup = source.class.name === 'CItemXP' ? 'orb' : 'ground';
+          // A pooled handle can already belong to a new drop by the end of this tick.
+          const collector = award.pickup === 'ground' ? vacuumHero(source) : -1;
+          if (collector >= 0) award.collector = collector;
+        }
         if (currencySource === SOUL_DENY_SOURCE) award.denied = true;
         soulAwards.push(award);
+      } else if (messagePacket.is(MessagePacketType.CITADEL_USER_MESSAGE_TRIGGER_DAMAGE_FLASH)) {
+        const { flashType, flashValue, entindexFlashAttacker, entindexFlashVictim } = messagePacket.data;
+        if (flashType !== HEAL_FLASH || !(flashValue > 0)) return;
+        const from = heroOfPawn(entindexFlashAttacker);
+        const to = heroOfPawn(entindexFlashVictim);
+        if (from >= 0 && to >= 0) heals.push({ tick, from, to, amount: flashValue });
       } else if (messagePacket.is(MessagePacketType.CITADEL_USER_MESSAGE_DAMAGE)) {
         const { entindexAttacker, entindexVictim, damage, abilityId, citadelType, origin } = messagePacket.data;
+        const { entindexInflictor, damageDirection, damageAbsorbed, victimShieldNew, victimShieldMax } = messagePacket.data;
         const attacker = heroOfPawn(entindexAttacker);
         const victim = heroOfPawn(entindexVictim);
+        const periodic = periodicAbility(abilityId, messagePacket.data.type, citadelType);
+        const sourceYaw = victim >= 0 && victim !== attacker && damageDirection && (damage > 0 || damageAbsorbed > 0)
+          ? incomingYaw(demo.getEntity(entindexInflictor), demo.getEntity(entindexVictim), damageDirection) : undefined;
         // Even a fully absorbed damage tick can confirm a status on this recipient.
         if (attacker >= 0 && victim >= 0) particles.damage(tick, attacker, victim, abilityId);
         if (victim >= 0 && damage > 0) {
-          const { attackerClass, attackerSubclass } = messagePacket.data;
+          const { attackerClass, attackerSubclass, preDamage } = messagePacket.data;
           const kind = NPC_KINDS[attackerClass] ?? 'Other';
           const event: IncomingDamage = { tick, victim, attacker, damage, kind };
+          if (periodic) event.periodicAbility = periodic;
+          if (sourceYaw !== undefined) event.sourceYaw = sourceYaw;
+          if (!damageAbsorbed && preDamage > 0 && Number.isFinite(preDamage)) event.preDamage = preDamage;
           if (kind === 'Trooper' && attackerSubclass === MEDIC_SUBCLASS) event.kind = 'Medic trooper';
           if (kind === 'Neutral' && attackerSubclass === SINNERS_SUBCLASS) event.kind = 'Sinner’s Sacrifice';
           const npc = NPC_ICONS.get(attackerSubclass);
@@ -788,16 +1213,64 @@ export const deademParser: ReplayParser = {
           incoming.push(event);
           incomingIds.push(abilityId ?? 0);
         }
-        if (attacker < 0 || attacker === victim) return;
-        const unit = victim < 0 ? demo.getEntity(entindexVictim) : undefined;
         let localOrigin = origin && [origin.x, origin.y, origin.z].every(Number.isFinite) ? origin : undefined;
         const impact = citadelType === 1 && abilityId && localOrigin
           ? { weapon: abilityId, x: localOrigin.x, y: localOrigin.y, z: localOrigin.z } : undefined;
-        if (unit?.class.name === 'CItemXP' && impact) {
-          orbHits.push({ tick, attacker, handle: unit.handle, impact });
+        let projectilePulse = false;
+        if (localOrigin && abilityId === LIGHTNING_BALL) {
+          const ball = demo.getEntity(entindexInflictor);
+          const owner = demo.getEntity(entindexAttacker);
+          if (owner && ball?.active && ball.class.name === 'CCitadelProjectile' && ball.getField('m_abilityID') === abilityId &&
+            ball.getField('m_hOwnerEntity') === owner.handle) {
+            // The final pulse can precede entity deletion within this same tick.
+            const projectile = liveProjectiles.get(projectileKey(ball))?.projectile;
+            const from = position(ball);
+            if (projectile && from.every(Number.isFinite)) {
+              projectilePulse = true;
+              (projectile.pulses ??= []).push({
+                tick, from, to: [localOrigin.x, localOrigin.y, localOrigin.z],
+                damage: damage > 0 ? damage : 0,
+                absorbed: damageAbsorbed > 0 && Number.isFinite(damageAbsorbed) ? damageAbsorbed : 0,
+              });
+            }
+          }
+        }
+        if (victim >= 0 && damageAbsorbed > 0 && Number.isFinite(damageAbsorbed)) {
+          const event: Absorption = { tick, victim, attacker, amount: damageAbsorbed, damage: damage > 0 ? damage : 0 };
+          if (sourceYaw !== undefined) event.sourceYaw = sourceYaw;
+          if (periodic) event.periodicAbility = periodic;
+          if (victimShieldMax > 0 && victimShieldNew >= 0 && victimShieldNew <= victimShieldMax) {
+            event.shield = victimShieldNew;
+            event.shieldMax = victimShieldMax;
+          }
+          if (impact) event.impact = impact;
+          absorptions.push(event);
+        }
+        const sentry = citadelType === 2 && abilityId === SENTRY_ABILITY;
+        if (localOrigin && (sentry || (attacker < 0 && citadelType === 1 && !abilityId))) {
+          const source = demo.getEntity(sentry ? entindexInflictor : entindexAttacker);
+          const target = demo.getEntity(entindexVictim);
+          if (source && target && (!sentry || source.class.name === 'CNPC_ShieldedSentry')) {
+            recordNpcImpact(shots, source.handle, tick, demo.server?.tickRate ?? 64, localOrigin, position(target));
+          }
+        }
+        if (attacker < 0 || attacker === victim) return;
+        const unit = victim < 0 ? demo.getEntity(entindexVictim) : undefined;
+        if (unit?.class.name === 'CItemXP') {
+          const handle = unit.handle;
+          if (impact) orbHits.push({ tick, attacker, handle, impact });
+          else if (unit.active && citadelType === 3 && abilityId) {
+            const [x, y, z] = position(unit);
+            if ([x, y, z].every(Number.isFinite)) orbHits.push({ tick, attacker, handle, melee: true, abilityId, x, y, z });
+          }
           return;
         }
         if (!(damage > 0) || (victim < 0 && (!unit || !Object.hasOwn(UNIT_KINDS, unit.class.name)))) return;
+        // Owners remove their own summons with a damage packet, including overkill on expired turrets.
+        if (unit && (unit.class.name === 'CNPC_ChessPiece' || unit.class.name === 'CNPC_ShieldedSentry')) {
+          const team = toTeam(unit.getField('m_iTeamNum'));
+          if (team >= 0 && team === tracks[attacker].team) return;
+        }
         // An ability can deal damage on the same tick as a bullet.
         const target = unit ? `u${unit.handle}` : victim;
         const key = `${attacker}:${target}:${citadelType}:${abilityId}`;
@@ -805,6 +1278,7 @@ export const deademParser: ReplayParser = {
         const crit = messagePacket.data.critDamage > 0;
         if (previous?.tick === tick) {
           previous.damage += damage;
+          if (!periodic && previous.periodicAbility) delete previous.periodicAbility;
           if (crit) previous.crit = true;
           return;
         }
@@ -832,9 +1306,16 @@ export const deademParser: ReplayParser = {
           hit = { tick, attacker, victim, damage };
           const beam = BEAMS.get(abilityId);
           if (beam) hit.beam = beam;
+          const projectile = !periodic && citadelType === 2 && PROJECTILE_IMPACTS.get(abilityId);
+          if (projectile) {
+            const source = demo.getEntity(entindexInflictor)?.class.name;
+            if (sentry ? source === 'CNPC_ShieldedSentry' : source?.includes('Projectile')) hit.projectileAbility = projectile;
+          }
           hits.push(hit);
         }
         if (crit) hit.crit = true;
+        if (projectilePulse) hit.projectilePulse = true;
+        if (periodic) hit.periodicAbility = periodic;
         if (impact && localOrigin) hit.impact = impact;
         if (citadelType === 3) meleeDamage.set(hit, abilityId);
         lastHit.set(key, hit);
@@ -843,6 +1324,18 @@ export const deademParser: ReplayParser = {
         const pawn = demo.getEntityByHandle(caster);
         const hero = pawn ? heroOfPawn(pawn.index) : -1;
         if (hero >= 0 && abilityName) casts.push({ tick, hero, ability: abilityName });
+      } else if (messagePacket.is(MessagePacketType.CITADEL_USER_MESSAGE_PARTICIPANT_START_SOUND_EVENT)) {
+        const { event, playerSlots } = messagePacket.data;
+        if (event?.soundeventHash !== SHIELD_CONTACT) return;
+        const victim = heroOfPawn(event.sourceEntityIndex);
+        for (const slot of playerSlots) {
+          const controller = demo.getEntity(slot + 1);
+          if (controller?.class.name !== 'CCitadelPlayerController') continue;
+          const pawn = controller.getField<number>('m_hHeroPawn');
+          if (pawn === undefined) continue;
+          const hero = heroOfPawn(demo.getEntityByHandle(pawn)?.index);
+          recordShieldContact(tick, victim, hero, absorptions, shieldContacts);
+        }
       } else if (messagePacket.is(MessagePacketType.GE_SOS_START_SOUND_EVENT)) {
         const { sourceEntityIndex, soundeventHash } = messagePacket.data;
         const cue = movementSound(tick, heroOfPawn(sourceEntityIndex), soundeventHash);
@@ -851,20 +1344,28 @@ export const deademParser: ReplayParser = {
           trooperMeleeSound(tick, soundeventHash, demo.getEntity(sourceEntityIndex), trooperMeleeSounds, coord);
         }
       } else if (messagePacket.is(MessagePacketType.GE_FIRE_BULLETS)) {
-        const { shooterEntity, origin, angles, weaponSubclassId } = messagePacket.data;
-        if (shooterEntity === undefined || !origin || !angles) return;
+        const { shooterEntity, origin, angles, weaponSubclassId, maxRange } = messagePacket.data;
+        if (shooterEntity === undefined || !origin || !angles ||
+          ![origin.x, origin.y, origin.z, angles.x, angles.y].every(Number.isFinite)) return;
         const hero = heroOfPawn(shooterEntity);
         const shooter = hero < 0 ? demo.getEntity(shooterEntity) : null;
-        if (hero < 0 && shooter?.class.name !== 'CNPC_Trooper') return;
+        const kind = shooter?.class.name;
+        if (hero < 0 && (!shooter?.active || (kind !== 'CNPC_Trooper' && kind !== 'CNPC_TrooperNeutral' &&
+          kind !== 'CNPC_ShieldedSentry' && kind !== 'CNPC_BaseDefenseSentry'))) return;
         const team = hero >= 0 ? tracks[hero].team : toTeam(shooter!.getField('m_iTeamNum'));
-        shots.push({ tick, hero, team, trooper: shooter?.handle, weapon: weaponSubclassId, x: origin.x, y: origin.y, z: origin.z, pitch: angles.x, yaw: angles.y });
-      } else if (messagePacket.is(MessagePacketType.CITADEL_USER_MESSAGE_BOSS_KILLED)) {
-        const entity = demo.getEntityByHandle(messagePacket.data.entityKilled);
-        const objective = entity && liveObjectives.get(entity.index);
-        if (entity && objective) {
-          objective.destroyedTick = tick;
-          liveObjectives.delete(entity.index);
+        const shot: Shot = { tick, hero, team, weapon: weaponSubclassId,
+          x: origin.x, y: origin.y, z: origin.z, pitch: angles.x, yaw: angles.y };
+        if (Number.isFinite(maxRange) && maxRange > 0) shot.maxRange = maxRange;
+        if (shooter) {
+          if (kind === 'CNPC_Trooper') shot.trooper = shooter.handle;
+          else shot.npcHandle = shooter.handle;
         }
+        shots.push(shot);
+        grenades.fire(shot);
+      } else if (messagePacket.is(MessagePacketType.CITADEL_USER_MESSAGE_BOSS_KILLED)) {
+        const objective = liveObjectives.get(messagePacket.data.entityKilled);
+        // The Patron also sends this at 1 HP while changing phases. Its death comes with game over.
+        if (objective && objective.kind !== 'Patron') objective.destroyedTick = tick;
       }
     });
 
@@ -874,13 +1375,15 @@ export const deademParser: ReplayParser = {
     });
 
     parser.registerPostInterceptor(InterceptorStage.DEMO_PACKET, () => {
-      while (clock.length * TICKS_PER_SAMPLE <= tick) sample();
+      while (clock.length <= tick) sample();
+      sampleTimeWalls();
+      sampleShops();
       for (const name of NEUTRAL_CLASSES) {
         for (const unit of demo.getEntitiesByClassNameIterator(name)) {
           if (unit.active && !liveTargets.has(unit.handle)) trackTarget(unit);
         }
       }
-      // Damage messages precede the health correction, including on odd ticks.
+      // Damage messages precede the target's health correction in the same tick.
       for (const [handle, { target, lastHit }] of liveTargets) {
         const persistent = target.handle !== undefined;
         if (!persistent && tick - lastHit >= (demo.server?.tickRate ?? 64)) {
@@ -891,45 +1394,27 @@ export const deademParser: ReplayParser = {
         const prev = target.states.at(-1);
         const health = unit?.getField<number>('m_iHealth') ?? 0;
         const maxHealth = unit?.getField<number>('m_iMaxHealth') ?? 0;
-        if (!unit?.active || unit.getField('m_lifeState') || health <= 0 || maxHealth <= 1) {
+        const objective = liveObjectives.get(handle);
+        const dead = health <= 0 || unit?.getField('m_lifeState') || (objective?.kind === 'Shrine' && unit?.getField('m_bDestroyed'));
+        if (!unit?.active || dead || maxHealth <= 1 || objective?.destroyedTick != null) {
+          if (objective) {
+            if (unit?.active && dead) objective.destroyedTick ??= tick;
+            liveObjectives.delete(handle);
+          }
           if (prev) target.states.push({ ...prev, tick, health: 0 });
           if (persistent) target.until = tick;
           liveTargets.delete(handle);
           continue;
         }
+        if (objective) updateObjective(objective, unit);
         const changed = !prev || prev.health !== health || prev.maxHealth !== maxHealth || (persistent && tick === lastHit);
-        if (!changed && (!persistent || tick % (UNIT_STRIDE * TICKS_PER_SAMPLE))) continue;
+        if (!changed && (!persistent || objective)) continue;
         const x = coord(unit, 0), y = coord(unit, 1), z = coord(unit, 2);
         if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(z)) continue;
-        if (!prev && persistent) neutrals.push(target);
+        if (!prev && persistent && !objective) neutrals.push(target);
         if (changed || x !== prev.x || y !== prev.y || z !== prev.z) {
           if (prev?.tick === tick) target.states.pop();
           target.states.push({ tick, health, maxHealth, x, y, z });
-        }
-      }
-      // Purchases, slot changes and cooldown resets can arrive between movement samples.
-      if (tick % TICKS_PER_SAMPLE) {
-        const interval = demo.server?.tickInterval ?? 0;
-        const now = (demo.serverTick ?? 0) * interval;
-        for (const controller of demo.getEntitiesByClassName('CCitadelPlayerController')) {
-          const track = trackByController.get(controller.index);
-          if (!track) continue;
-          track.stats.record(controller, tick);
-          const pawn = demo.getEntityByHandle(controller.getField<number>('m_hHeroPawn')!);
-          let ultimate: Entity | undefined;
-          for (const handle of pawn?.getField<number[]>('m_CCitadelAbilityComponent.m_vecAbilities') ?? []) {
-            const ability = demo.getEntityByHandle(handle);
-            const slot = ability?.getField<number>('m_eAbilitySlot');
-            if (!ability || slot === undefined) continue;
-            if (activeItemSlot(slot)) {
-              recordCooldown(track.cooldowns, ability, tick, now, interval);
-            } else if (slot >= 0 && slot <= 7 && slot % 2 === 0) {
-              recordSignature(track, slot / 2, ability, tick, now, interval);
-              recordCooldown(track.cooldowns, ability, tick, now, interval);
-              if (slot === 6) ultimate = ability;
-            }
-          }
-          recordUltimate(track.ultimate, controller, ultimate, tick, now, interval);
         }
       }
     });
@@ -974,8 +1459,8 @@ export const deademParser: ReplayParser = {
         const id = incomingIds[i];
         const name = abilityNames.get(id);
         if (!name || event.kind !== 'Other') continue;
-        if (/^(citadel_)?weapon_/.test(name) || name === 'ability_familiar_primary_weapon_bubblegun') event.kind = 'Gun damage';
-        else if (/^(citadel_)?ability_melee_/.test(name)) event.kind = 'Melee';
+        if (isGun(name)) event.kind = 'Gun damage';
+        else if (MELEE_ABILITY.test(name)) event.kind = 'Melee';
         else if (/^(citadel_)?(ability|upgrade)_/.test(name) || signatureIds[event.attacker]?.has(id)) {
           event.kind = 'Ability';
           event.ability = name;
@@ -983,9 +1468,9 @@ export const deademParser: ReplayParser = {
       }
       // The melee damage category also contains ability and item damage.
       for (const [hit, id] of meleeDamage) {
-        if (/^(citadel_)?ability_melee_/.test(abilityNames.get(id) ?? '')) hit.melee = true;
+        if (MELEE_ABILITY.test(abilityNames.get(id) ?? '')) hit.melee = true;
       }
-      for (const [projectile, id] of projectileIds) projectile.ability = abilityNames.get(id) || undefined;
+      for (const [source, id] of sourceIds) source.ability = abilityNames.get(id) || undefined;
 
       const portraits = [...trackByController].sort(([i, a], [j, b]) => a.lane - b.lane || i - j);
       const nextSlot = [0, 0];
@@ -995,12 +1480,13 @@ export const deademParser: ReplayParser = {
       return {
         matchId: match && match > 0n ? match.toString() : undefined,
         tickRate: demo.server.tickRate,
-        ticksPerSample: TICKS_PER_SAMPLE,
+        ticksPerSample: 1,
         sampleCount: clock.length,
         clock: new Float32Array(clock),
-        heroes: tracks.map(({ lane, knownSlots, airJump, ...track }) => ({
+        heroes: tracks.map(({ lane, knownSlots, primaryHandles, airJump, ...track }) => ({
           ...track,
           stats: track.stats.finish(abilityNames),
+          stamina: track.stamina.finish(track),
           pos: new Float32Array(track.pos),
           ang: new Float32Array(track.ang),
           view: new Float32Array(track.view),
@@ -1017,9 +1503,20 @@ export const deademParser: ReplayParser = {
         })),
         kills,
         hits,
+        absorptions,
+        heals,
         unitHits,
         neutrals,
-        orbHits,
+        camps,
+        shops,
+        transactions: transactions.finish(abilityNames, heroOfSlot),
+        pickups,
+        pulseFields: grenades.fields,
+        modifiers: modifiers.finish(clock.length),
+        statGains: pickupEffects.finish(pickups, clock.length, demo.server.tickRate, tracks),
+        mapSpawns,
+        minimapBounds,
+        orbHits: orbHits.filter(hit => !hit.melee || MELEE_ABILITY.test(abilityNames.get(hit.abilityId) ?? '')),
         soulAwards,
         soulOrbs,
         incoming,
@@ -1029,9 +1526,11 @@ export const deademParser: ReplayParser = {
         shots,
         movementSounds,
         trooperMeleeSounds,
-        unitStride: UNIT_STRIDE,
+        shieldContacts,
+        unitStride: 1,
         units,
         projectiles: projectiles.filter((projectile) => projectile.pos.length),
+        timeWalls,
         ...particles.finish(tick + 1),
       };
     } finally {

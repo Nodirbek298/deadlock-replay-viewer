@@ -7,7 +7,7 @@ import { abilityId, abilityIndex } from '../src/replay/ability.ts';
 import { deademParser, recordCooldown } from '../src/replay/deadem.ts';
 import { findFights } from '../src/replay/fights.ts';
 import { Playback } from '../src/replay/playback.ts';
-import { firstAtOrAfter, heroTimeline, lastAtOrBefore, trooperFire } from '../src/replay/timeline.ts';
+import { firstAtOrAfter, heroTimeline, lastAtOrBefore, trooperAttacks } from '../src/replay/timeline.ts';
 import { zoomAt } from '../src/replay/zoom.ts';
 import { formatClock, sampleHero } from '../src/replay/sample.ts';
 import type { HeroState } from '../src/replay/sample.ts';
@@ -22,15 +22,19 @@ import { mapMeshes, orbitCutaway, prepareMapMesh } from '../src/viewer/map.ts';
 import { createWalls } from '../src/viewer/walls.ts';
 import { createEquipment, meshGroupBit } from '../src/viewer/equipment.ts';
 import { footContacts, grounded } from '../src/viewer/heroModel.ts';
-import { damageTaken, damageTimeline } from '../src/viewer/damage.ts';
+import { damageTaken, damageTimeline, reduction } from '../src/viewer/damage.ts';
 import { createHits } from '../src/viewer/hits.ts';
 import { createShots, matchImpacts } from '../src/viewer/shots.ts';
+import { checkLightning, checkLightningEffects } from './lightningCheck.ts';
+import { checkWarps } from './warpCheck.ts';
+import { checkShots } from './shotCheck.ts';
 import { checkFlights } from './flightCheck.ts';
+import { checkAbsorption } from './absorptionCheck.ts';
 import { checkAudio } from './audioCheck.ts';
 import { checkRecording } from './recordingCheck.ts';
 import { checkCharges } from './chargeCheck.ts';
 import { checkCombatData, checkUltimate } from './combatDataCheck.ts';
-import { checkIcons } from './iconCheck.ts';
+import { checkIcons, checkReplayIcons } from './iconCheck.ts';
 import { checkHits } from './hitCheck.ts';
 import { checkParticles, checkLifetime } from './particleCheck.ts';
 import { checkTroopers } from './trooperCheck.ts';
@@ -38,13 +42,24 @@ import { checkLocomotion } from './locomotionCheck.ts';
 import { checkMuzzles } from './muzzleCheck.ts';
 import { checkSnow } from './snowCheck.ts';
 import { checkShoulder } from './shoulderCheck.ts';
-import { checkMinimap } from './minimapCheck.ts';
+import { checkCamps, checkMinimap } from './minimapCheck.ts';
 import { checkCamera } from './cameraCheck.ts';
 import { checkDashTrails } from './dashTrailsCheck.ts';
 import { switchPlayer } from '../src/replay/spectator.ts';
 import { stackNameplates } from '../src/viewer/vitals.ts';
 import { checkTransport } from './transportCheck.ts';
-import { checkHeroStats } from './heroStatsCheck.ts';
+import { checkZiplines } from './ziplineCheck.ts';
+import { checkStamina } from './staminaCheck.ts';
+import { checkDelayedHits } from './delayedHitCheck.ts';
+import { checkModifierVisuals } from './modifierVisualCheck.ts';
+import { checkTransactions } from './transactionCheck.ts';
+import { checkModifiers } from './modifierCheck.ts';
+import { checkObjectives } from './objectiveCheck.ts';
+import { checkPulses, checkPulseEffects } from './pulseCheck.ts';
+import { checkPickups } from './pickupCheck.ts';
+import { checkUpgrades } from './upgradeCheck.ts';
+import { checkKillData } from './killDataCheck.ts';
+import { checkHeroStats, checkInvestment } from './heroStatsCheck.ts';
 import { checkAirJumps } from './airJumpCheck.ts';
 import { checkDashTiming } from './dashTimingCheck.ts';
 import { checkModels, checkSeeks } from './poses.ts';
@@ -82,6 +97,7 @@ assert.ok(fixture.material.emissive.r > 0);
 const lamps = lampField([fixture]);
 assert.ok(lamps);
 const { width: cells, data: energy } = lamps.image;
+assert.ok(energy);
 const lightAt = (x: number, y: number, z: number) => energy[((z + 18) * cells + y + cells / 2) * cells + x + cells / 2];
 assert.ok(lightAt(10, -10, 7) > lightAt(10, -10, 4) && lightAt(10, -10, 4) > 0, 'downward lamp spill falls off with distance');
 assert.equal(lightAt(10, -10, 11), 0, 'no spill through the ceiling');
@@ -96,6 +112,23 @@ litProps(lit);
 assert.equal(lit.uniforms.lampField.value, lamps);
 assert.ok(lit.fragmentShader.includes('reflectedLight.indirectDiffuse +='));
 lamps.dispose();
+const panel = surface('metal_painted_02_layer');
+panel.geometry.setAttribute('position', new THREE.Float32BufferAttribute([
+  0, 0, 0, 0, 4, 0, -4, 0, 0, 0, 0, 0, 4, 0, 4, 0, 4, 0,
+], 3));
+panel.geometry.setAttribute('normal', new THREE.Float32BufferAttribute([
+  0, 0, 1, 0, 0, 1, 0, 0, 1, -0.707, 0, 0.707, -0.707, 0, 0.707, -0.707, 0, 0.707,
+], 3));
+panel.geometry.setIndex([0, 1, 2, 3, 4, 5]);
+const panelColor = new THREE.Float32BufferAttribute(new Float32Array(18).fill(1), 3);
+panel.geometry.setAttribute('color', panelColor);
+panel.material.aoMap = new THREE.Texture();
+prepareMapMesh(panel);
+assert.ok(panelColor.array.every(value => value === 1), 'preserve authored occlusion');
+panel.material.aoMap = null;
+prepareMapMesh(panel);
+assert.ok(panelColor.getX(0) < 0.8 && panelColor.getX(3) < 0.8, 'both faces shade the split crease');
+assert.equal(panelColor.getX(2), 1, 'a flat outward edge stays bright');
 const crosswalk = surface('asphalt_broadway_01');
 prepareMapMesh(crosswalk);
 assert.equal(crosswalk.material.defines?.BROADWAY_ROAD, 1);
@@ -396,6 +429,15 @@ assert.equal(attack.pose.melee, undefined, 'a death interrupts the swing');
 const canceled = heroTimeline({ ...synthetic, heroes: [{ ...hero, moves: Uint16Array.of(MELEE_WINDUP, 0, 0, 0) }] }, 0);
 canceled.update(1);
 assert.equal(canceled.pose.melee?.strike, Infinity, 'a canceled windup has no strike');
+const delayedWeapon = { ...hero, moves: Uint16Array.of(RELOAD, RELOAD, RELOAD, 0), reloads: [
+  { tick: 0, resume: 0, duration: 8, ready: 8 }, { tick: 2, resume: 6, duration: 8, ready: 12 },
+] };
+const pausedReload = heroTimeline({ ...synthetic, heroes: [delayedWeapon] }, 0);
+for (const [tick, expected] of [[0, 0], [1, 0.125], [2, 0.25], [5, 0.25], [8, 0.5], [4, 0.25]]) {
+  pausedReload.update(tick);
+  assert.equal(pausedReload.pose.reloadPhase, expected);
+  assert.equal(pausedReload.pose.reloadCycle, expected, 'a held reload also holds the weapon mechanism');
+}
 const reloads = heroTimeline({ ...synthetic, heroes: [{ ...hero, moves: Uint16Array.of(RELOAD, RELOAD, MELEE | LIGHT_MELEE, 0) }] }, 0);
 reloads.update(9);
 assert.equal(reloads.pose.reloadPhase, undefined);
@@ -433,7 +475,7 @@ const track = (team: number, x: number, health: (i: number) => number): HeroTrac
   player: '', heroId: 1, hero: '', team,
   pos: new Float32Array(samples * 3).map((_, k) => (k % 3 === 0 ? x : 0)),
   ang: new Float32Array(samples * 2),
-  motion: new Float32Array(samples * 4),
+  motion: new Float32Array(samples * 4), moves: new Uint16Array(samples),
   health: new Uint16Array(samples).map((_, i) => health(i)),
   maxHealth: new Uint16Array(samples).fill(3000),
   souls: new Uint32Array(samples),
@@ -678,22 +720,40 @@ const world = new THREE.Group();
 const actors = [0, 1].map(() => ({ group: new THREE.Group(), model: null }));
 actors[1].group.position.set(100, 0, 0);
 checkHits();
+checkDelayedHits();
 checkLifetime();
 checkAudio();
 checkRecording();
 checkUltimate();
 await checkIcons();
 const hit = { tick: 2, attacker: 1, victim: 0, damage: 18 };
-const taken = damageTaken({ ...synthetic, heroes: [{ ...hero, health: Uint16Array.of(100, 50, 0, 100) }, hero], incoming: [
+const report = damageTaken({ ...synthetic, heroes: [{ ...hero, health: Uint16Array.of(100, 50, 0, 100) }, hero], incoming: [
   { tick: 2, attacker: -1, victim: 0, damage: 3, kind: 'Trooper' },
   { tick: 3, attacker: -1, victim: 0, damage: 6, kind: 'Medic trooper' },
-  { tick: 4, attacker: 1, victim: 0, damage: 7, kind: 'Gun damage' },
+  { tick: 4, attacker: 1, victim: 0, damage: 7, preDamage: 14, kind: 'Gun damage' },
   { tick: 5, attacker: 0, victim: 1, damage: 80, kind: 'Gun damage' },
   { tick: 7, attacker: 1, victim: 0, damage: 5, kind: 'Gun damage' },
   { tick: 7, attacker: 1, victim: 0, damage: 4, kind: 'Ability', ability: 'blast' },
+], absorptions: [
+  { ...hit, tick: 9, amount: 23.75, damage: 0 },
+  { ...hit, tick: 10, amount: 4.5, damage: 0 },
+  { ...hit, tick: 11, victim: 1, amount: 200, damage: 0 },
+  { ...hit, tick: 12, amount: 7, damage: 0 },
 ] }, 0);
+const taken = (...args: Parameters<typeof report>) => report(...args).rows;
+assert.equal(report(7, 'previous').recent, 25, 'the health bar uses this life regardless of the panel filter');
+assert.equal(report(12).recent, 0, 'respawn clears recent damage');
+assert.equal(report(8).absorbed, 0);
+assert.equal(report(9).absorbed, 23.75);
+assert.equal(report(12).absorbed, 7);
+assert.equal(report(12, 'previous').absorbed, 28.25);
+assert.equal(report(12, 'match').absorbed, 35.25);
+assert.equal(report(10 + 30 * synthetic.tickRate, 'recent').absorbed, 11.5);
+assert.equal(report(9, 'recent').absorbed, 23.75);
 assert.deepEqual(taken(1), []);
 assert.equal(taken(4).length, 3);
+assert.equal(reduction(taken(4)[0]), 50);
+assert.equal(reduction(taken(7)[0]), 0, 'incomplete pre-damage history cannot give a percentage');
 assert.deepEqual(taken(8).map((r) => [r.kind, r.count, r.damage]), [
   ['Gun damage', 2, 12], ['Medic trooper', 1, 6], ['Ability', 1, 4], ['Trooper', 1, 3],
 ]);
@@ -765,11 +825,11 @@ barrier.position.z = -200;
 const trace = createWalls(barrier);
 const bullet = { ...synthetic, shots: [{ tick: 0, hero: 0, team: 0, weapon: 1, x: 0, y: 0, z: 0, pitch: 0, yaw: 90 }] };
 const unit = { team: 0, start: 0, handle: 7, pos: new Int16Array(8) };
-const fired = trooperFire({ ...bullet, shots: [{ ...bullet.shots[0], tick: 3, hero: -1, trooper: unit.handle }] });
-assert.equal(fired(unit, 4), 1 / bullet.tickRate);
-assert.equal(fired({ ...unit, handle: 8 }, 4), Infinity, 'stacked allies must not share recoil');
-assert.equal(fired({ ...unit, start: 10 }, 100), Infinity, 'a new life starts without recoil');
-assert.equal(fired(unit, 2), Infinity, 'rewind before firing');
+const fired = trooperAttacks({ ...bullet, shots: [{ ...bullet.shots[0], tick: 3, hero: -1, trooper: unit.handle }] });
+assert.equal(fired(unit, 4).sinceShot, 1 / bullet.tickRate);
+assert.equal(fired({ ...unit, handle: 8 }, 4).sinceShot, Infinity, 'stacked allies must not share recoil');
+assert.equal(fired({ ...unit, start: 10 }, 100).sinceShot, Infinity, 'a new life starts without recoil');
+assert.equal(fired(unit, 2).sinceShot, Infinity, 'rewind before firing');
 const barrel = new THREE.Object3D();
 barrel.position.set(15, 24, 8);
 const gun = { object: barrel, muzzle: barrel, rearExtent: 0, animate() {} };
@@ -838,6 +898,8 @@ traveler.sinceCast = 1;
 wind.update(64);
 assert.equal(windTrails.getAttribute('instanceStart').getX(0), gust, 'travel effects rewind with the cast');
 checkFlights();
+checkLightningEffects();
+checkPulseEffects();
 const portals = new THREE.Group();
 const crossing = createShots({ ...synthetic, projectiles: [
   { team: 1, radius: 4, start: 0, pos: Float32Array.of(0, 0, 0, 100, 0, 0, 2100, 0, 0, 2200, 0, 0) },
@@ -897,7 +959,7 @@ if (demoPath) {
   const share = (bit: number) => `${((100 * replay.heroes.reduce((sum, h) => sum + h.moves.filter((m) => m & bit).length, 0)) / samples).toFixed(1)}%`;
   const heroShots = replay.shots.filter((s) => s.hero >= 0).length;
   const unitSeconds = replay.units.reduce((sum, u) => sum + u.pos.length / 4, 0) * replay.unitStride * replay.ticksPerSample / replay.tickRate;
-  console.log(`  ${heroShots} hero shots, ${replay.shots.length - heroShots} trooper shots, ${replay.units.length} troopers averaging ${(unitSeconds / replay.units.length).toFixed(0)}s, ${replay.projectiles.length} projectiles`);
+  console.log(`  ${heroShots} hero shots, ${replay.shots.length - heroShots} NPC shots, ${replay.units.length} troopers averaging ${(unitSeconds / replay.units.length).toFixed(0)}s, ${replay.projectiles.length} projectiles`);
   console.log(`  heroes on the ground ${share(ON_GROUND)}, on a zipline ${share(ZIPLINE)}`);
 
   for (const [name, bit] of Object.entries({ SPRINT, SLIDE, DASH, MANTLE, MELEE, PARRY, WINDUP, CHANNEL, RELOAD })) {
@@ -909,6 +971,18 @@ if (demoPath) {
   const phases = replay.heroes.reduce((count, h) => count + (h.stridePhase?.filter(Boolean).length ?? 0), 0);
   console.log(`  ${phases} paired animation samples`);
   assert.ok(replay.sampleCount > 100);
+  assert.equal(replay.ticksPerSample, 1, 'retain camera, combat and resource changes on every replay tick');
+  assert.equal(replay.unitStride * replay.ticksPerSample, 1, 'retain lane trooper movement and health on every tick');
+  if (replay.matchId === '149213230' || replay.matchId === '147726071') {
+    const [heroId, tick, health] = replay.matchId === '149213230' ? [86, 4559, 49] : [80, 25477, 26];
+    const target = replay.heroes.findIndex(h => h.heroId === heroId);
+    const life = heroTimeline(replay, target);
+    for (const offset of [-1, -0.1, 0, 1, -1, 0]) {
+      life.update(tick + offset);
+      assert.equal(life.state.health, offset < 0 ? health : 0, 'death and HUD health share the exact recorded tick');
+      assert.equal(life.pose.sinceDeath, offset < 0 ? Infinity : offset / replay.tickRate);
+    }
+  }
   assert.ok(replay.heroes.length >= 2);
   assert.ok(replay.heroes.some((h) => h.team === 0) && replay.heroes.some((h) => h.team === 1));
   for (const h of replay.heroes) {
@@ -954,7 +1028,24 @@ if (demoPath) {
     assert.equal(unit.dormantTick, (unit.start + unit.pos.length / 4) * replay.unitStride * replay.ticksPerSample);
   }
   console.log(`  ${dormant.length} dormant tracks, ${replay.units.filter((unit) => unit.deathTick !== undefined).length} confirmed deaths`);
+  checkCamps(replay);
+  checkReplayIcons(replay);
+  checkTransactions(replay);
+  checkInvestment(replay);
+  checkModifiers(replay);
+  checkModifierVisuals(replay);
+  checkObjectives(replay);
+  checkPickups(replay);
+  checkStamina(replay);
+  checkKillData(replay);
+  checkUpgrades(replay);
+  checkZiplines(replay);
   checkCombatData(replay);
+  checkAbsorption(replay);
+  checkShots(replay);
+  checkWarps(replay);
+  checkLightning(replay);
+  checkPulses(replay);
   checkCharges(replay);
   checkParticles(replay);
   const sounds = replay.movementSounds ?? [];
@@ -971,13 +1062,13 @@ if (demoPath) {
   const delayedCount = endpoints.filter((h, i) => h && h.tick - replay.shots[i].tick >= replay.ticksPerSample).length;
   assert.ok(endpoints.every((h, i) => !h || (h.attacker === replay.shots[i].hero && h.tick >= replay.shots[i].tick)));
   console.log(`  ${endpoints.filter(Boolean).length} bullet impacts matched, ${delayedCount} delayed by at least one sample`);
-  const fired = trooperFire(replay);
+  const fired = trooperAttacks(replay);
   const handles = new Set(replay.units.map((unit) => unit.handle));
-  const soldiers = replay.shots.filter((shot) => shot.hero < 0);
-  assert.ok(soldiers.every((shot) => shot.trooper !== undefined));
+  const soldiers = replay.shots.filter((shot) => shot.trooper !== undefined);
+  assert.ok(soldiers.every((shot) => shot.hero < 0));
   const matched = soldiers.filter((shot) => handles.has(shot.trooper!)).length;
   console.log(`  ${matched}/${soldiers.length} trooper shots associated with a sampled unit`);
-  for (const unit of replay.units) assert.equal(fired(unit, unit.start * replay.unitStride * replay.ticksPerSample - 1), Infinity);
+  for (const unit of replay.units) assert.equal(fired(unit, unit.start * replay.unitStride * replay.ticksPerSample - 1).sinceShot, Infinity);
   assert.ok(replay.units.length > 100 && replay.units.every((u) => u.pos.length % 4 === 0 && u.pos.length > 0));
   assert.ok(replay.projectiles.length > 10 && replay.projectiles.every((p) => p.pos.length % 3 === 0 && p.pos.every(Number.isFinite)));
   const uses = replay.casts.filter((c) => !c.ability.startsWith('upgrade_'));

@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import type { Entity } from '@deademx/deadlock';
-import { movementSound, trooperMeleeSound } from '../src/replay/soundEvents.ts';
-import type { Replay, TrooperMeleeSound } from '../src/replay/types.ts';
+import { movementSound, recordShieldContact, trooperMeleeSound } from '../src/replay/soundEvents.ts';
+import { replayFixture } from './replayFixture.ts';
+import type { ShieldContact, TrooperMeleeSound } from '../src/replay/types.ts';
 import { replaySounds } from '../src/viewer/audio.ts';
 
 export function checkAudio() {
@@ -23,19 +24,20 @@ export function checkAudio() {
   swing(27, 21, 50, true, 'CNPC_Trooper', 3749713206);
   assert.deepEqual(swings.map(s => [s.tick, s.handle]), [[10, 21], [25, 21], [25, 22], [26, 21]]);
   const atPosition = (y: number) => ({
+    player: '', hero: '', heroId: 1, team: 0, moves: new Uint16Array(1),
     pos: new Float32Array([0, y, 100]), motion: new Float32Array(4), ang: new Float32Array(2),
     health: new Uint16Array([100]), maxHealth: new Uint16Array([100]), souls: new Uint32Array(1),
   });
-  const replay = {
-    sampleCount: 1, tickRate: 64, ticksPerSample: 2,
+  const replay = replayFixture({
+    ticksPerSample: 2,
     trooperMeleeSounds: swings,
     heroes: [atPosition(250), atPosition(-300), atPosition(1800)],
     movementSounds: [
-      movementSound(15, 0, 2755294615),
-      movementSound(15, 1, 2755294615),
-      movementSound(16, 1, 2825882521),
-      movementSound(17, 0, 3470516830),
-      movementSound(18, 2, 3470516830),
+      movementSound(15, 0, 2755294615)!,
+      movementSound(15, 1, 2755294615)!,
+      movementSound(16, 1, 2825882521)!,
+      movementSound(17, 0, 3470516830)!,
+      movementSound(18, 2, 3470516830)!,
     ],
     shots: [
       { ...muzzle, tick: 1, hero: 0 },
@@ -64,10 +66,10 @@ export function checkAudio() {
       { ...muzzle, tick: 23, hero: 0, handle: 39, amount: 37, pickup: 'orb', denied: true },
     ],
     incoming: [
-      { tick: 5, attacker: 0, victim: 1, damage: 100, kind: 'Gun damage' },
+      { tick: 5, attacker: 0, victim: 1, damage: 100, kind: 'Gun damage', sourceYaw: -90 },
       { tick: 10, attacker: -1, victim: 0, damage: 5, kind: 'Trooper' },
     ],
-  } as Replay;
+  });
   const at = (tick: number, hero = 0) => replaySounds(replay, hero, tick - 1, tick, listener);
 
   assert.deepEqual([...at(1).keys()], ['shot'], 'pellets share one muzzle report and a miss never confirms a hit');
@@ -115,4 +117,32 @@ export function checkAudio() {
     const cues = replaySounds({ ...replay, unitHits: [hit] }, 0, 24, 25, listener);
     assert.equal(cues.get('unit')?.spatial, false, kind + ' hit takes precedence over a nearby swing');
   }
+  const hurt = at(5, 1).get('hurt')!;
+  assert.ok(hurt.pan > 0 && !hurt.spatial, 'a directional personal hit keeps its own voice budget');
+  const turned = replaySounds(replay, 1, 4, 5, { ...listener, rightY: 1 });
+  assert.equal(turned.get('hurt')?.pan, -hurt.pan, 'turning the camera reverses the bearing');
+  assert.equal(at(10).get('hurt')?.pan, 0, 'an unknown source stays centered');
+  const contacts: ShieldContact[] = [];
+  const block = { tick: 30, victim: 1, attacker: 0, damage: 0, amount: 12 };
+  const shield = { ...block, shield: 16, shieldMax: 28, sourceYaw: 0 };
+  const mixed: ShieldContact[] = [];
+  recordShieldContact(31, 1, 1, [shield, { ...shield, sourceYaw: 90 }], mixed);
+  assert.equal(mixed[0].sourceYaw, undefined, 'no invented bearing for simultaneous shield hits');
+  recordShieldContact(31, 1, 0, [block], contacts);
+  recordShieldContact(32, 1, 0, [shield], contacts);
+  recordShieldContact(31, 1, 0, [shield, { ...shield, damage: 3 }], contacts);
+  assert.equal(contacts.length, 0, 'no cue for unspecified, stale or partially absorbed damage');
+  for (const hero of [1, 0, 1, 2, -1]) recordShieldContact(31, 1, hero, [shield], contacts);
+  assert.deepEqual(contacts.map(c => c.hero), [1, 0], 'only confirmed participants, once each');
+  replay.shieldContacts = contacts;
+  const side = replaySounds(replay, 1, 30, 31, { ...listener, rightX: -1, rightY: 0 });
+  assert.ok(side.get('hurt')!.pan < 0, 'zero degrees is a valid shield source');
+  assert.equal(contacts[1].sourceYaw, undefined, 'outgoing confirmation stays centered');
+  assert.equal(at(30).size, 0, 'wait for the sound tick');
+  assert.ok(at(31).get('hit')!.gain < at(5).get('hit')!.gain);
+  assert.ok(at(31, 1).get('hurt')!.gain < at(5, 1).get('hurt')!.gain);
+  assert.equal(at(31, 2).size, 0);
+  assert.equal(at(31, -1).size, 0);
+  replay.hits.push({ tick: 31, attacker: 0, victim: 1, damage: 100 });
+  assert.deepEqual(at(31), at(5), 'direct damage takes precedence over a concurrent shield cue');
 }

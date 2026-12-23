@@ -6,7 +6,7 @@ const STEP = 58;
 const FLOOR = -1044;
 
 const fixtures: Record<string, number> = {
-  arch_asylum_ceiling_lamp_glass_01: 34,
+  arch_asylum_ceiling_lamp_glass_01: 49,
   arch_fairfax_center_ceiling_light_illum_01: 3,
   factory_lamp_glass_01: 5,
   ceiling_lamp_illum_01: 21,
@@ -67,13 +67,16 @@ export function lampField(meshes: THREE.Mesh[]) {
 export function applyLamps(shader: Pick<THREE.WebGLProgramParametersWithUniforms, 'uniforms' | 'fragmentShader'>, lamps: THREE.IUniform<THREE.Data3DTexture | null>, strength = 1) {
   shader.uniforms.lampField = lamps;
   shader.fragmentShader = 'uniform highp sampler3D lampField;\n' + shader.fragmentShader.replace('#include <aomap_fragment>', `
+    vec3 shade = mix(vec3(0.57, 0.58, 0.62), vec3(1.0), smoothstep(0.0, 0.88, dot(normal, viewMatrix[1].xyz)));
+    reflectedLight.indirectDiffuse *= shade;
+    reflectedLight.indirectSpecular *= shade;
     vec3 lampWorld = cameraPosition - vViewPosition * mat3(viewMatrix);
     vec3 lampUVW = vec3(lampWorld.x, -lampWorld.z, lampWorld.y + ${-FLOOR}.0) /
       vec3(${SIZE * STEP}.0, ${SIZE * STEP}.0, ${DEPTH * STEP}.0) + vec3(0.5, 0.5, 0.0);
     float illumination = texture(lampField, lampUVW).r * (${strength.toFixed(2)} * 255.0 / 48.0);
     if (lampUVW.z < 0.0 || lampUVW.z > 1.0) illumination = 0.0;
     float incidence = smoothstep(-0.7, 0.7, dot(normal, viewMatrix[1].xyz));
-    reflectedLight.indirectDiffuse += diffuseColor.rgb * vec3(0.95, 1.0, 0.64) * illumination * incidence;
+    reflectedLight.indirectDiffuse += diffuseColor.rgb * vec3(1.04, 1.09, 0.72) * illumination * incidence;
     #include <aomap_fragment>
   `);
 }

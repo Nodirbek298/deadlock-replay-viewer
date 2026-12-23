@@ -1,17 +1,18 @@
 import assert from 'node:assert/strict';
 import { Playback, replayEvents } from '../src/replay/playback.ts';
 import type { Fight } from '../src/replay/fights.ts';
-import type { Replay } from '../src/replay/types.ts';
+import { replayFixture } from './replayFixture.ts';
 import { replayFrames } from '../src/viewer/frames.ts';
 
 export function checkTransport() {
-  const replay = {
-    sampleCount: 101, ticksPerSample: 2, tickRate: 64,
+  const objective = { kind: 'Guardian' as const, team: 0, x: 0, y: 0, z: 0, yaw: 0, spawnTick: 0 };
+  const replay = replayFixture({
+    sampleCount: 101, ticksPerSample: 2,
     kills: [{ tick: 40, killer: 2, victim: 0 }, { tick: 80, killer: 1, victim: 2 }, { tick: 130, killer: -1, victim: 0 }],
     links: [{ tick: 52, from: 0, to: 2, end: 64, ability: 'ability_life_drain' }],
     statuses: [{ tick: 98, from: 1, to: 0, end: 129, ability: 'synth_affliction' }],
-    objectives: [{ destroyedTick: 120 }, { destroyedTick: null }, { destroyedTick: 20 }],
-  } as Replay;
+    objectives: [120, null, 20].map(destroyedTick => ({ ...objective, destroyedTick })),
+  });
   const fights = [{ startTick: 40 }] as Fight[];
   const events = (filter: string, hero = -1) => replayEvents(replay, fights, filter, hero);
   const ticks = (filter: string, hero?: number) => events(filter, hero).map((event) => event.tick);
@@ -20,11 +21,32 @@ export function checkTransport() {
   assert.deepEqual(ticks('kill', 2), [40, 80]);
   assert.deepEqual(ticks('fight'), [40]);
   assert.deepEqual(ticks('objective'), [20, 120]);
+  const patron = { ...objective, kind: 'Patron' as const, destroyedTick: 175,
+    phases: [{ tick: 75, phase: 2, aliveState: 1 }, { tick: 95, phase: 2, aliveState: 2 }] };
+  const phases = replayEvents({ ...replay, objectives: [patron] }, [], 'objective', -1);
+  assert.deepEqual(phases, [{ tick: 75, objective: patron, transition: true }, { tick: 175, objective: patron }]);
   assert.deepEqual(ticks('effect'), [52, 98]);
   assert.deepEqual(ticks('effect', 0), [52, 98], 'track both caster and target');
   assert.deepEqual(ticks('effect', 1), [98]);
   assert.deepEqual(ticks('effect', 2), [52]);
   assert.deepEqual(ticks('all', 0), [20, 40, 40, 52, 80, 98, 120, 130]);
+  const purchase = { tick: 78, hero: 1, item: 'upgrade_endurance', quickbuy: true, sell: false, delta: -800 };
+  const shop = { ...replay, transactions: [purchase, { ...purchase, hero: 0, tick: 114 }] };
+  const orders = replayEvents(shop, [], 'shop', 1);
+  assert.deepEqual(orders, [{ tick: 78, transaction: purchase }]);
+  assert.equal(replayEvents(shop, [], 'shop', -1).length, 2);
+  assert.equal(replayEvents(shop, [], 'all', 1).filter(e => 'transaction' in e).length, 2);
+  const review = new Playback(shop);
+  review.seekMarker(orders[0]);
+  assert.equal(review.tick, 78, 'show the receipt when reviewing a paused order');
+  const zones = { ...replay, timeWalls: [{ tick: 8, end: 118.5, hero: 0, x: 0, y: 0, z: 0,
+    pitch: 0, yaw: 0, roll: 0, width: 100, height: 100, depth: 10 }],
+    projectiles: [{ start: 19, hero: 1, team: 1, radius: 16, ability: 'citadel_ability_lightning_ball', pos: new Float32Array(12) }] };
+  const byHero = (hero: number) => replayEvents(zones, [], 'effect', hero)
+    .flatMap(event => 'effect' in event && event.effect.to === undefined ? [event.effect] : []);
+  assert.deepEqual(byHero(0), [{ tick: 8, end: 118.5, from: 0, ability: 'citadel_ability_chrono_time_wall' }]);
+  assert.deepEqual(byHero(1), [{ tick: 38, end: 46, from: 1, ability: 'citadel_ability_lightning_ball' }]);
+  assert.deepEqual(byHero(2), []);
   const frames: FrameRequestCallback[] = [];
   let playing = false;
   const repaint = replayFrames((now) => {

@@ -12,9 +12,10 @@ import { switchPlayer } from './replay/spectator.ts';
 import type { SpectatorAction } from './replay/spectator.ts';
 import { createReplayAudio } from './viewer/audio.ts';
 import { createRecording } from './viewer/recording.ts';
-import { labelFor, labelsReady } from './viewer/labels.ts';
+import { effectLabel, killDescription, labelsReady, transactionLabel } from './viewer/labels.ts';
 import { replayFrames } from './viewer/frames.ts';
 import { createHud } from './viewer/hud.ts';
+import { abilityImage } from './viewer/icons.ts';
 import { createMinimap, minimapHeroAt } from './viewer/minimap.ts';
 import { createView, teamColor } from './viewer/scene.ts';
 
@@ -137,7 +138,7 @@ loadMap().then((loaded) => {
 });
 
 labelsReady.then(() => {
-  if (eventType.value === 'effect' || eventType.value === 'all') buildMarkers();
+  if (['effect', 'kill', 'shop', 'all'].includes(eventType.value)) buildMarkers();
 });
 
 const choices = $('timeline').appendChild(el('section'));
@@ -157,7 +158,9 @@ function chooseMarker(nearby: number[], x: number, tick: number) {
     const time = el('time', player.clockAt(event.tick));
     time.append(el('small', '#' + event.tick));
     const row = el('button');
-    row.append(time, buttons[index].dataset.description!);
+    row.append(time);
+    if ('transaction' in event) row.append(abilityImage(event.transaction.item, ''));
+    row.append(buttons[index].dataset.description!);
     row.onclick = () => player.seekMarker(event);
     return row;
   });
@@ -222,7 +225,8 @@ function arrangeMarkers() {
   const limits = { effect: 8, kill: 8, fight: 3, objective: 1 };
   const lanes = Object.entries(limits).flatMap(([type, limit]) => {
     let ends: number[] = [];
-    return Array.from(markers.querySelectorAll<HTMLButtonElement>('.' + type), (button) => {
+    const selector = type === 'kill' ? '.kill, .transaction' : '.' + type;
+    return Array.from(markers.querySelectorAll<HTMLButtonElement>(selector), (button) => {
       const left = button.offsetLeft;
       if (ends.every((end) => end < left)) ends = [];
       let lane = ends.findIndex((end) => end < left);
@@ -253,7 +257,7 @@ function buildMarkers() {
   const lastTick = Math.max(1, player.lastTick);
   const describe = (index: number) => (heroes[index] ? `${heroes[index].hero} (${heroes[index].player})` : 'The map');
   events = replayEvents(player.replay, fights, eventType.value, selected);
-  const scope = selected >= 0 && (eventType.value === 'kill' || eventType.value === 'effect') ? heroes[selected].hero : 'All heroes';
+  const scope = selected >= 0 && ['kill', 'effect', 'shop'].includes(eventType.value) ? heroes[selected].hero : 'All heroes';
   eventType.title = `${scope} · ${events.length} events`;
   effectOption.textContent = eventType.value === 'effect' && !events.length ? 'No effects' : 'Effects';
   markers.replaceChildren(loop, ...events.map((event) => {
@@ -270,21 +274,27 @@ function buildMarkers() {
       button.style.width = `${100 * (fight.endTick - tick) / lastTick}%`;
       description = `Fight: ${fight.heroes.length} heroes, ${fight.kills.length} kills`;
     } else if ('kill' in event) {
-      const { killer, victim } = event.kill;
       button.className = 'kill';
-      description = `${describe(killer)} killed ${describe(victim)}`;
+      description = killDescription(event.kill, describe);
+    } else if ('transaction' in event) {
+      const { transaction } = event;
+      button.className = 'transaction';
+      button.style.background = transaction.sell ? '#ffa783' : 'var(--souls)';
+      description = heroes[transaction.hero].hero + ' · ' + transactionLabel(transaction);
     } else if ('effect' in event) {
-      const { from, to, end, ability } = event.effect;
+      const { from, to, end } = event.effect;
       button.className = 'effect';
       button.style.width = (100 * (end - tick) / lastTick) + '%';
       button.style.background = teamColor(heroes[from].team);
-      description = labelFor(ability) + ' · ' + heroes[from].hero + ' → ' + heroes[to].hero +
+      const target = to === undefined || from === to ? '' : ' → ' + heroes[to].hero;
+      description = effectLabel(event.effect) + ' · ' + heroes[from].hero + target +
         ' · ' + ((end - tick) / tickRate).toFixed(2) + ' s';
     } else {
       const { team, kind } = event.objective;
       button.className = 'objective';
       button.style.background = teamColor(team < 0 ? -1 : 1 - team);
-      description = `${TEAM_NAMES[team] ?? ''} ${kind} destroyed`.trim();
+      const action = event.transition ? 'begins transforming' : 'destroyed';
+      description = `${TEAM_NAMES[team] ?? ''} ${kind} ${action}`.trim();
     }
     button.dataset.description = description;
     button.title = `${player.clockAt(tick)}  ${description}`;
@@ -320,13 +330,24 @@ function setShoulder(next: boolean) {
   document.body.dataset.camera = selected >= 0 && shoulder ? 'shoulder' : 'orbit';
 }
 
+let mapPointer: { x: number; y: number } | undefined;
+
 function setMapView(open: boolean) {
+  mapPointer = undefined;
   if (choices.matches(':popover-open')) choices.hidePopover();
   requestDraw();
   document.body.toggleAttribute('data-map', open);
   mapButton.textContent = open ? 'Close Map' : 'Map View';
   mapButton.setAttribute('aria-expanded', String(open));
 }
+
+function inspectMap(event: PointerEvent) {
+  if (!playback || !document.body.hasAttribute('data-map')) return;
+  mapPointer = event.type === 'pointerleave' ? undefined : { x: event.offsetX, y: event.offsetY };
+  if (!playback.playing) drawMinimap?.(playback.tick, selected, map?.userData.snow?.image, true, mapPointer);
+}
+minimap.addEventListener('pointermove', inspectMap);
+minimap.addEventListener('pointerleave', inspectMap);
 
 minimap.addEventListener('click', (event) => {
   if (!playback) return;
@@ -381,7 +402,7 @@ function frame(now: number) {
   else if (volume.valueAsNumber) audio.update(playback, selected, from, view.listener);
   if (!document.body.hasAttribute('data-clean')) {
     updateReview(playback);
-    drawMinimap(tick, selected, map?.userData.snow?.image, document.body.hasAttribute('data-map'));
+    drawMinimap(tick, selected, map?.userData.snow?.image, document.body.hasAttribute('data-map'), mapPointer);
     clock.textContent = `${playback.clockAt(tick)} / ${playback.clockAt(playback.lastTick)}`;
     drawHud?.update(tick, selected);
   }
@@ -454,6 +475,7 @@ viewport.addEventListener('contextmenu', (event) => {
 viewport.addEventListener('pointercancel', () => { tap = undefined; });
 
 function linkRecording(file?: File) {
+  const wasLinked = !!recording;
   audio.reset();
   recording?.dispose();
   recording = undefined;
@@ -463,10 +485,11 @@ function linkRecording(file?: File) {
   audioSource.title = file?.name ?? 'Choose an audio or video file to replace synthesized effects.';
   audioStart.value = '0';
   if (file) recording = createRecording(file, (message) => {
-    linkRecording();
     setVolume(0);
+    linkRecording();
     audioSource.textContent = message;
   });
+  else if (wasLinked) setVolume(volume.valueAsNumber);
 }
 
 $('attach-audio').addEventListener('click', () => recordingFile.click());
@@ -488,9 +511,11 @@ async function setVolume(value: number) {
   volume.valueAsNumber = value;
   sound.setAttribute('aria-pressed', String(value > 0));
   sound.title = (value ? 'Mute sound' : 'Enable sound') + ' · Volume in Review';
+  if (recording) return;
   try {
     await audio.setVolume(value / 100);
   } catch {
+    if (recording || volume.valueAsNumber !== value) return;
     await audio.setVolume(0);
     volume.valueAsNumber = 0;
     sound.setAttribute('aria-pressed', 'false');

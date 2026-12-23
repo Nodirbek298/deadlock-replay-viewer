@@ -1,9 +1,10 @@
 import { abilityId } from '../replay/ability.ts';
 import type { Playback } from '../replay/playback.ts';
+import { isPulseLaunch } from '../replay/pulseGrenade.ts';
 import { sampleHero } from '../replay/sample.ts';
 import type { HeroState } from '../replay/sample.ts';
 import { firstAtOrAfter } from '../replay/timeline.ts';
-import type { Replay } from '../replay/types.ts';
+import type { Hit, Replay } from '../replay/types.ts';
 
 interface Listener {
   x: number;
@@ -15,7 +16,7 @@ interface Listener {
 
 const interval = {
   shot: 0.04, nearby: 0.095, hit: 0.055, unit: 0.065, hurt: 0.12, cast: 0.15, soul: 0.12,
-  roll: 0.16, airDash: 0.14, parry: 0.2,
+  pulse: 0.14, roll: 0.16, airDash: 0.14, parry: 0.2,
 };
 type Sound = keyof typeof interval;
 interface Cue {
@@ -38,7 +39,7 @@ export function replaySounds(replay: Replay, selected: number, from: number, tic
     // Pellets, overlapping damage packets and fast playback share a single accent per frame.
     const previous = cues.get(sound);
     if (previous && (previous.priority > priority || (previous.priority === priority && previous.gain >= gain))) return;
-    cues.set(sound, { gain, rate, priority, pan: pan ?? 0, spatial: pan !== undefined });
+    cues.set(sound, { gain, rate, priority, pan: pan ?? 0, spatial: pan !== undefined && sound !== 'hurt' });
   }
 
   function nearby(sound: Sound, point: { x: number; y: number; z: number }, range: number, gain: number, rate: number) {
@@ -51,10 +52,15 @@ export function replaySounds(replay: Replay, selected: number, from: number, tic
   }
 
   eachEvent(replay.shots, from, tick, shot => {
+    if (isPulseLaunch(shot)) return;
     const rate = 0.84 + ((shot.weapon ?? 0) % 13) * 0.025 + (shot.tick % 7) * 0.01;
     if (selected >= 0 && shot.hero === selected) return add('shot', 0.78, rate);
     nearby('nearby', shot, 1800, shot.hero < 0 ? 0.19 : 0.39, rate);
   });
+  for (const field of replay.pulseFields ?? []) {
+    if (tick < field.tick || from >= field.end) continue;
+    eachEvent(field.pulses, from, tick, pulse => nearby('pulse', field, 1900, 0.54, 1.13 - Math.min(0.45, pulse.radius / 1300)));
+  }
   eachEvent(replay.movementSounds, from, tick, event => {
     const hero = replay.heroes[event.hero];
     if (!hero) return;
@@ -63,15 +69,27 @@ export function replaySounds(replay: Replay, selected: number, from: number, tic
     const position = sampleHero(replay, hero, event.tick, {} as HeroState);
     nearby(event.kind, position, 1200, 0.28, rate);
   });
-  function impact(sound: 'hit' | 'unit' | 'hurt', damage: number, melee = false, crit = false, bullet = false) {
-    if (damage <= 0) return;
+  function sourcePan(yaw?: number) {
+    if (yaw === undefined) return;
+    const angle = yaw * Math.PI / 180;
+    return (listener.rightX * Math.cos(angle) + listener.rightY * Math.sin(angle)) * 0.68;
+  }
+
+  function impact(sound: 'hit' | 'unit' | 'hurt', hit: Pick<Hit, 'damage' | 'melee' | 'crit' | 'impact' | 'periodicAbility'> & { sourceYaw?: number }) {
+    const { damage, melee, crit } = hit;
+    if (damage <= 0 || (hit.periodicAbility && !hit.impact && !melee)) return;
     const weight = Math.min(1, Math.sqrt(damage / 120));
     const rate = melee ? 0.72 : 1.14 - weight * 0.24;
-    add(sound, 0.32 + weight * 0.4, crit ? rate * 1.35 : rate, melee ? 3 : crit ? 2 : bullet ? 1 : 0);
+    add(sound, 0.32 + weight * 0.4, crit ? rate * 1.35 : rate, melee ? 3 : crit ? 2 : hit.impact ? 1 : 0, sourcePan(hit.sourceYaw));
   }
 
   if (selected >= 0) eachEvent(replay.incoming ?? replay.hits, from, tick, hit => {
-    if (hit.victim === selected) impact('hurt', hit.damage);
+    if (hit.victim === selected) impact('hurt', hit);
+  });
+  if (selected >= 0) eachEvent(replay.shieldContacts, from, tick, contact => {
+    // A quieter contact must never suppress a real damage cue.
+    if (contact.hero !== selected) return;
+    add(contact.victim === selected ? 'hurt' : 'hit', 0.23, 1.14, -1, sourcePan(contact.sourceYaw));
   });
   if (!cues.has('hurt')) eachEvent(replay.trooperMeleeSounds, from, tick, swing => {
     nearby('unit', swing, 1000, 0.31, 0.72);
@@ -79,10 +97,10 @@ export function replaySounds(replay: Replay, selected: number, from: number, tic
   if (selected < 0) return cues;
 
   eachEvent(replay.hits, from, tick, hit => {
-    if (hit.attacker === selected && hit.victim !== selected) impact('hit', hit.damage, hit.melee, hit.crit, !!hit.impact);
+    if (hit.attacker === selected && hit.victim !== selected) impact('hit', hit);
   });
   eachEvent(replay.unitHits, from, tick, hit => {
-    if (hit.attacker === selected) impact('unit', hit.damage, hit.melee, hit.crit, !!hit.impact);
+    if (hit.attacker === selected) impact('unit', hit);
   });
   eachEvent(replay.orbHits, from, tick, hit => {
     // A confirmed orb strike can pay a different player or award souls several ticks later.
@@ -120,6 +138,10 @@ function synthesize(context: AudioContext, sound: Sound) {
       const u = Math.max(0, t - 0.064);
       value = 0.37 * Math.sin(phase * 660 * t) * Math.exp(-t * 17)
         + (0.36 * Math.sin(phase * 990 * u) + 0.12 * Math.sin(phase * 1998 * u)) * Math.exp(-u * 12);
+    } else if (sound === 'pulse') {
+      const drop = 1 - Math.exp(-t * 34);
+      value = (0.46 * Math.sin(phase * (100 * t + 3 * drop)) + 0.22 * Math.sin(phase * (530 * t + 5 * drop)) +
+        0.7 * low) * Math.exp(-t * 17);
     } else if (sound === 'cast') {
       value = (1.35 * low + 0.28 * Math.sin(phase * (125 + t * 530) * t)) * (1 - Math.exp(-t * 70)) * Math.exp(-t * 12);
     } else if (sound === 'parry') {
@@ -206,7 +228,7 @@ export function createReplayAudio() {
     if (Math.floor(tick) <= Math.floor(from)) return;
     const now = context.currentTime;
     for (const [sound, cue] of replaySounds(replay, selected, from, tick, listener)) {
-      const gate = cue.spatial && sound !== 'nearby' ? 'nearbyMove' : sound;
+      const gate = cue.spatial && sound !== 'nearby' && sound !== 'pulse' ? 'nearbyMove' : sound;
       const previous = next.get(gate);
       if (previous && now < previous.until && previous.priority >= cue.priority) continue;
       if (playing.size >= (cue.spatial ? 8 : 12)) continue;

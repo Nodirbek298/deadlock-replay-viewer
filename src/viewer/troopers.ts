@@ -2,7 +2,7 @@ import * as THREE from 'three';
 
 import { sampleUnit } from '../replay/sample.ts';
 import type { UnitState } from '../replay/sample.ts';
-import { trooperFire } from '../replay/timeline.ts';
+import { trooperAttacks } from '../replay/timeline.ts';
 import type { Replay } from '../replay/types.ts';
 import { trooperFactory } from './heroModel.ts';
 import type { TrooperModel } from './heroModel.ts';
@@ -41,7 +41,8 @@ export function createTroopers(replay: Replay, parent: THREE.Object3D, requestDr
 
   const free: Trooper[][] = [[], []];
   const active = new Map<number, Trooper>();
-  const sinceShot = trooperFire(replay);
+  const attackAt = trooperAttacks(replay);
+  const firing = new Map<number, number>();
   const step = replay.ticksPerSample * replay.unitStride;
   const strides = replay.units.map(({ pos }) => {
     const times = new Float32Array(pos.length / 4);
@@ -70,8 +71,15 @@ export function createTroopers(replay: Replay, parent: THREE.Object3D, requestDr
     setWalls(trace: ReturnType<typeof createWalls> | null) {
       drop = trace ? trooperDrop(parent, trace) : undefined;
     },
+    muzzle(handle: number, shotTick: number) {
+      const index = firing.get(handle);
+      if (index === undefined || shotTick < replay.units[index].start * step) return;
+      return active.get(index)?.model.muzzle;
+    },
+
     /** Places and animates the troopers visible at `tick`; those `inView` rejects are placed but not animated. */
     update(tick: number, inView: (position: THREE.Vector3) => boolean) {
+      firing.clear();
       replay.units.forEach((unit, index) => {
         const team = unit.team === 1 ? 1 : 0;
         let trooper = active.get(index);
@@ -102,7 +110,9 @@ export function createTroopers(replay: Replay, parent: THREE.Object3D, requestDr
         const i = Math.floor(sample);
         const times = strides[index];
         const stride = THREE.MathUtils.lerp(times[i], times[i + 1] ?? times[i], sample - i);
-        trooper.model.animate(state.speed, sinceShot(unit, at), at / replay.tickRate + index % 7 / 7, stride, state.death);
+        const attack = attackAt(unit, at, state.yaw);
+        if (attack.sinceShot < 0.2) firing.set(unit.handle, index);
+        trooper.model.animate(state.speed, attack, at / replay.tickRate + index % 7 / 7, stride, state.death);
       });
     },
   };

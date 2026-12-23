@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 
+import { createHangingCoat } from './cloth.ts';
 import { createFist } from './combat.ts';
 import type { HeroTrack } from '../replay/types.ts';
 
@@ -118,6 +119,7 @@ export function createZiplineGrip(model: THREE.Object3D, hero: HeroTrack, clip: 
   const point = new THREE.Vector3();
   const rest = new THREE.Vector3();
   const support = supports[hero.heroId];
+  const coat = createHangingCoat(model);
   const reach = support ? undefined : specialGrip(model, anchor);
   const offset = new THREE.Vector3();
   let grip: THREE.Object3D | undefined;
@@ -148,10 +150,12 @@ export function createZiplineGrip(model: THREE.Object3D, hero: HeroTrack, clip: 
 
   return {
     restore() {
+      coat?.restore();
       reach?.restore();
       fist?.restore();
     },
     apply(weight: number, size: number) {
+      coat?.apply(weight);
       reach?.apply(model.localToWorld(point.copy(anchor)), weight);
       model.position.copy(anchor).multiplyScalar((1 / size - 1) * weight);
       if (!grip) return;

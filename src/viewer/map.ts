@@ -190,6 +190,36 @@ function cutoutTexture(mask: (u: number, v: number) => boolean) {
   return alpha;
 }
 
+// Split normals share the same recesses. Accumulate short edges at quarter-unit positions before tiling.
+function shadeCreases({ attributes: { position, normal, color }, index }: THREE.BufferGeometry) {
+  if (!color || !index) return;
+  const seams = new Map<number, THREE.Vector3>();
+  const edges: THREE.Vector3[] = [];
+  const a = new THREE.Vector3(), b = new THREE.Vector3();
+  for (let i = 0; i < position.count; i++) {
+    a.fromBufferAttribute(position, i).multiplyScalar(4).round();
+    const key = (a.x * 131072 + a.y) * 131072 + a.z;
+    let sum = seams.get(key);
+    if (!sum) {
+      sum = new THREE.Vector3();
+      seams.set(key, sum);
+    }
+    edges.push(sum);
+  }
+  for (let i = 0; i < index.count; i++) {
+    const from = index.getX(i), to = index.getX(i % 3 === 2 ? i - 2 : i + 1);
+    a.fromBufferAttribute(position, to).sub(b.fromBufferAttribute(position, from));
+    if (a.lengthSq() > 16 * 16) continue;
+    edges[from].add(a.normalize());
+    edges[to].sub(a);
+  }
+  for (let i = 0; i < color.count; i++) {
+    const crease = edges[i].dot(a.fromBufferAttribute(normal, i));
+    const intensity = 1 - 0.8 * THREE.MathUtils.smoothstep(crease, 0.08, 1.15);
+    color.setXYZ(i, color.getX(i) * intensity, color.getY(i) * intensity, color.getZ(i) * intensity);
+  }
+}
+
 export function prepareMapMesh(mesh: THREE.Mesh) {
   const material = mesh.material as THREE.MeshStandardMaterial;
   const { map, name } = material;
@@ -217,6 +247,9 @@ export function prepareMapMesh(mesh: THREE.Mesh) {
   material.flatShading = flatShading;
   material.vertexColors = !!mesh.geometry.attributes.color;
   if (material.normalMap) material.normalMap.anisotropy = 4;
+  if (name === 'metal_painted_02_layer' && !flatShading && !material.normalMap && !material.aoMap) {
+    shadeCreases(mesh.geometry);
+  }
   if (!material.metalnessMap && /metal|steel|brass|copper|iron/.test(name)) {
     material.metalness = 0.42;
     material.roughness = 0.55;
@@ -277,7 +310,8 @@ export function prepareMapMesh(mesh: THREE.Mesh) {
   return true;
 }
 
-export function orbitCutaway(focus: THREE.Vector2, shoulder = new THREE.Vector2(), snow?: THREE.DataTexture, lamps?: THREE.Data3DTexture) {
+export function orbitCutaway(focus: THREE.Vector2, shoulder = new THREE.Vector2(), snow?: THREE.DataTexture,
+  lamps?: THREE.Data3DTexture, drop = { value: 0 }) {
   const compile = (shader: Pick<THREE.WebGLProgramParametersWithUniforms, 'uniforms' | 'fragmentShader' | 'vertexShader'>) => {
     // The Broadway underpass lost its paint overlay during export.
     shader.fragmentShader = shader.fragmentShader.replace('#include <color_fragment>', `
@@ -295,17 +329,19 @@ export function orbitCutaway(focus: THREE.Vector2, shoulder = new THREE.Vector2(
     if (snow) applySnow(shader, snow);
     if (lamps) applyLamps(shader, { value: lamps });
     shader.uniforms.orbitFocus = { value: focus };
+    shader.uniforms.orbitDrop = drop;
     shader.uniforms.shoulderCut = { value: shoulder };
-    shader.fragmentShader = 'uniform vec2 orbitFocus, shoulderCut;\n' + shader.fragmentShader.replace('#include <clipping_planes_fragment>', `
+    shader.fragmentShader = 'uniform vec2 orbitFocus, shoulderCut; uniform float orbitDrop;\n' + shader.fragmentShader.replace('#include <clipping_planes_fragment>', `
       #include <clipping_planes_fragment>
       if (vViewPosition.z < shoulderCut.x && dot(viewMatrix[1].xyz, vViewPosition) < shoulderCut.y) discard;
       if (orbitFocus.y > 0.0 && vViewPosition.z < orbitFocus.x - 16.0) {
         vec3 relative = vec3(0.0, 0.0, orbitFocus.x) - vViewPosition;
         float height = dot(viewMatrix[1].xyz, relative);
-        vec2 projected = relative.xy * (orbitFocus.x / vViewPosition.z);
-        float radius = length(projected * vec2(1.18, 1.0));
+        float foreground = smoothstep(0.0, 0.4 * orbitFocus.x, relative.z);
+        float opening = orbitFocus.y + foreground * (2.0 * orbitFocus.y + 1.6 * orbitDrop);
+        float radius = length(relative.xy * vec2(0.68, 1.0));
         float noise = fract(52.982 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))));
-        if (height > -0.80 * orbitFocus.y && radius < orbitFocus.y * (0.94 + 0.12 * noise)) discard;
+        if (height > -0.80 * orbitFocus.y - foreground * orbitDrop && radius < opening * (0.97 + 0.06 * noise)) discard;
       }
     `);
   };

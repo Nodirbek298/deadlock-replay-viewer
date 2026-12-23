@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import * as THREE from 'three';
 
-import type { Replay } from '../src/replay/types.ts';
+import { replayFixture } from './replayFixture.ts';
 import { HERO_ORDER, heroLens, weaponMuzzle } from '../src/viewer/heroModel.ts';
 import { createShots } from '../src/viewer/shots.ts';
 
@@ -46,7 +46,7 @@ export function checkMuzzles() {
   }
 
   const world = new THREE.Group();
-  createShots({ shots: [], hits: [], projectiles: [], tickRate: 64 } as Replay, world, () => '#fff');
+  createShots(replayFixture(), world, () => '#fff');
   for (const effect of world.children) {
     assert.ok(effect.renderOrder > HERO_ORDER, 'let the rig write depth before the flash');
     assert.ok((effect as THREE.Mesh<THREE.BufferGeometry, THREE.Material>).material.depthTest);

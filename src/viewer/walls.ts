@@ -112,6 +112,16 @@ export function createWalls(map: THREE.Object3D) {
   };
 }
 
+const aboveFeet = new THREE.Vector3();
+const down = new THREE.Vector3(0, -1, 0);
+
+export function orbitClearance(trace: ReturnType<typeof createWalls> | null, feet: THREE.Vector3, radius: number) {
+  if (!trace || radius <= 0) return 0;
+  // Start above the feet so a slightly sunken landing sample still hits the floor.
+  aboveFeet.copy(feet).y += 8;
+  return Math.max(0, trace(aboveFeet, down, radius * 1.2 + 8) - 8);
+}
+
 const WALL_MARGIN = 16;
 const halfView = new THREE.Vector2();
 const right = new THREE.Vector3();

@@ -88,7 +88,12 @@ export function sampleUnit(replay: Replay, unit: Unit, tick: number, out: UnitSt
   out.z = pos[a * 4 + 2] + (pos[b * 4 + 2] - pos[a * 4 + 2]) * t;
   const yawDelta = ((pos[b * 4 + 3] - pos[a * 4 + 3] + 540) % 360) - 180;
   out.yaw = pos[a * 4 + 3] + yawDelta * t;
-  out.speed = Math.hypot(dx, dy) / (step / replay.tickRate);
+  // Quantized positions can repeat for one tick in the middle of a run.
+  if (a !== b && step * 32 < replay.tickRate) {
+    const start = Math.max(0, a - 1), end = Math.min(last, b + 1);
+    out.speed = Math.hypot(pos[end * 4] - pos[start * 4], pos[end * 4 + 1] - pos[start * 4 + 1])
+      * replay.tickRate / ((end - start) * step);
+  } else out.speed = Math.hypot(dx, dy) * replay.tickRate / step;
   return out;
 }
 
@@ -125,4 +130,4 @@ export function formatClock(seconds: number): string {
 }
 
 export const isStanding = (objective: Objective, tick: number) =>
-  tick >= objective.spawnTick && (objective.destroyedTick === null || tick < objective.destroyedTick);
+  tick >= objective.spawnTick && tick < (objective.destroyedTick ?? Infinity) && tick < (objective.target?.until ?? Infinity);

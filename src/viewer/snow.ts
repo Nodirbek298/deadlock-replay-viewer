@@ -55,6 +55,48 @@ export function snowExposure(meshes: THREE.Mesh[]) {
   return texture;
 }
 
+export function createSnowfall() {
+  const geometry = new THREE.BufferGeometry();
+  const seeds = new Float32Array(4096 * 3);
+  let seed = 71;
+  for (let i = 0; i < seeds.length; i++) {
+    seed = Math.imul(seed, 1664525) + 1013904223 | 0;
+    seeds[i] = (seed >>> 0) / 4294967296;
+  }
+  geometry.setAttribute('position', new THREE.BufferAttribute(seeds, 3));
+  const material = new THREE.ShaderMaterial({
+    transparent: true, depthWrite: false,
+    uniforms: { snowHeight: { value: null }, seconds: { value: 0 }, pixels: { value: 0 } },
+    vertexShader: `
+      uniform sampler2D snowHeight;
+      uniform float seconds, pixels;
+      varying float opacity;
+      void main() {
+        vec3 eye = vec3(cameraPosition.x, -cameraPosition.z, cameraPosition.y);
+        float phase = position.x * 37.0 + seconds * (0.6 + position.y);
+        vec3 drift = vec3(11.0 * seconds + 8.0 * sin(phase), 6.0 * cos(phase), -(36.0 + position.y * 28.0) * seconds);
+        vec3 offset = mod(position * 1800.0 + drift - eye, 1800.0) - 900.0;
+        vec3 point = eye + offset;
+        float roof = texture2D(snowHeight, point.xy / 22000.0 + 0.5).r;
+        float distanceToEye = length(offset);
+        opacity = smoothstep(0.0, 28.0, point.z - roof) * smoothstep(50.0, 150.0, distanceToEye)
+          * (1.0 - smoothstep(480.0, 900.0, distanceToEye)) * (0.22 + 0.38 * position.z);
+        gl_Position = projectionMatrix * modelViewMatrix * vec4(point, 1.0);
+        gl_PointSize = clamp((1.3 + position.z) * pixels / max(1.0, distanceToEye), 1.0, 5.0);
+      }`,
+    fragmentShader: `
+      varying float opacity;
+      void main() {
+        float r = length(gl_PointCoord - 0.5);
+        gl_FragColor = vec4(0.84, 0.91, 1.0, opacity * (1.0 - smoothstep(0.1, 0.5, r)));
+      }`,
+  });
+  const snow = new THREE.Points(geometry, material);
+  snow.frustumCulled = false;
+  snow.visible = false;
+  return snow;
+}
+
 export function applySnow(
   shader: Pick<THREE.WebGLProgramParametersWithUniforms, 'uniforms' | 'vertexShader' | 'fragmentShader'>,
   height: THREE.DataTexture,

@@ -2,10 +2,12 @@ import assert from 'node:assert/strict';
 import type { Entity } from '@deademx/deadlock';
 
 import icons from '../src/viewer/iconAssets.json' with { type: 'json' };
+import { damageTaken, reduction } from '../src/viewer/damage.ts';
 import { abilityId } from '../src/replay/ability.ts';
 import { recordUltimate } from '../src/replay/deadem.ts';
-import { sampleProjectile } from '../src/replay/sample.ts';
-import { lastAtOrBefore, ultimateAt } from '../src/replay/timeline.ts';
+import { sampleProjectile, sampleUnit } from '../src/replay/sample.ts';
+import type { UnitState } from '../src/replay/sample.ts';
+import { lastAtOrBefore, reloadProgress, ultimateAt } from '../src/replay/timeline.ts';
 import type { Replay, UltimateState } from '../src/replay/types.ts';
 
 export function checkUltimate() {
@@ -45,8 +47,8 @@ export function checkUltimate() {
 }
 
 export function checkCombatData(replay: Replay) {
-  const { unitHits, units, orbHits, soulAwards, soulOrbs, ticksPerSample: step, heroes } = replay;
-  assert.ok(unitHits?.length && soulAwards?.length && soulOrbs?.length);
+  const { unitHits, units, orbHits, soulAwards = [], soulOrbs = [], ticksPerSample: step, heroes } = replay;
+  assert.ok(unitHits?.length && soulAwards.length && soulOrbs.length);
   for (const hero of heroes) {
     for (const skill of hero.signatures ?? []) {
       if (skill?.name) assert.equal(abilityId(skill.name), skill.id);
@@ -83,18 +85,25 @@ export function checkCombatData(replay: Replay) {
     if (until !== undefined) assert.equal(states.at(-1)?.tick, until);
   }
   if (replay.matchId === '149213230') {
+    assert.ok(!unitHits.some(hit => hit.target?.kind === 'Chess Piece'), 'own bishop removals are not attacks');
     const neutral = hpAt(9751911, 9800);
     assert.deepEqual([7682, 7683, 9799, 9800, 9863, 9897, 10000, 15638, 9800].map(neutral),
       [undefined, 147, 147, 85, 85, 23, 0, 0, 85]);
     const moving = replay.neutrals!.find((unit) => unit.handle === 1428838)!;
     assert.equal(moving.npc, 'neutral_specimen_weak');
+    assert.equal(lastAtOrBefore(moving.states, 9857)?.tick, 9857, 'retain movement on individual ticks');
     const before = lastAtOrBefore(moving.states, 9936)!;
     assert.equal(before.health, 147);
     assert.ok(before.y > moving.states[0].y + 100, 'camp moves before the first hit at 10000');
     assert.equal(hpAt(13814524, 4167)(4167), 5313);
-    assert.deepEqual(categories.map(unitDamage), [125127, 8587, 12236, 9828, 2364, 9196, 0, 11739, 3745, 0, 10, 0]);
+    assert.deepEqual(categories.map(unitDamage), [125127, 8587, 12236, 9828, 2364, 9196, 0, 11739, 3745, 0, 0, 0]);
   }
   if (replay.matchId === '147726071') {
+    const turrets = unitHits.filter(hit => hit.target?.kind === 'Sentry');
+    assert.equal(turrets.length, 253);
+    assert.ok(turrets.every(hit => hit.target?.team !== heroes[hit.attacker].team));
+    assert.deepEqual(unitHits.filter(hit => hit.target?.kind === 'Slide Trap').map(hit => [hit.tick, hit.damage]),
+      [[12144, 20], [17486, 21]]);
     const sentry = hpAt(1084574, 2963);
     assert.deepEqual([2861, 2862, 2956, 2963, 2990, 3019, 2963].map(sentry), [undefined, 100, 82, 49, 15, 0, 49]);
     const vault = hpAt(14962023, 40075);
@@ -104,7 +113,7 @@ export function checkCombatData(replay: Replay) {
     const walker = hpAt(15206125, 34359);
     assert.deepEqual([34359, 34366, 34372, 34374].map(walker), [5985, 5991, 5998, 5983]);
     assert.equal(hpAt(14535812, 73352)(73352), 12150);
-    assert.deepEqual(categories.map(unitDamage), [333866, 25823, 27659, 14711, 12470, 15526, 12594, 152712, 14529, 17778, 0, 41]);
+    assert.deepEqual(categories.map(unitDamage), [333866, 25823, 27659, 14711, 12470, 15526, 12594, 152712, 14529, 10849, 0, 41]);
   }
   const handles = new Set(units.map((unit) => unit.handle));
   for (const unit of units) {
@@ -128,12 +137,16 @@ export function checkCombatData(replay: Replay) {
   }
   for (const [i, hit] of (orbHits ?? []).entries()) {
     assert.ok(i === 0 || orbHits![i - 1].tick <= hit.tick);
-    assert.ok(heroes[hit.attacker] && hit.handle && hit.impact.weapon);
-    assert.ok([hit.impact.x, hit.impact.y, hit.impact.z].every(Number.isFinite));
+    assert.ok(heroes[hit.attacker] && hit.handle);
+    if (hit.melee) assert.ok(hit.abilityId && !hit.impact);
+    else assert.ok(hit.impact.weapon);
+    const point = hit.melee ? hit : hit.impact;
+    assert.ok([point.x, point.y, point.z].every(Number.isFinite));
   }
   for (const [i, award] of soulAwards.entries()) {
     assert.ok(i === 0 || soulAwards[i - 1].tick <= award.tick);
     assert.ok(heroes[award.hero] && award.amount > 0 && award.handle);
+    if (award.collector !== undefined) assert.ok(heroes[award.collector] && award.pickup === 'ground');
     assert.ok([award.x, award.y, award.z].every(Number.isFinite));
   }
   const ends = new Map<number, number>();
@@ -159,6 +172,61 @@ export function checkCombatData(replay: Replay) {
     assert.equal(at(start - 1).id, skill.id);
   }
   if (replay.matchId === '147726071' || replay.matchId === '149213230') {
+    const first = replay.matchId === '149213230';
+    assert.deepEqual(replay.minimapBounds, { minX: -10752, maxX: 10752, minY: -10752, maxY: 10752 });
+    const shops = [...replay.shops ?? []].sort((a, b) => a.x - b.x);
+    assert.deepEqual(shops.map(s => [s.x, s.y, s.z, s.team]), [
+      [-8832, -1880, 248, 0], [-6432, 1696, 248, 1], [-3920, 1056, -144, -1], [-910, 1184, 376, 1],
+      [1024, -1184, 376, 0], [3920, -1056, -144, -1], [6432, -1696, 248, 0], [8832, 1880, 248, 1],
+    ]);
+    const closures = first ? [28789, 0, 0, 0, 32075, 0, 17271, 0] : [37028, 25244, 0, 31667, 34353, 0, 22025, 38393];
+    for (const [i, shop] of shops.entries()) {
+      const closed = closures[i];
+      const initial = { tick: first ? 1 : 0, open: true };
+      assert.deepEqual(shop.states, closed ? [initial, { tick: closed, open: false }] : [initial]);
+      if (closed) assert.deepEqual([closed - 1, closed, 5152].map(t => lastAtOrBefore(shop.states, t)?.open),
+        [true, false, true], 'seeking restores the lane shop before it closed');
+    }
+    const collected = soulAwards.filter(a => a.collector !== undefined);
+    assert.equal(new Set(collected.map(a => [a.tick, a.handle].join('/'))).size, first ? 490 : 1005);
+    assert.equal(orbHits?.filter(hit => hit.melee).length, first ? 0 : 23);
+    assert.equal(orbHits?.filter(hit => hit.impact).length, first ? 120 : 347);
+    const reusedDrop = first ? 13274258 : 16256141;
+    const collectors = collected.filter(a => a.handle === reusedDrop).map(a => [a.tick, heroes[a.collector!].heroId]);
+    if (first) {
+      assert.deepEqual(collectors.filter(([tick]) => tick === 27843 || tick === 39512),
+        [[27843, 19], [27843, 19], [39512, 86]], 'late awards keep the vacuum target after the drop disappears');
+    } else {
+      assert.deepEqual(collectors.filter(([tick]) => tick === 2726 || tick === 2788),
+        [[2726, 65], [2726, 65], [2788, 80], [2788, 80]], 'a new launch shares the prior collection tick and handle');
+      const contact = orbHits?.find(hit => hit.tick === 9483 && hit.handle === 10783898);
+      assert.ok(contact?.melee && heroes[contact.attacker].heroId === 6);
+      assert.deepEqual([contact.x, contact.y, contact.z].map(Math.round), [6763, -1383, 412], 'contact uses the orb center');
+      const award = soulAwards.find(a => a.handle === contact.handle && a.tick >= contact.tick && a.hero === contact.attacker);
+      assert.deepEqual([award?.tick, award?.amount], [9494, 29], 'melee feedback precedes payment');
+    }
+    const dead = units.find(u => u.handle === (first ? 11242455 : 4000734) && u.start === 1026)!;
+    assert.equal(dead.deathTick, 1883);
+    assert.equal(dead.health?.[1882 - dead.start], 1, 'final living tick');
+    const state = {} as UnitState;
+    assert.ok(sampleUnit(replay, dead, 1884, state)!.death > 0);
+    assert.equal(sampleUnit(replay, dead, 1882, state)?.death, 0, 'rewind restores the living trooper');
+    const [handle, hidden, restart, lastHealth] = first ? [739204, 2946, 3714, 12] : [2427630, 2059, 3717, 3];
+    const prior = units.find(u => u.handle === handle && u.dormantTick === hidden)!;
+    const reused = units.find(u => u.handle === handle && u.start === restart)!;
+    assert.equal(prior.health?.at(-1), lastHealth);
+    assert.equal(prior.deathTick, undefined, 'dormancy is not a kill');
+    assert.equal(sampleUnit(replay, prior, hidden, state), null);
+    assert.equal(sampleUnit(replay, reused, restart - 1, state), null);
+    assert.equal(sampleUnit(replay, reused, restart, state)?.death, 0);
+    assert.equal(sampleUnit(replay, prior, hidden - 1, state)?.death, 0);
+    if (first) {
+      assert.ok(replay.shots.some(s => s.tick === 6255 && s.trooper === 8047719), 'a final shot precedes the death update');
+      assert.ok(units.some(u => u.handle === 8047719 && u.deathTick === 6255));
+    } else {
+      assert.ok(replay.trooperMeleeSounds?.some(s => s.tick === 2726 && s.handle === 6523632));
+      assert.ok(units.some(u => u.handle === 6523632 && u.deathTick === 2726));
+    }
     for (const objective of replay.objectives) {
       if (objective.kind === 'Patron') assert.equal(objective.npc, objective.team === 0 ? 'npc_boss_tier3' : 'alt_npc_boss_tier3');
     }
@@ -167,7 +235,7 @@ export function checkCombatData(replay: Replay) {
         for (const item of sample.items) assert.ok(Object.hasOwn(icons, item), item);
       }
       for (const slot of hero.signatures ?? []) {
-        for (const skill of [slot, ...(slot.changes ?? [])]) assert.ok(skill.name && Object.hasOwn(icons, skill.name), skill.name);
+        for (const skill of [slot, ...(slot.changes ?? [])]) assert.ok(skill.name && Object.hasOwn(icons, skill.name), skill.name ?? 'Unknown signature');
       }
     }
     for (const hit of replay.incoming ?? []) if (hit.ability) assert.ok(Object.hasOwn(icons, hit.ability), hit.ability);
@@ -176,6 +244,11 @@ export function checkCombatData(replay: Replay) {
     assert.ok(replay.incoming?.some((event) => event.kind === 'Patron' && event.npc === 'npc_boss_tier3'));
   }
   if (replay.matchId === '147726071') {
+    for (const [hero, tick] of [[6, 55554], [6, 77009], [79, 63609]]) {
+      const track = heroes.find(h => h.heroId === hero)!;
+      assert.ok(reloadProgress(track, tick, 1)! >= reloadProgress(track, tick - 1, 1)!,
+        'a longer attack lockout does not rewind the magazine');
+    }
     const uses = replay.casts.filter((cast) => cast.ability.startsWith('upgrade_'));
     assert.equal(uses.length, 288);
     for (const { hero, tick, ability } of uses) {
@@ -185,6 +258,8 @@ export function checkCombatData(replay: Replay) {
       assert.ok(timer && timer.tick === tick && timer.ready > tick, ability + ' at tick ' + tick);
     }
     const pocket = heroes.find((hero) => hero.heroId === 50)!;
+    assert.deepEqual([48207, 55192, 55193, 77202, 82520, 89877, 48207].map(tick =>
+      lastAtOrBefore(pocket.stats!, tick)?.inventorySlots), [9, 9, 10, 11, 12, 12, 9]);
     assert.equal(ultimateAt(pocket, 19944)?.trained, false);
     assert.equal(ultimateAt(pocket, 19945)?.trained, true);
     assert.equal(ultimateAt(pocket, 20386)?.remaining, 170 * 64);
@@ -227,6 +302,28 @@ export function checkCombatData(replay: Replay) {
     assert.ok(ultimateAt(solomon, 26000)?.trigger);
     assert.equal(ultimateAt(solomon, 26508)?.remaining, 240 * 64);
     const shiv = heroes.findIndex((hero) => hero.heroId === 19);
+    const taken = damageTaken(replay, shiv);
+    const progress = (tick: number) => reloadProgress(heroes[shiv], tick, replay.ticksPerSample);
+    assert.deepEqual([2103, 2104, 2119, 2125, 2154, 2169, 2248, 2278, 2359, 2360, 2125].map(t =>
+      progress(t)?.toFixed(3)), [undefined, '0.000', '0.084', '0.084', '0.084', '0.148', '0.584', '0.584', '0.994', undefined, '0.084']);
+    const pending = heroes[shiv].deferredDamage!;
+    assert.deepEqual([17376, 17377, 17390, 17429, 17376].map(tick =>
+      Math.round(100 * (lastAtOrBefore(pending, tick)?.amount ?? 0))), [0, 847, 818, 3282, 0]);
+    assert.deepEqual([5091, 5092, 5152, 5156, 5158, 5152].map(tick => taken(tick).recent), [0, 17, 17, 0, 16, 17]);
+    for (const tick of [2125, 5152, 2125]) {
+      const { rows } = taken(tick);
+      const troop = rows.find(row => row.kind === 'Trooper')!;
+      assert.equal(troop.damage, tick === 2125 ? 47 : 83);
+      assert.equal(reduction(troop), 50);
+      assert.equal(rows.reduce((sum, row) => sum + row.damage, 0), tick === 2125 ? 70 : 541);
+    }
+    const stats = heroes[shiv].stats!;
+    assert.deepEqual([3183, 3184, 4089, 4090, 5152, 3184].map(tick => lastAtOrBefore(stats, tick)?.abilityPoints),
+      [0, 1, 1, 0, 0, 1]);
+    const seven = heroes.find(hero => hero.heroId === 2)!.stats!;
+    assert.deepEqual([29226, 29227, 39131, 39132, 46335, 39132, 29226].map(tick => lastAtOrBefore(seven, tick)?.inventorySlots),
+      [9, 10, 10, 11, 12, 11, 9]);
+    assert.equal(lastAtOrBefore(stats, 46335)?.inventorySlots, 9, 'flex slots are team-specific');
     const at = (tick: number) => ultimateAt(heroes[shiv], tick);
     assert.equal(at(26223)?.trained, false);
     assert.equal(at(26224)?.trained, true);
@@ -242,15 +339,18 @@ export function checkCombatData(replay: Replay) {
     assert.ok(strikes.every((hit) => hit.crit && hit.impact && hit.handle === strikes[0].handle));
     for (const tick of [2102, 2131]) {
       const reward = soulAwards.find((award) => award.hero === shiv && award.tick === tick);
-      assert.equal(reward?.amount, 28);
-      const split = soulAwards.filter((award) => award.tick === tick && award.handle === reward!.handle);
+      assert.ok(reward);
+      assert.equal(reward.amount, 28);
+      const split = soulAwards.filter((award) => award.tick === tick && award.handle === reward.handle);
       assert.deepEqual(split.map((award) => award.amount).sort(), [27, 28]);
-      const orb = soulOrbs.find((orb) => orb.handle === reward!.handle);
+      const orb = soulOrbs.find((orb) => orb.handle === reward.handle);
       assert.ok(orb && orb.team === heroes[shiv].team);
       assert.equal(orb.ground, tick === 2131);
-      assert.equal(reward!.pickup, orb.ground ? 'ground' : 'orb');
-      if (orb.ground) assert.deepEqual(orb.vacuum, { tick: 2078, hero: shiv });
-      else assert.ok(orbHits?.some((hit) => hit.handle === orb.handle && hit.tick === tick && hit.attacker === shiv));
+      assert.equal(reward.pickup, orb.ground ? 'ground' : 'orb');
+      if (orb.ground) {
+        assert.deepEqual(orb.vacuum, { tick: 2078, hero: shiv });
+        assert.ok(split.every(award => award.collector === shiv));
+      } else assert.ok(orbHits?.some((hit) => hit.handle === orb.handle && hit.tick === tick && hit.attacker === shiv));
       assert.ok(sampleProjectile(replay, orb, tick - step, []));
       assert.equal(sampleProjectile(replay, orb, tick, []), null, 'the pickup has disappeared by the award tick');
     }

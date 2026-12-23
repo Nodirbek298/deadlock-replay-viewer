@@ -1,15 +1,16 @@
 import { formatClock } from './sample.ts';
-import { firstAtOrAfter } from './timeline.ts';
+import { firstAtOrAfter, replayEffects } from './timeline.ts';
 import type { Fight } from './fights.ts';
-import type { Kill, Objective, ParticleLink, Replay } from './types.ts';
+import type { ActiveEffect, ItemTransaction, Kill, Objective, Replay } from './types.ts';
 
 const MARKER_LEAD_SECONDS = 3;
 
 export type ReplayEvent =
   | { tick: number; kill: Kill }
+  | { tick: number; transaction: ItemTransaction }
   | { tick: number; fight: Fight }
-  | { tick: number; objective: Objective }
-  | { tick: number; effect: ParticleLink };
+  | { tick: number; objective: Objective; transition?: boolean }
+  | { tick: number; effect: ActiveEffect };
 
 export function replayEvents(replay: Replay, fights: Fight[], filter: string, hero: number) {
   const events: ReplayEvent[] = [];
@@ -18,16 +19,23 @@ export function replayEvents(replay: Replay, fights: Fight[], filter: string, he
       if (filter === 'all' || hero < 0 || kill.killer === hero || kill.victim === hero) events.push({ tick: kill.tick, kill });
     }
   }
+  if (filter === 'shop' || filter === 'all') {
+    for (const transaction of replay.transactions ?? []) {
+      if (filter === 'all' || hero < 0 || transaction.hero === hero) events.push({ tick: transaction.tick, transaction });
+    }
+  }
   if (filter === 'fight' || filter === 'all') {
     for (const fight of fights) events.push({ tick: fight.startTick, fight });
   }
   if (filter === 'objective' || filter === 'all') {
     for (const objective of replay.objectives) {
+      const transition = objective.phases?.find(state => state.phase === 2);
+      if (transition) events.push({ tick: transition.tick, objective, transition: true });
       if (objective.destroyedTick !== null) events.push({ tick: objective.destroyedTick, objective });
     }
   }
   if (filter === 'effect' || filter === 'all') {
-    for (const effect of [...(replay.links ?? []), ...(replay.statuses ?? [])]) {
+    for (const effect of replayEffects(replay)) {
       if (filter === 'all' || hero < 0 || effect.from === hero || effect.to === hero) {
         events.push({ tick: effect.tick, effect });
       }
@@ -64,7 +72,7 @@ export class Playback {
   }
 
   seekMarker(event: ReplayEvent) {
-    const lead = !this.playing && 'effect' in event ? 0 : MARKER_LEAD_SECONDS * this.replay.tickRate;
+    const lead = !this.playing && ('effect' in event || 'transaction' in event) ? 0 : MARKER_LEAD_SECONDS * this.replay.tickRate;
     this.seek(event.tick - lead);
   }
 

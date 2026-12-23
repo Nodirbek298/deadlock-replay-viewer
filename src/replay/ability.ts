@@ -16,6 +16,10 @@ export function abilityId(name: string) {
   return (h ^ (h >>> 15)) >>> 0;
 }
 
+export function isGun(name: string) {
+  return /^(citadel_)?weapon_/.test(name) || name === 'ability_familiar_primary_weapon_bubblegun';
+}
+
 export function abilityIndex(names: Iterable<string>) {
   const index = new Map<number, string>();
   for (const raw of names) {

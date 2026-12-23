@@ -233,12 +233,40 @@ body[data-camera='shoulder'] .label {
 }
 
 body[data-camera='shoulder'] .label .vitals {
-  gap: 2px;
+  gap: 0;
 }
 
 body[data-camera='shoulder'] .label .hp {
-  width: calc(42 * var(--u));
-  height: 5px;
+  width: max(32px, 72 * var(--u));
+  height: max(5px, 9 * var(--u));
+}
+
+body[data-camera='shoulder'] .label[data-detail='near'] {
+  font-size: clamp(11px, 21 * var(--u), 21px);
+}
+
+body[data-camera='shoulder'] .label[data-detail='near'] .hp {
+  width: min(21vw, 150 * var(--u));
+  height: max(10px, 20 * var(--u));
+}
+
+body[data-camera='shoulder'] .label[data-detail='near'] .vitals img {
+  width: max(20px, 36 * var(--u));
+  height: auto;
+  aspect-ratio: 1;
+}
+
+body[data-camera='shoulder'] .label:is([data-detail='far'], [data-detail='covered']):not(:hover, :focus-visible) :is(b, .cast) {
+  display: none;
+}
+
+body[data-camera='shoulder'] .label[data-detail='far']:not(:hover, :focus-visible) .vitals img,
+body[data-camera='shoulder'] .label[data-detail='covered']:not(:hover, :focus-visible) .hp {
+  display: none;
+}
+
+body[data-camera='shoulder'] .label[data-detail='covered']:not(:hover, :focus-visible) {
+  opacity: 0.65;
 }
 
 body[data-camera='shoulder'] .label b {
@@ -372,6 +400,35 @@ body:not([data-state='ready'][data-camera='shoulder']) #crosshair {
   height: 30px;
 }
 
+.feed .assists {
+  display: flex;
+  padding-left: 5px;
+}
+
+.feed .assists img {
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  margin-left: -5px;
+  background: #111;
+  outline: 1px solid #111;
+}
+
+.feed img.cause {
+  width: 1.55em;
+  height: 1.55em;
+}
+
+.feed strong, .feed .reward {
+  color: #ffce74;
+  text-shadow: var(--shadow);
+}
+
+.feed .reward {
+  padding-right: 1.15em;
+  background: url('/game/icons/hud/soul.webp') right center / 1em no-repeat;
+}
+
 .feed .arrow {
   width: 1.1em;
   height: 1.1em;
@@ -453,7 +510,7 @@ body:not([data-state='ready'][data-camera='shoulder']) #crosshair {
 }
 
 .topbar {
-  --face: min(4.55vw, 8.1vh, 112px);
+  --face: min(4.5vw, 8vh, 112px);
   position: absolute;
   top: calc(6 * var(--u));
   left: 50%;
@@ -531,7 +588,7 @@ body:not([data-state='ready'][data-camera='shoulder']) #crosshair {
 .portrait-face {
   width: 100%;
   position: relative;
-  height: calc(1.12 * var(--face));
+  height: calc(1.09 * var(--face));
 }
 
 .portrait-face::before {
@@ -544,10 +601,12 @@ body:not([data-state='ready'][data-camera='shoulder']) #crosshair {
 
 .portrait-face > img {
   position: absolute;
-  inset: 0 0 auto;
-  width: 100%;
-  height: 98%;
-  object-fit: contain;
+  inset: 4% 12% auto;
+  width: 76%;
+  height: 94%;
+  object-fit: cover;
+  object-position: 50% 18%;
+  border-radius: 45%;
   filter: drop-shadow(0 1px 1px #15111d91);
   clip-path: polygon(0 0, 100% 0, 92% 68%, 79% 88%, 65% 98%, 50% 100%, 33% 97%, 19% 88%, 6% 64%);
 }
@@ -653,8 +712,8 @@ body:not([data-state='ready'][data-camera='shoulder']) #crosshair {
   width: calc(2.53 * var(--face));
   display: grid;
   grid-template-columns: 1fr 1fr;
-  gap: 0.25em;
-  padding-top: 0.55em;
+  gap: 0.22em;
+  padding-top: 0.4em;
   text-align: center;
 }
 
@@ -662,9 +721,10 @@ body:not([data-state='ready'][data-camera='shoulder']) #crosshair {
   grid-column: 1 / -1;
   justify-self: center;
   min-width: 42%;
+  font-size: max(9px, 13 * var(--u));
   color: var(--team);
   background: #110f0c;
-  padding: 0.38em;
+  padding: 0.25em;
   border-radius: 0.28em;
 }
 
@@ -674,8 +734,8 @@ body:not([data-state='ready'][data-camera='shoulder']) #crosshair {
   display: flex;
   align-items: center;
   justify-content: flex-end;
-  font-size: 1.13em;
-  padding: 0.28em 0.85em;
+  font-size: max(10px, 16 * var(--u));
+  padding: 0.14em 0.85em;
   gap: 0.48em;
   margin-left: -0.7em;
 }
@@ -856,7 +916,7 @@ body:not([data-state='ready'][data-camera='shoulder']) #crosshair {
 .incoming ol {
   padding: 0;
   margin: 0.9em 0;
-  max-height: calc(75vh - var(--map-size) - var(--transport-height) - 9em);
+  max-height: calc(75vh - var(--map-size) - var(--transport-height) - 9em - var(--absorbed-height, 0px));
   overflow-y: auto;
   scrollbar-width: thin;
   scrollbar-color: #796951 transparent;
@@ -910,6 +970,15 @@ body:not([data-state='ready'][data-camera='shoulder']) #crosshair {
   font-size: 0.9em;
 }
 
+.damage-meter .reduced {
+  background: #12674d;
+  color: #acf8cd;
+}
+
+.damage-meter small + small {
+  margin-left: 0;
+}
+
 .incoming li b {
   background: #04030180;
   padding: 0.5em 0;
@@ -928,6 +997,15 @@ body:not([data-state='ready'][data-camera='shoulder']) #crosshair {
   justify-content: end;
   gap: 0.36em;
   color: #c6bda9;
+}
+
+.incoming:has(.absorbed-total:not(:empty)) {
+  --absorbed-height: 0.38em;
+}
+
+.absorbed-total {
+  text-align: right;
+  color: #9cdeff;
 }
 
 .damage-total b {
@@ -1006,7 +1084,7 @@ body[data-map] #crosshair {
   display: none;
 }
 
-body[data-map] #hud :is(button, .ability, .item, .timers, .incoming, .boost, .souls, .readouts output) {
+body[data-map] #hud :is(button, .ability, .item, .inventory-count, .timers, .incoming, .boost, .souls, .readouts output) {
   pointer-events: none;
 }
 
@@ -1088,7 +1166,7 @@ body[data-map] #hud :is(button, .ability, .item, .timers, .incoming, .boost, .so
   left: 0;
   width: 100%;
   height: var(--hp);
-  background-color: var(--team);
+  background: linear-gradient(#b93a26 var(--deferred, 0%), var(--team) 0);
 }
 
 .health-meter::after {
@@ -1125,6 +1203,16 @@ body[data-map] #hud :is(button, .ability, .item, .timers, .incoming, .boost, .so
   font-size: 0.48em;
   color: #c1b59e;
   text-align: right;
+}
+
+.recent-loss {
+  position: absolute;
+  left: 0;
+  top: 115%;
+  font-size: max(10px, 0.62em);
+  color: #ff7054;
+  text-shadow: var(--shadow);
+  font-weight: 900;
 }
 
 .regen {
@@ -1190,7 +1278,7 @@ body[data-map] #hud :is(button, .ability, .item, .timers, .incoming, .boost, .so
 }
 
 .readouts output::after {
-  content: 'MAG';
+  content: attr(data-unit);
   position: absolute;
   top: 100%;
   justify-self: center;
@@ -1200,12 +1288,10 @@ body[data-map] #hud :is(button, .ability, .item, .timers, .incoming, .boost, .so
 }
 
 .readouts output:nth-child(2)::after {
-  content: 'HP/S';
   color: #e3bef6;
 }
 
 .readouts output:last-child::after {
-  content: 'HP';
   color: #c5f088;
 }
 
@@ -1247,7 +1333,6 @@ body[data-map] #hud :is(button, .ability, .item, .timers, .incoming, .boost, .so
 }
 
 .inventory {
-  position: relative;
   display: grid;
   grid-template-columns: repeat(6, var(--cell));
   grid-auto-rows: var(--cell);
@@ -1259,6 +1344,28 @@ body[data-map] #hud :is(button, .ability, .item, .timers, .incoming, .boost, .so
   background: #e9dfc615;
   display: grid;
   place-items: center;
+}
+
+.inventory .unavailable {
+  background: #17161580;
+  box-shadow: inset 0 0 0 1px #e9dfc624;
+}
+
+.inventory .unavailable:nth-child(11) {
+  grid-area: 1 / 6;
+}
+
+.inventory-count {
+  color: var(--paper);
+  pointer-events: auto;
+  margin-left: auto;
+  font-size: max(10px, 14 * var(--u));
+}
+
+.inventory-count::after {
+  content: ' ITEMS';
+  font-size: 0.75em;
+  color: #c6bda9;
 }
 
 .inventory .item {
@@ -1293,6 +1400,9 @@ body[data-map] #hud :is(button, .ability, .item, .timers, .incoming, .boost, .so
 
 .inventory .item:is(:hover, :focus)::before {
   content: attr(aria-label);
+  max-width: 100%;
+  pointer-events: none;
+  z-index: 1;
   position: absolute;
   bottom: calc(100% + 0.25em);
   left: 0;
@@ -1302,6 +1412,39 @@ body[data-map] #hud :is(button, .ability, .item, .timers, .incoming, .boost, .so
   background: #13130feb;
   font-size: max(12px, 13 * var(--u));
   text-transform: none;
+}
+
+.stamina {
+  appearance: none;
+  position: fixed;
+  left: 50%;
+  top: 50%;
+  translate: -50% -50%;
+  width: calc(108 * var(--u));
+  height: calc(108 * var(--u));
+  border: none;
+  background: conic-gradient(from 136deg, #fff6df calc(var(--energy) * 88deg), #eee5d244 0 88deg, transparent 88deg);
+  mask: radial-gradient(closest-side, transparent 83%, #000 87% 97%, transparent 99%),
+    repeating-conic-gradient(from 136deg, #000 0 calc(88deg / var(--pips) - 2deg), transparent 0 calc(88deg / var(--pips)));
+  mask-composite: intersect;
+}
+
+.stamina::-webkit-meter-bar {
+  background: transparent;
+  border: none;
+}
+
+.stamina::-webkit-meter-optimum-value {
+  background: transparent;
+}
+
+.stamina::-moz-meter-bar {
+  background: transparent;
+}
+
+.stamina:not([hidden]) + .ammo::before {
+  mask: radial-gradient(closest-side, transparent 72%, #000 74% 77%, transparent 79%);
+  opacity: 0.55;
 }
 
 .ammo {
@@ -1342,7 +1485,7 @@ body[data-map] #hud :is(button, .ability, .item, .timers, .incoming, .boost, .so
   width: calc(85 * var(--u));
   bottom: calc(100% + 20 * var(--u));
   mask: radial-gradient(closest-side, transparent 91%, #000 94% 98%, transparent 100%);
-  background: conic-gradient(transparent 7%, #f15a3e 7%);
+  background: conic-gradient(transparent var(--reload), #f15a3e 0);
 }
 
 body:has(.ammo.reloading:not([hidden])) #crosshair {
@@ -1408,6 +1551,18 @@ body:has(.ammo.reloading:not([hidden])) #crosshair {
   translate: -50% 0;
 }
 
+.ability-points {
+  position: absolute;
+  left: 50%;
+  bottom: -0.72em;
+  translate: -50% 0;
+  white-space: nowrap;
+  font-size: max(10px, 16 * var(--u));
+  font-weight: 900;
+  color: #80f6b6;
+  text-shadow: var(--shadow);
+}
+
 .ability {
   position: relative;
   width: calc(60 * var(--u));
@@ -1429,6 +1584,24 @@ body:has(.ammo.reloading:not([hidden])) #crosshair {
   padding: 7%;
   object-fit: contain;
 }
+
+.ability[data-rank]::before {
+  content: '';
+  position: absolute;
+  top: -7%;
+  left: 27%;
+  z-index: 1;
+  width: 41%;
+  height: 10%;
+  border-radius: 2px;
+  background: linear-gradient(to right, #ffcf6e var(--rank, 0%), #423529 0);
+  border: 1px solid #241a14;
+  mask: repeating-linear-gradient(to right, #000 0 27%, transparent 27% 33.333%);
+}
+
+.ability[data-rank='1'] { --rank: 33.333%; }
+.ability[data-rank='2'] { --rank: 66.666%; }
+.ability[data-rank='3'] { --rank: 100%; }
 
 .ability kbd {
   display: grid;
@@ -1500,11 +1673,12 @@ body[data-camera='orbit'] .ammo {
   translate: none;
 }
 
+body[data-camera='orbit'] .stamina,
 body[data-camera='orbit'] .ammo::before, body[data-camera='orbit'] .ammo::after {
   display: none;
 }
 
-@media (max-width: 1150px), (max-height: 640px) {
+@media (max-width: 1150px), (max-height: 699px) {
   .spectator {
     top: 7.5%;
     min-width: 116px;
@@ -1525,19 +1699,21 @@ body[data-camera='orbit'] .ammo::before, body[data-camera='orbit'] .ammo::after 
 
   .incoming ol {
     margin-block: 0.45em;
-    max-height: calc(76vh - var(--map-size) - var(--transport-height) - 8.3em);
+    max-height: calc(76vh - var(--map-size) - var(--transport-height) - 7.8em - var(--absorbed-height, 0px));
   }
 
   .incoming li {
-    padding-block: 0.08em;
+    padding-block: 0.04em;
   }
 
   .incoming li img {
-    height: 1.9em;
+    height: 1.7em;
   }
 
   .damage-meter {
-    min-height: 1.86em;
+    gap: 0.2em;
+    padding-inline: 0.3em;
+    min-height: 1.7em;
   }
 
   .incoming li b {
@@ -1546,6 +1722,13 @@ body[data-camera='orbit'] .ammo::before, body[data-camera='orbit'] .ammo::after 
 
   .timers {
     right: calc(var(--map-size) + 3vw);
+    width: max(122px, 11vw);
+    padding-inline: 0.45em;
+    letter-spacing: 0;
+  }
+
+  .timers div {
+    padding-block: 0.3em;
   }
 }
 
@@ -1575,6 +1758,22 @@ body[data-camera='orbit'] .ammo::before, body[data-camera='orbit'] .ammo::after 
 
   .active-effects {
     position: static;
+  }
+
+  .active-effects:has(li:nth-child(3 of :not([hidden]))) {
+    gap: 3px;
+
+    li {
+      gap: 0.3em;
+      padding: 0.15em 0.4em;
+    }
+
+    img + span {
+      position: absolute;
+      clip-path: inset(50%);
+      width: 1px;
+      height: 1px;
+    }
   }
 
   .active-effects:has(li:not([hidden])) {
@@ -1618,7 +1817,7 @@ body[data-camera='orbit'] .ammo::before, body[data-camera='orbit'] .ammo::after 
   }
 
   .incoming ol {
-    max-height: max(30px, calc(100vh - var(--transport-height) - var(--map-size) - var(--map-gap) - 174px));
+    max-height: max(30px, calc(100vh - var(--transport-height) - var(--map-size) - var(--map-gap) - 174px - var(--absorbed-height, 0px)));
   }
 
   .net-worth {
@@ -1823,6 +2022,17 @@ body[data-camera='orbit'] .ammo::before, body[data-camera='orbit'] .ammo::after 
     align-content: end;
   }
 
+  .feed li {
+    gap: 3px;
+    padding-inline: 4px;
+    font-size: 10px;
+  }
+
+  .feed .assists img {
+    width: 14px;
+    height: 14px;
+  }
+
   .feed img {
     width: 20px;
     height: 20px;
@@ -1841,6 +2051,10 @@ body[data-camera='orbit'] .ammo::before, body[data-camera='orbit'] .ammo::after 
 
   .crest {
     display: none;
+  }
+
+  .stamina {
+    scale: 0.75;
   }
 
   .ammo {

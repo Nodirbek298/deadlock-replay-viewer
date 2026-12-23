@@ -1,9 +1,34 @@
+import type { ActiveEffect, ItemTransaction, Kill } from '../replay/types.ts';
+
 let names: Record<string, string> = {};
 
 export const labelsReady = fetch('game/abilities.json')
   .then(response => response.ok ? response.json() : {})
   .then(data => { if (data) names = data; })
   .catch(() => {});
+
+export function killDescription(kill: Kill, describe: (index: number) => string) {
+  const { killer, victim, assisters, ability, gold, firstBlood } = kill;
+  const parts = [describe(killer) + ' killed ' + describe(victim)];
+  if (firstBlood) parts.unshift('First Blood');
+  if (ability) parts.push(labelFor(ability));
+  if (assisters?.length) parts.push('Assisted by ' + assisters.map(describe).join(', '));
+  if (gold) parts.push('+' + gold + ' souls');
+  return parts.join(' \u00b7 ');
+}
+
+export function transactionLabel({ item, sell, quickbuy, delta }: ItemTransaction) {
+  const action = sell ? 'Sold' : quickbuy ? 'Quick Buy' : 'Bought';
+  const change = delta === undefined ? '' : ' · ' + (delta > 0 ? '+' : '') + delta + ' souls';
+  return action + ' · ' + labelFor(item) + change;
+}
+
+export function effectLabel(effect: ActiveEffect) {
+  const name = labelFor(effect.ability);
+  if (effect.phase === 'warning') return name + ' (Warning)';
+  if (effect.phase === 'immobilized') return name + ' (Immobilized)';
+  return 'pulses' in effect ? name + ' Area' : name;
+}
 
 export function labelFor(key: string, catalog = names) {
   if (Object.hasOwn(catalog, key)) return catalog[key];

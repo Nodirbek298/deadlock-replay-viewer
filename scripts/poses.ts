@@ -58,12 +58,35 @@ async function checkZipline(runner: HeroTrack) {
     const [forward, left, up] = ziplineOffset;
     const anchor = new THREE.Vector3(left, up, forward).multiplyScalar(0.0254);
     const grip = scene.getObjectByName(name)!;
+    const coat = heroId === 19 ? scene.getObjectByName('coat_0') : undefined;
+    const rest = coat?.quaternion.clone();
+    const hem = coat?.getObjectByName('coat_end');
+    if (heroId === 19) {
+      assert.ok(coat && hem);
+      scene.traverse((mesh) => {
+        if (!(mesh instanceof THREE.SkinnedMesh)) return;
+        const { skinIndex, skinWeight } = mesh.geometry.attributes;
+        const loose = mesh.skeleton.bones.map((bone) => /^(coat|sleeve)_/.test(bone.name));
+        for (let i = 0; i < skinIndex.count; i++) {
+          for (let j = 0; j < 4; j++) {
+            if (!skinWeight.getComponent(i, j)) continue;
+            assert.equal(loose[skinIndex.getComponent(i, j)], mesh.name === 'shivjacket', 'keep neck and sleeve weights separate');
+          }
+        }
+      });
+    }
     const point = new THREE.Vector3();
     const before = new THREE.Vector3();
     for (const size of [1, 1.6]) {
       for (const sample of [0, 4, 6.5, 8, 8.5, 10, 11.5, 16, 44.5, 86, 141, 146, 159, 44.5, 8, 0]) {
         animate({ sample, seconds: sample / 32, pitch: 40, turn: -50, sinceShot: Infinity, sinceCast: Infinity,
           sinceDeath: Infinity, ability: '', meshMask: 2n, meshPhase: 0.5 }, size);
+        if (coat && hem && rest) {
+          if (sample >= 8 && sample < 144) {
+            const shoulder = coat.getWorldPosition(point).y;
+            assert.ok(hem.getWorldPosition(point).y < shoulder - 0.5, 'jacket hangs below the inverted rider');
+          } else if (!sample || sample === 159) assert.ok(coat.quaternion.equals(rest), 'release coat on dismount or rewind');
+        }
         if (vertex !== undefined) {
           assert.ok(grip instanceof THREE.SkinnedMesh);
           scene.updateMatrixWorld(true);
@@ -104,10 +127,25 @@ async function checkRoll(runner: HeroTrack) {
   const parts: THREE.SkinnedMesh[] = [];
   scene.traverse((mesh) => { if (mesh instanceof THREE.SkinnedMesh) parts.push(mesh); });
   const vertex = new THREE.Vector3();
-  for (const mid of [14.75, 80.75]) {
+  // The short cancel and full dash share an opening pose at equal elapsed time.
+  for (const offset of [3, 4.75, 7]) {
+    sample(10 + offset);
+    const head = point('head');
+    const ankle = point('ankle_L');
+    sample(70 + offset);
+    assert.ok(head.distanceTo(point('head')) < 1e-5 && ankle.distanceTo(point('ankle_L')) < 1e-5,
+      'a future slide must not retime the launch');
+  }
+  for (const mid of [14.75, 74.75]) {
     sample(mid);
     const head = point('head');
     assert.ok(point('ankle_R').y > head.y + 0.5 && point('ankle_L').y > head.y, 'boots clear the tucked head');
+    for (const side of ['L', 'R']) {
+      const knee = point('leg_lower_' + side);
+      const thigh = knee.clone().sub(point('leg_upper_' + side));
+      const shin = point('ankle_' + side).sub(knee);
+      assert.ok(thigh.angleTo(shin) < THREE.MathUtils.degToRad(145), 'release both knees from the deep slide crouch');
+    }
     const barrel = point('shiv_gun_barrel_joint');
     for (const time of [9, 46, 55, 62, 94]) {
       sample(time);
@@ -116,7 +154,7 @@ async function checkRoll(runner: HeroTrack) {
     sample(mid);
     assert.ok(head.distanceTo(point('head')) < 1e-6 && barrel.distanceTo(point('shiv_gun_barrel_joint')) < 1e-6);
   }
-  for (let i = 9.5; i < 20; i += 0.5) {
+  for (let i = 9.5; i < 23; i += 0.5) {
     sample(i);
     scene.updateMatrixWorld(true);
     let bottom = Infinity;
@@ -127,12 +165,68 @@ async function checkRoll(runner: HeroTrack) {
     }
     assert.ok(bottom > -0.05 && bottom < 0.2, 'roll stays near the ground at ' + i);
   }
+  for (const [edge, inside] of [[9.5, 9.50001], [20, 19.99999], [23, 22.99999], [69.5, 69.50001], [92, 91.99999]]) {
+    sample(edge);
+    const height = point('pelvis').y;
+    sample(inside);
+    assert.ok(Math.abs(point('pelvis').y - height) < 0.001, 'continuous roll support at ' + edge);
+  }
   sample(19.99);
   const hip = point('pelvis');
-  assert.ok(sample(20).slide > 0.99 && hip.distanceTo(point('pelvis')) < 0.06, 'cancel settles directly into a slide');
+  assert.ok(sample(20).slide > 0.99 && hip.distanceTo(point('pelvis')) < 0.06, 'cancel starts the slide without a jump');
+  const angle = scene.rotation.x;
+  sample(22);
+  assert.ok(angle > Math.PI && scene.rotation.x > angle, 'finish the roll during the slide handoff');
+  sample(23);
+  assert.equal(Math.abs(scene.rotation.x), 0);
+  sample(80.75);
+  assert.ok(point('head').y > point('ankle_R').y, 'recover before a full dash ends');
+}
+
+async function checkThrow(runner: HeroTrack) {
+  const { scene, animations } = await model(4);
+  const size = 48;
+  const hero = { ...runner, heroId: 4, moves: new Uint16Array(size).fill(ON_GROUND), motion: new Float32Array(size * 4),
+    health: new Uint16Array(size).fill(100), pos: new Float32Array(size * 3), ang: new Float32Array(size * 2),
+    maxHealth: new Uint16Array(size).fill(100), souls: new Uint32Array(size) };
+  for (let i = 0; i < size; i++) hero.motion[i * 4] = 90;
+  const cast = { tick: 12, hero: 0, ability: 'ability_blood_bomb' };
+  const flight = { ...cast, team: hero.team, start: 12, radius: 6, pos: Float32Array.of(0, 0, 70, 0, 0, 70, 3, 20, 71) };
+  const replay = { tickRate: 64, ticksPerSample: 1, sampleCount: size, heroes: [hero], hits: [], shots: [],
+    casts: [cast], projectiles: [flight] } as unknown as Replay;
+  const timeline = heroTimeline(replay, 0);
+  const animate = heroAnimator(scene, animations, hero, 1 / 64);
+  const point = (joint: string) => scene.getObjectByName(joint)!.getWorldPosition(new THREE.Vector3());
+  const arm = (tick: number) => {
+    timeline.update(tick);
+    animate(timeline.pose);
+    return point('hand_R').sub(point('arm_upper_R'));
+  };
+  const rest = arm(2);
+  assert.equal(timeline.update(11), undefined, 'pose interpolation does not fire the cast early');
+  assert.equal(timeline.pose.sinceCast, Infinity);
+  assert.equal(timeline.update(12), cast);
+  const release = arm(12);
+  assert.ok(release.angleTo(new THREE.Vector3(-3, 1, 20)) < 0.1, 'release follows the recorded trajectory');
+  arm(40);
+  assert.ok(arm(12).distanceTo(release) < 1e-5 && arm(2).distanceTo(rest) < 1e-5, 'throw rewinds cleanly');
+  for (const projectiles of [[], [flight, flight], [{ ...flight, hero: undefined }], [{ ...flight, start: 13 }]]) {
+    const other = heroTimeline({ ...replay, projectiles }, 0);
+    other.update(12);
+    assert.equal(other.pose.throw, undefined, 'require a unique owner, ability and launch tick');
+  }
+  hero.moves[11] |= RELOAD;
+  const occupied = heroTimeline(replay, 0);
+  const releaseAt = (tick: number) => {
+    occupied.update(tick);
+    return occupied.pose.throw;
+  };
+  assert.equal(releaseAt(11), undefined, 'keep the prior reload intact');
+  assert.equal(releaseAt(11.5)?.lead, 1 / 64, 'interpolate only between the last busy sample and the release');
 }
 
 export async function checkModels(runner: HeroTrack) {
+  await checkThrow(runner);
   await checkRoll(runner);
   const jumper = await model(19);
   const moves = new Uint16Array(64).fill(ON_GROUND, 40);
@@ -565,8 +659,8 @@ export async function checkSeeks(replay: Replay) {
         slides++;
       }
       if (hero.health[i] && (started & ZIPLINE)) {
-        if (replay.matchId === '147726071' && hero.heroId === 67 && i === 442) {
-          assert.ok(hero.ziplineApproaches?.some(({ start, end }) => start === 422 && end === 442));
+        if (replay.matchId === '147726071' && hero.heroId === 67 && i * replay.ticksPerSample === 884) {
+          assert.ok(hero.ziplineApproaches?.some(({ start, end }) => start * replay.ticksPerSample === 844 && end * replay.ticksPerSample === 884));
           const [forward, left, up] = hero.ziplineOffset!;
           const anchor = new THREE.Vector3(left, up, forward).multiplyScalar(0.0254);
           const finger = scene.getObjectByName('finger_middle_0_L')!;

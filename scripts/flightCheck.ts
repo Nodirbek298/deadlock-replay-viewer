@@ -2,8 +2,10 @@ import assert from 'node:assert/strict';
 
 import { projectileTrailStart, sampleProjectile } from '../src/replay/sample.ts';
 import type { Replay } from '../src/replay/types.ts';
+import { checkShotMatching } from './shotCheck.ts';
 
 export function checkFlights() {
+  checkShotMatching();
   const replay = { tickRate: 64, ticksPerSample: 2 } as Replay;
   const cart = { team: 0, start: 7, radius: 0, pos: Float32Array.of(
     0, 0, 0, 160, 0, 0, 160, 2800, 0, 160, 2820, 0, 160, 2820, -1400,

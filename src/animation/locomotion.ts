@@ -8,6 +8,8 @@ import { add } from './clips.ts';
 // Units per second, from the spread of hero speeds in a match.
 const IDLE_BELOW = 60;
 const FADE = 0.15;
+const FIRST_ROLL_FRAME = 1 / 64;
+const SLIDE_HANDOFF = 6 * FIRST_ROLL_FRAME;
 const DIRECTIONS = ['n', 'nw', 'w', 'sw', 's', 'se', 'e', 'ne'];
 // Planted feet in these bundled rigs move opposite the named rear diagonals.
 const REVERSED_DIAGONALS = new Set([12, 18, 20, 25, 35, 58, 65]);
@@ -38,6 +40,15 @@ export function strideOffsets(hero: HeroTrack, duration: number, sampleSeconds: 
   return offsets;
 }
 
+function tumble(age: number, duration: number) {
+  // The replay advances the same opening pose even when a later slide cancels the roll.
+  if (age <= 0.25) return Math.max(0, age * 3);
+  const recovery = duration - 0.25;
+  const left = (duration - age) / recovery;
+  // Match the opening speed at the start of recovery, then ease into the recorded end.
+  return 1 - 0.25 * left ** Math.max(1, 3 * recovery / 0.25);
+}
+
 export function createLocomotion(hero: HeroTrack, sampleSeconds: number, actions: Map<string, THREE.AnimationAction>) {
   const idle = actions.get('idle');
   const runs = DIRECTIONS.map((dir) => actions.get(`run_${dir}`) ?? idle);
@@ -60,13 +71,20 @@ export function createLocomotion(hero: HeroTrack, sampleSeconds: number, actions
     return flags & ON_GROUND;
   };
   const span = FADE / sampleSeconds;
+  const shortMounts = new Map<number, { start: number; end: number }>();
   if (zipline && hero.ziplineApproaches?.length) {
     moves = moves.slice();
-    for (const { start, end } of hero.ziplineApproaches) {
+    for (const approach of hero.ziplineApproaches) {
+      const { start, end } = approach;
       for (let i = Math.max(start, end - Math.ceil(span)); i < end; i++) moves[i] |= ZIPLINE;
+      if (end - start < span) {
+        for (let i = start; i < start + span; i++) shortMounts.set(i, approach);
+      }
     }
   }
-  const rolls = new Map<number, { start: number; end: number; sliding: boolean }>();
+  const rollFade = 0.06 / sampleSeconds;
+  const reach = Math.ceil(rollFade);
+  const rolls = new Map<number, { start: number; end: number; stop: number }>();
   // Shiv folds into the same kneeling stance when a ground roll is canceled into a slide.
   if (hero.heroId === 19 && slide) {
     for (let i = 0; i < moves.length; i++) {
@@ -74,8 +92,11 @@ export function createLocomotion(hero: HeroTrack, sampleSeconds: number, actions
       let end = i + 1;
       while (health[end] && (moves[end] & DASH) && mode(moves[end]) === ON_GROUND) end++;
       if ((end - i) * sampleSeconds < 0.25) continue;
-      const roll = { start: i - 0.5, end, sliding: mode(moves[end]) === SLIDE };
-      for (let j = i - 1; j < end; j++) rolls.set(j, roll);
+      // The roll stays in the pose blend for six server ticks after a slide starts.
+      let stop = end;
+      while (stop - end < Math.round(SLIDE_HANDOFF / sampleSeconds) && health[stop] && mode(moves[stop]) === SLIDE) stop++;
+      const roll = { start: i - Math.min(1, FIRST_ROLL_FRAME / sampleSeconds), end, stop };
+      for (let j = i - 1; j < stop; j++) rolls.set(j, roll);
     }
   }
   const jumps = new Map<number, { start: number; end: number }>();
@@ -100,18 +121,27 @@ export function createLocomotion(hero: HeroTrack, sampleSeconds: number, actions
     previous.set(current, i);
   }
 
-  return ({ sample, seconds, melee, sinceDeath }: HeroPose, fall: number) => {
+  return ({ sample, seconds, melee, sinceDeath, sinceShot = Infinity }: HeroPose, fall: number) => {
     const a = Math.floor(sample);
     const b = health[a + 1] ? a + 1 : a;
     const stride = THREE.MathUtils.lerp(motion[a * 4 + 3], motion[b * 4 + 3], sample - a);
     const offset = offsets ? THREE.MathUtils.lerp(offsets[a], offsets[b], sample - a) : 0;
     const phase = (stride / strideLength + offset) % 1;
-    const roll = Number.isFinite(sinceDeath) ? undefined : rolls.get(a);
-    const rollPhase = roll ? Math.max(0, (sample - roll.start) / (roll.end - roll.start)) : 0;
+    const alive = !Number.isFinite(sinceDeath);
+    const roll = alive ? rolls.get(a) : undefined;
+    const nearby = roll ?? (rolls.size && alive && (moves[a] & ON_GROUND) && !(moves[a] & ZIPLINE)
+      && (rolls.get(a + reach) ?? rolls.get(a - reach)));
+    const rollSupport = nearby ? 1 - THREE.MathUtils.smoothstep(Math.max(nearby.start - sample, sample - nearby.stop), 0, rollFade) : 0;
+    const rollPhase = roll ? tumble((sample - roll.start) * sampleSeconds, (roll.stop - roll.start) * sampleSeconds) : 0;
     const entry = THREE.MathUtils.smoothstep(rollPhase, 0, 0.28);
     const tuck = entry * (1 - THREE.MathUtils.smoothstep(rollPhase, 0.6, 1));
-    const fold = roll?.sliding ? entry : tuck;
-    if (fold) add(slide, fold, 0);
+    let fold = 0;
+    if (roll) {
+      const release = roll.stop > roll.end ? THREE.MathUtils.smoothstep(sample, roll.end, roll.stop)
+        : THREE.MathUtils.smoothstep(rollPhase, 0.75, 1);
+      fold = entry * (1 - release);
+      if (fold) add(slide, fold, Math.max(0, sample - roll.end) * sampleSeconds);
+    }
     let lean = 0;
     let jump = 0;
     const flight = jumps.get(a);
@@ -128,10 +158,16 @@ export function createLocomotion(hero: HeroTrack, sampleSeconds: number, actions
     let windup = 0;
     let channel = 0;
     let reload = 0;
+    // A shot after the reload ends takes precedence over its fading pose.
+    const shot = Math.round(sample - sinceShot / sampleSeconds);
+    const reloadCutoff = shot >= 0 && !(moves[shot] & RELOAD) ? shot : -1;
+    // Fit a short reach to the recorded latch, then grow the blend window back to normal.
+    const mount = shortMounts.get(a);
+    const blend = mount ? Math.min(span, Math.max(sample, mount.end) - mount.start) : span;
     let j = a;
-    for (let i = a; i > sample - span - 1; i--) {
+    for (let i = a; i > sample - blend - 1; i--) {
       if (i === j - 1 && health[i]) j = i;
-      const share = (Math.min(sample, i + 1) - Math.max(sample - span, i)) / span;
+      const share = (Math.min(sample, i + 1) - Math.max(sample - blend, i)) / blend;
       if (share <= 0) continue;
       const forward = motion[j * 4 + 1];
       const left = motion[j * 4 + 2];
@@ -139,7 +175,7 @@ export function createLocomotion(hero: HeroTrack, sampleSeconds: number, actions
       const weight = share * (1 - fall) * (1 - fold);
       const flags = moves[j];
       const previousRoll = (flags & DASH) ? rolls.get(j) : undefined;
-      if (previousRoll?.sliding && sample >= previousRoll.end) {
+      if (previousRoll && previousRoll.stop > previousRoll.end && sample >= previousRoll.end) {
         add(slide, weight, (sample - previousRoll.end) * sampleSeconds);
         continue;
       }
@@ -151,7 +187,7 @@ export function createLocomotion(hero: HeroTrack, sampleSeconds: number, actions
       }
       if (flags & WINDUP) windup += weight;
       if (flags & CHANNEL) channel += weight;
-      if (flags & RELOAD) reload += weight;
+      if ((flags & RELOAD) && j > reloadCutoff) reload += weight;
       if (flags & PARRY) {
         guard += weight;
         lean -= 8 * weight;
@@ -199,6 +235,6 @@ export function createLocomotion(hero: HeroTrack, sampleSeconds: number, actions
       lean += punch * (light ? 7 * extension : -7 + 12 * drive + 12 * extension);
     }
     const riding = Number.isFinite(sinceDeath) ? 0 : THREE.MathUtils.clamp(zipline?.weight ?? 0, 0, 1);
-    return { rollPhase, tuck, jump, lean, twist, guard, windup, channel, reload, punch, extension, riding };
+    return { rollPhase, rollSupport, tuck, jump, lean, twist, guard, windup, channel, reload, punch, extension, riding };
   };
 }

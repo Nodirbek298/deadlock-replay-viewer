@@ -1,5 +1,5 @@
 :root {
-  --transport-height: clamp(42px, 5.56vh, 50px);
+  --transport-height: clamp(36px, 5.56vh, 50px);
 }
 
 #timeline {
@@ -236,6 +236,16 @@
   margin-bottom: 3px;
 }
 
+#event-choices > button:has(img) {
+  grid-template-columns: 5em 2.6em minmax(0, 1fr);
+}
+
+#event-choices img {
+  width: 2em;
+  height: 2em;
+  object-fit: contain;
+}
+
 #event-choices time {
   color: var(--souls);
 }
@@ -307,7 +317,7 @@
   pointer-events: auto;
 }
 
-#markers .kill {
+#markers :is(.kill, .transaction) {
   --span: 14px;
   --step: calc(var(--span) / var(--rows, 1));
   top: calc(50% - var(--span) / 2 + var(--row, 0) * var(--step));
@@ -318,11 +328,11 @@
   box-shadow: 0 0 1px #251314;
 }
 
-#markers:has(.effect) .kill {
+#markers:has(.effect) :is(.kill, .transaction) {
   --span: 8px;
 }
 
-#markers .kill:hover {
+#markers :is(.kill, .transaction):hover {
   box-shadow: 0 0 0 2px #ffb9ac;
 }
 
@@ -373,7 +383,27 @@
   letter-spacing: 0.03em;
 }
 
-@media (max-width: 1099px) {
+@media (min-width: 900px) and (max-width: 1099px) {
+  #timeline {
+    --dial: 22px;
+    font-size: 10px;
+    padding-inline: 8px;
+  }
+
+  #track {
+    margin-inline: 4px;
+  }
+
+  #speed {
+    width: 54px;
+  }
+
+  #event-type {
+    width: 92px;
+  }
+}
+
+@media (max-width: 899px) {
   :root {
     --transport-height: 76px;
   }
@@ -407,7 +437,7 @@
   }
 }
 
-@media (min-width: 550px) and (max-width: 1099px) and (max-height: 519px) {
+@media (min-width: 550px) and (max-width: 899px) and (max-height: 519px) {
   :root {
     --transport-height: 64px;
   }

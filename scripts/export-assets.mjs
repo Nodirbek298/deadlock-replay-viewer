@@ -584,6 +584,9 @@ async function exportIcons(temp) {
     arrow: 'hud/kill_feed_arrow.png', death: 'hud/icons/skull.svg', unknown: 'hud/ping/ping_icon_question.svg',
   };
   for (const [name, path] of Object.entries(hud)) add(null, path, 'hud/' + name);
+  add('minimap_shop', 'minimap/minimap_shop.psd', 'hud/shop');
+  add('minimap_snack', 'minimap/health_pad.psd', 'hud/snack');
+  add('minimap_bridge', 'hud/modifiers/icon_powerup.svg', 'hud/bridge');
   add('citadel_ability_zip_line', 'hud/zipline_icon.psd', 'hud/zipline');
 
   for (const body of entries('heroes.vdata').values()) {
@@ -591,7 +594,7 @@ async function exportIcons(temp) {
     if (!id || id === '0') continue;
     add('hero_' + id, image(body, 'm_strIconImageSmall'), 'heroes/' + id);
     add('map_' + id, image(body, 'm_strMinimapImage'), 'heroes/' + id + '_mm');
-    add(null, image(body, 'm_strTopBarVertical'), 'heroes/' + id + '_top');
+    add('top_' + id, image(body, 'm_strTopBarVertical'), 'heroes/' + id + '_top');
     const signature = [...body.matchAll(/ESlot_Signature_\d = "(\w+)"/g)].map(([, name]) => name.toLowerCase());
     const cooldowns = signature.map((name) => {
       const ability = abilities.get(name) ?? '';
@@ -630,7 +633,7 @@ async function exportIcons(temp) {
   for (const [source, target] of resources) {
     const input = join(iconRoot, source.replace(/\.vtex_c$/, '.png').replace(/\.vsvg_c$/, '.svg'));
     if (!existsSync(input)) {
-      if (target.endsWith('_mm') || target.endsWith('_top')) {
+      if (target.endsWith('_mm') || target.endsWith('_top') || /^hud\/(shop|snack|bridge)$/.test(target)) {
         missing.add(target);
         continue;
       }

@@ -2,11 +2,25 @@ import assert from 'node:assert/strict';
 import { readFileSync, readdirSync } from 'node:fs';
 import sharp from 'sharp';
 
+import { replayEffects } from '../src/replay/timeline.ts';
+import type { Replay } from '../src/replay/types.ts';
 import { HERO_NAMES } from '../src/replay/heroNames.ts';
 import unitIcons from '../src/replay/unitIcons.json' with { type: 'json' };
 import assets from '../src/viewer/iconAssets.json' with { type: 'json' };
-import { abilityImage, damageImage, heroImage } from '../src/viewer/icons.ts';
-import { labelFor } from '../src/viewer/labels.ts';
+import { abilityImage, damageImage, heroImage, unitImages } from '../src/viewer/icons.ts';
+import { killDescription, labelFor, transactionLabel } from '../src/viewer/labels.ts';
+
+export function checkReplayIcons(replay: Replay) {
+  if (replay.matchId !== '149213230' && replay.matchId !== '147726071') return;
+  const items = new Set(replay.heroes.flatMap(h => h.stats?.flatMap(row => row.items) ?? []));
+  const effects = new Set(replayEffects(replay).map(effect => effect.ability));
+  const sources = new Set(replay.incoming?.flatMap(hit => hit.ability ? [hit.ability] : []));
+  assert.equal(items.size, replay.matchId === '149213230' ? 45 : 85);
+  for (const order of replay.transactions ?? []) items.add(order.item);
+  for (const key of [...items, ...effects, ...sources]) {
+    assert.ok(Object.hasOwn(assets, key), 'no artwork for ' + key);
+  }
+}
 
 export async function checkIcons() {
   const data = (file: string) => JSON.parse(readFileSync('public/game/' + file + '.json', 'utf8'));
@@ -14,6 +28,13 @@ export async function checkIcons() {
   const ids = new Set([...Object.keys(HERO_NAMES), ...Object.keys(heroes)].map(Number));
   const abilities = new Set(Object.values(heroes).flatMap((hero) => hero.abilities));
   const labels = data('abilities');
+  const describe = (index: number) => ['Shiv', 'Paige', 'Billy'][index] ?? 'The map';
+  assert.equal(killDescription({ tick: 0, killer: -1, victim: 1 }, describe), 'The map killed Paige');
+  assert.equal(killDescription({ tick: 1, killer: 1, victim: 0, assisters: [2], gold: 411, firstBlood: true }, describe),
+    'First Blood \u00b7 Paige killed Shiv \u00b7 Assisted by Billy \u00b7 +411 souls');
+  const order = { tick: 3, hero: 0, item: 'upgrade_missing_item', quickbuy: true, sell: false };
+  assert.equal(transactionLabel(order), 'Quick Buy \u00b7 missing item');
+  assert.equal(transactionLabel({ ...order, sell: true, delta: 400 }), 'Sold \u00b7 missing item \u00b7 +400 souls');
   const items = Object.keys(labels).filter(key => key.startsWith('upgrade_'));
   const files = new Set(readdirSync('public/game/icons', { recursive: true, encoding: 'utf8' })
     .map(path => path.replaceAll('\\', '/')).filter(path => path.endsWith('.webp')));
@@ -37,6 +58,10 @@ export async function checkIcons() {
   try {
     const unknown = 'game/icons/hud/unknown.webp';
     const noArt = new Set(['ability_druid_sprout', ...heroes[83].abilities]);
+    for (const file of files) {
+      const top = file.match(/^heroes\/(\d+)_top\.webp$/);
+      if (top) assert.equal(heroImage(Number(top[1]), '', 'top').src, 'game/icons/' + file);
+    }
     for (const id of ids) {
       if (![56, 57, 82].includes(id)) {
         assert.notEqual(heroImage(id).src, unknown, 'portrait ' + id);
@@ -58,7 +83,25 @@ export async function checkIcons() {
     assert.equal(damageImage('Neutral', 'neutral_underground_normal').src, 'game/icons/npcs/neutral_underground_normal.webp');
     assert.equal(damageImage('Sinner’s Sacrifice').src, 'game/icons/hud/vault.webp');
     assert.equal(damageImage('Ability', 'citadel_ability_zip_line').src, 'game/icons/hud/zipline.webp');
+    const unit = unitImages();
+    assert.equal(unit({ kind: 'Chess Piece' }), undefined);
+    for (const [kind, ability] of [['Chess Piece', 'ability_chessmaster_throwbishop'],
+      ['Chess Piece', 'ability_chessmaster_queen'], ['Slide Trap', 'ability_priest_beartrap'],
+      ['Sentry', 'citadel_ability_shieldedsentry']] as const) {
+      const target = { kind, ability: kind === 'Chess Piece' ? ability : undefined };
+      assert.equal(unit(target)?.src, abilityImage(ability, '').src);
+      assert.equal(unit(target), unit(target));
+    }
     assert.equal(abilityImage('__proto__', '').src, unknown);
+    assert.equal(heroImage(21, '', 'top').src, heroImage(21).src, 'missing optional top portrait');
+    const top = heroImage(19, 'Shiv', 'top');
+    assert.equal(top.src, 'game/icons/heroes/19_top.webp');
+    top.onerror!(new Event('error'));
+    assert.equal(top.src, 'game/icons/heroes/19.webp');
+    assert.equal(top.alt, 'Shiv');
+    top.onerror!(new Event('error'));
+    assert.equal(top.src, unknown);
+    assert.equal(top.onerror, null);
     for (const kind of ['Trooper', 'Medic trooper', 'Gun damage', 'Melee', 'Ability'] as const) {
       assert.notEqual(damageImage(kind).src, unknown);
     }

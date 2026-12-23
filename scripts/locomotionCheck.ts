@@ -3,7 +3,7 @@ import * as THREE from 'three';
 
 import { createLocomotion, strideOffsets } from '../src/animation/locomotion.ts';
 import type { HeroPose } from '../src/replay/timeline.ts';
-import { DUCKED, MANTLE, ON_GROUND, SLIDE, ZIPLINE } from '../src/replay/types.ts';
+import { DUCKED, MANTLE, ON_GROUND, RELOAD, SLIDE, ZIPLINE } from '../src/replay/types.ts';
 import type { HeroTrack } from '../src/replay/types.ts';
 
 export function checkLocomotion() {
@@ -43,6 +43,16 @@ export function checkLocomotion() {
     assert.ok(Math.abs(riding + actions.get('air')!.weight - 1) < 1e-6);
   }
   assert.ok(moves.slice(6, 12).every((m) => m === 0), 'reaching for the line does not start the ride early');
+  const quick = createLocomotion({ ...hero, ziplineApproaches: [{ start: 11, end: 12 }] }, 1 / 64, actions);
+  for (const sample of [10, 11, 11.5, 12, 14, 16, 25, 12, 11.5]) {
+    for (const action of actions.values()) action.weight = 0;
+    const { riding } = quick({ sample, seconds: sample / 64, sinceDeath: Infinity } as HeroPose, 0);
+    if (sample <= 11 || sample === 25) assert.equal(riding, 0);
+    else if (sample === 11.5) assert.equal(riding, 0.5);
+    else if (sample <= 14) assert.ok(riding > 0.999, 'short approach reaches full grip at attachment');
+    else assert.ok(riding < 1 && riding > 0);
+    assert.ok(Math.abs(riding + actions.get('air')!.weight - 1) < 1e-6);
+  }
   moves.fill(ON_GROUND);
   moves.fill(0, 8, 11);
   hero.motion[11 * 4 + 1] = 300;
@@ -54,6 +64,16 @@ export function checkLocomotion() {
     assert.equal(idle.time, sample / 32, 'missing run and air clips keep one idle clock');
   }
   health.fill(100);
+  moves.fill(ON_GROUND).fill(ON_GROUND | RELOAD, 0, 18).fill(ON_GROUND | RELOAD, 22, 32);
+  const reload = createLocomotion(hero, 1 / 64, actions);
+  const loading = (sample: number, shot: number) =>
+    reload({ sample, seconds: sample / 64, sinceShot: (sample - shot) / 64, sinceDeath: Infinity } as HeroPose, 0).reload;
+  assert.ok(loading(19, -Infinity) > 0.8, 'uninterrupted reload eases out');
+  assert.equal(loading(19, 19), 0, 'first shot after reload recoils immediately');
+  assert.equal(loading(21.5, 19), 0, 'the old reload does not resume between shots');
+  assert.ok(loading(23, 19) > 0 && loading(23, 19) < 0.2, 'a later reload starts independently');
+  assert.ok(loading(17, 17) > 0.99, 'retain a recorded active reload during an ability event');
+  assert.equal(loading(19, 19), 0);
   moves.fill(ON_GROUND | DUCKED);
   const run = mixer.clipAction(new THREE.AnimationClip('run_n', 0.75, []));
   actions.set('run_n', run);

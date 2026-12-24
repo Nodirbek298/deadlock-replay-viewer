@@ -20,8 +20,7 @@ export function checkMinimap() {
   const targets: string[] = [];
   const centers: number[][] = [];
   const timers: string[] = [];
-  const arcs: number[] = [];
-  const arrows: number[][] = [];
+  const turns: number[] = [];
   class Portrait {
     src = '';
     complete = true;
@@ -30,10 +29,10 @@ export function checkMinimap() {
     decode() { return { then(ready: () => void) { ready(); } }; }
   }
   const context = {
-    scale() {}, setTransform() {}, save() {}, restore() {}, clip() {}, lineTo() {}, rotate() {},
+    scale() {}, setTransform() {}, save() {}, restore() {}, clip() {}, lineTo() {}, moveTo() {},
+    rotate(angle: number) { turns.push(angle); },
     translate(x: number, y: number) { centers.push([Math.round(x), Math.round(y)]); },
     beginPath() {}, stroke() {}, fill() {}, fillRect() {},
-    moveTo(x: number, y: number) { arrows.push([x, y]); },
     drawImage(image: unknown, x: number, y: number, w: number, h: number) {
       if (!(image instanceof Portrait) || w === undefined) return;
       if (!image.src.includes('/heroes/')) {
@@ -50,12 +49,11 @@ export function checkMinimap() {
       timers.push(text);
     },
     clearRect() {
-      centers.length = timers.length = targets.length = dots.length = fills.length = portraits.length = arcs.length = arrows.length = 0;
+      centers.length = timers.length = targets.length = dots.length = fills.length = portraits.length = turns.length = 0;
     },
     bezierCurveTo(...points: number[]) { routes.push(points.map(Math.round)); },
-    arc(x: number, y: number, r: number, start: number, end: number) {
+    arc(x: number, y: number, r: number) {
       if (r === 2) dots.push([Math.round(x), Math.round(y)]);
-      if (start === -Math.PI / 2) arcs.push(end - start);
     },
     rect(_x: number, _y: number, w: number, h: number) { fills.push(h / w); },
   };
@@ -178,8 +176,7 @@ export function checkMinimap() {
     assert.equal(minimapHeroAt(scaled, 0, 0.375, 0.25, 0.001), 0, 'hero clicks use the same bounds as the lanes');
     createMinimap(canvas, match, [])(0, 0);
     assert.deepEqual(portraits, ['game/icons/heroes/2_mm.webp', 'game/icons/heroes/1_mm.webp']);
-    assert.deepEqual(arcs, [2 * Math.PI, Math.PI]);
-    assert.ok(arrows[0][1] < width * 0.3, 'north-facing arrows point up');
+    assert.deepEqual(turns, [-Math.PI / 2], 'only the followed hero has a view cone, and facing north it points up');
     assert.equal(minimapHeroAt(null, 0, 0.6, 0.3, 0.04), -1);
     assert.equal(minimapHeroAt(match, 0, 1, 0, 1), -1, 'outside the circular map');
     assert.equal(minimapHeroAt(match, 0, 0.6, 0.7, 0.04), -1, 'north is up');

@@ -16,6 +16,8 @@ const EXIT_FADE = 0.18;
 const JUMP_RISE = 80;
 // How long the gun stays up after a dash, slide or reload before the relaxed sprint.
 const SPRINT_DELAY = 1.8;
+/** Marks the spare copy of a one-shot clip. */
+export const AGAIN = '_again';
 const DIRECTIONS = ['n', 'nw', 'w', 'sw', 's', 'se', 'e', 'ne'];
 // The rear diagonals of these heroes are named the wrong way round: their planted feet move against the run.
 const REVERSED_DIAGONALS = new Set([20, 58]);
@@ -52,6 +54,8 @@ interface Play {
   action: THREE.AnimationAction;
   /** Sample at which the clip was at zero. */
   start: number;
+  /** Sample at which something else took over. */
+  end: number;
 }
 
 /** The one-shot clip of every sample: dashes, jumps, slides, mantles and the way out of them. */
@@ -96,15 +100,18 @@ function oneShots(hero: HeroTrack, moves: Uint16Array, mode: (flags: number) => 
   }
 
   let play: Play | undefined;
+  let latest: THREE.AnimationAction | undefined;
   let end = 0;
   for (let i = 1; i < moves.length; i++) {
     const now = mode(moves[i]);
-    const action = health[i] && health[i - 1] ? begin(i) : undefined;
+    let action = health[i] && health[i - 1] ? begin(i) : undefined;
     if (action) {
-      play = { action, start: i - LEAD / sampleSeconds };
+      if (action === latest) action = actions.get(action.getClip().name + AGAIN) ?? action;
+      latest = action;
+      play = { action, start: i - LEAD / sampleSeconds, end: i };
       const { name, duration, userData } = action.getClip();
       // Dashes and jumps open with their fastest motion, which a full fade would swallow.
-      const fade = Math.max(1, Math.round((/^(dash|jump)/.test(name) ? 0.03 : 0.09) / sampleSeconds));
+      const fade = Math.max(1, Math.round((/^(dash|jump)/.test(name) && !plays[i - 1] ? 0.03 : 0.09) / sampleSeconds));
       for (let k = Math.max(0, Math.ceil(i - span)); k < i + span && k < moves.length; k++) {
         windows[k] = Math.min(windows[k], Math.max(fade, k < i ? fade + i - k : k - i));
       }
@@ -115,6 +122,7 @@ function oneShots(hero: HeroTrack, moves: Uint16Array, mode: (flags: number) => 
     const sliding = play && play.action === actions.get('slide_start');
     if (!health[i] || i >= end || now === ZIPLINE || (flying && now === ON_GROUND) || !!sliding !== (now === SLIDE)) play = undefined;
     plays[i] = play;
+    if (play) play.end = i + 1;
   }
   return { plays, windows };
 }
@@ -169,10 +177,13 @@ export function createLocomotion(hero: HeroTrack, sampleSeconds: number, actions
     if (moves[i] & (DASH | SLIDE | RELOAD | MELEE)) busy = i;
     relaxed[i] = Number((i - busy) * sampleSeconds > SPRINT_DELAY);
     if (!health[i]) airborne = 0;
-    else if (!mode(moves[i]) && !(moves[i] & MANTLE)) airborne++;
+    else if (!mode(moves[i]) && !(moves[i] & MANTLE)) {
+      airborne++;
+      landings[i] = landings[i - 1];
+    }
     else {
       const soft = airborne * sampleSeconds < 0.3 || mode(moves[i]) !== ON_GROUND;
-      landings[i] = airborne ? (soft ? -1 : i) : landings[i - 1];
+      landings[i] = airborne && !soft ? i : landings[i - 1];
       airborne = 0;
     }
   }
@@ -241,7 +252,9 @@ export function createLocomotion(hero: HeroTrack, sampleSeconds: number, actions
         const name = play.action.getClip().name;
         if (name === 'slide_start') sliding += weight;
         if (/^(dash|mantle)/.test(name)) body += weight;
-        add(play.action, weight, (sample - play.start) * sampleSeconds, false);
+        // Two rolls blended while both turn can flip over in a single frame, so the old one holds still.
+        const until = plays[a] && plays[a] !== play ? play.end : sample;
+        add(play.action, weight, (Math.min(sample, until) - play.start) * sampleSeconds, false);
         continue;
       }
       if (flags & DASH) {

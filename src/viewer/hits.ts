@@ -1,5 +1,4 @@
 import * as THREE from 'three';
-import { LineMaterial } from 'three/addons/lines/LineMaterial.js';
 import { LineSegments2 } from 'three/addons/lines/LineSegments2.js';
 import { LineSegmentsGeometry } from 'three/addons/lines/LineSegmentsGeometry.js';
 
@@ -8,17 +7,18 @@ import type { HeroState } from '../replay/sample.ts';
 import { firstAtOrAfter } from '../replay/timeline.ts';
 import type { Hit, Replay } from '../replay/types.ts';
 import type { HeroModel } from './heroModel.ts';
+import { abilityColor, createBeamLines } from './sprites.ts';
 
 const MAX_SEGMENTS = 512;
 const BEAMS = {
-  tether: new THREE.Color('#26ffee'),
-  drain: new THREE.Color('#ff225e'),
-  lightning: new THREE.Color('#628aff'),
-  laser: new THREE.Color('#ff6b27'),
-  hook: new THREE.Color('#ffbd73'),
-  bond: new THREE.Color('#6ae89b'),
-  siphon: new THREE.Color('#77b9ff'),
-  airlift: new THREE.Color('#b0ffe1'),
+  tether: abilityColor('ability_artist_tether')!,
+  drain: abilityColor('ability_life_drain')!,
+  lightning: abilityColor('citadel_ability_storm_cloud')!,
+  laser: abilityColor('citadel_ability_bebop_laser_beam')!,
+  hook: abilityColor('citadel_ability_hook')!,
+  bond: abilityColor('citadel_ability_tangotether')!,
+  siphon: abilityColor('citadel_ability_bull_heal')!,
+  airlift: abilityColor('citadel_ability_tengu_airlift')!,
 };
 
 const LINK_BEAMS: Record<string, keyof typeof BEAMS> = {
@@ -45,9 +45,7 @@ export function createHits(replay: Replay, world: THREE.Object3D, heroes: { grou
   const positions = new Float32Array(MAX_SEGMENTS * 6);
   const colors = new Float32Array(positions.length);
   const geometry = new LineSegmentsGeometry().setPositions(positions).setColors(colors);
-  const material = new LineMaterial({
-    vertexColors: true, linewidth: 2.5, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending,
-  });
+  const material = createBeamLines(4);
   const lines = new LineSegments2(geometry, material);
   lines.frustumCulled = false;
   lines.renderOrder = 3;
@@ -63,7 +61,7 @@ export function createHits(replay: Replay, world: THREE.Object3D, heroes: { grou
 
   function sparks(offset: number, center: THREE.Vector3, age: number, seed: number) {
     const t = age / 0.18;
-    const intensity = 1 - t;
+    const intensity = (1 - t) ** 2;
     for (let i = 0; i < 11 && offset < MAX_SEGMENTS; i++) {
       const angle = seed + i * 2.4;
       const reach = (12 + (i * 7) % 18) * (0.6 + 1.3 * Math.sqrt(t));

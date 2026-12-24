@@ -1,31 +1,34 @@
 :root {
-  --transport-height: clamp(36px, 5.56vh, 50px);
+  --transport-height: max(36px, 60 * var(--p));
 }
 
 #timeline {
-  --dial: clamp(24px, 1.75vw, 30px);
+  --dial: max(22px, 32 * var(--p));
   position: absolute;
   inset: auto 0 0;
   height: var(--transport-height);
   display: flex;
   align-items: center;
-  gap: clamp(4px, 0.5vw, 10px);
-  padding: 0 clamp(10px, 1.6vw, 28px);
-  background: rgb(28 29 31 / 0.9);
-  font-size: clamp(11px, 0.85vw, 14px);
-  font-weight: 600;
+  gap: calc(10 * var(--p));
+  padding: 0 calc(30 * var(--p));
+  background: #252727ee;
+  color: #8199c5;
+  font: 500 max(10px, 15 * var(--p)) var(--text-font);
   white-space: nowrap;
 }
 
 #timeline > button {
   padding: 4px 6px;
+  font: inherit;
+  color: #8199c5;
   background: transparent;
-  border-color: #dce6ff38;
+  border-color: #8199c544;
   border-radius: 3px;
 }
 
 #timeline > button:hover {
-  background: #414c60;
+  background: #556683dd;
+  color: #e9eaec;
 }
 
 .speed-controls, .play-controls, .event-controls {
@@ -44,13 +47,8 @@
 }
 
 #timeline select {
-  height: calc(var(--dial) + 2px);
-  padding: 0 6px;
-  font-weight: 600;
-  border-radius: 1px;
-  border-color: #646863;
-  background: #202322;
-  box-shadow: 0 0 0 2px #10131299;
+  height: max(24px, 38 * var(--p));
+  padding: 0 calc(14 * var(--p));
 }
 
 #timeline select:hover {
@@ -58,11 +56,11 @@
 }
 
 #speed {
-  width: clamp(63px, 5vw, 86px);
+  width: max(56px, 100 * var(--p));
 }
 
 #event-type {
-  width: clamp(105px, 7.8vw, 132px);
+  width: max(105px, 150 * var(--p));
 }
 
 #timeline :is(.speed-controls, .play-controls, .event-controls) button {
@@ -73,18 +71,17 @@
   border: 0;
   padding: 0;
   border-radius: 50%;
-  color: #b4c9ed;
-  background: #4c5f7e;
+  color: #8199c5;
+  background: #576886aa;
 }
 
 #timeline .speed-controls button {
-  --dial: 19px;
-  font: bold 16px/1 system-ui, sans-serif;
-  background: #344154;
+  --dial: max(17px, 20 * var(--p));
+  background: #4d5c7644;
 }
 
 #timeline .play-controls #play {
-  --dial: clamp(30px, 2.35vw, 38px);
+  --dial: max(30px, 44 * var(--p));
 }
 
 #timeline svg {
@@ -92,9 +89,25 @@
   fill: currentColor;
 }
 
+#timeline i {
+  width: 56%;
+  aspect-ratio: 1;
+  background: currentColor;
+  mask: center / contain no-repeat;
+}
+
+#slower i { mask-image: url('/game/icons/hud/minus.webp'); }
+#faster i { mask-image: url('/game/icons/hud/plus.webp'); }
+#rewind i { mask-image: url('/game/icons/hud/back3.webp'); }
+#step-back i { mask-image: url('/game/icons/hud/back2.webp'); }
+#prev-event i { mask-image: url('/game/icons/hud/back2.webp'); }
+#step-ahead i { mask-image: url('/game/icons/hud/skip2.webp'); }
+#next-event i { mask-image: url('/game/icons/hud/skip2.webp'); }
+#forward i { mask-image: url('/game/icons/hud/skip3.webp'); }
+
 #timeline #sound {
   margin-left: 4px;
-  background: #344154;
+  background: #4d5c7644;
 }
 
 #timeline #sound[aria-pressed='true'] {
@@ -171,14 +184,14 @@
 
 #play::before {
   content: '';
-  width: 44%;
-  height: 48%;
+  width: 55%;
+  height: 55%;
   background: currentColor;
-  clip-path: polygon(12% 0, 100% 50%, 12% 100%);
+  mask: url('/game/icons/hud/play.webp') center / contain no-repeat;
 }
 
 #play.playing::before {
-  clip-path: polygon(8% 0, 38% 0, 38% 100%, 62% 100%, 62% 0, 92% 0, 92% 100%, 8% 100%);
+  mask-image: url('/game/icons/hud/pause.webp');
 }
 
 #timeline button:disabled {
@@ -276,23 +289,23 @@
   height: 100%;
   margin: 0;
   cursor: pointer;
-  background: linear-gradient(to right, #b3b8c0 var(--progress), #56647f var(--progress)) center / 100% 7px no-repeat;
+  background: linear-gradient(to right, #bcbfc6 var(--progress), #576886cc var(--progress)) center / 100% calc(8 * var(--p)) no-repeat;
 }
 
 #scrub::-webkit-slider-thumb {
   appearance: none;
   width: 6px;
-  height: 20px;
-  border-radius: 1px;
-  background: #b6cef8;
+  height: max(18px, 24 * var(--p));
+  border-radius: 3px;
+  background: #a3bbea;
 }
 
 #scrub::-moz-range-thumb {
   width: 6px;
-  height: 20px;
+  height: max(18px, 24 * var(--p));
   border: 0;
-  border-radius: 1px;
-  background: #b6cef8;
+  border-radius: 3px;
+  background: #a3bbea;
 }
 
 #markers {
@@ -318,13 +331,13 @@
 }
 
 #markers :is(.kill, .transaction) {
-  --span: 14px;
+  --span: 15px;
   --step: calc(var(--span) / var(--rows, 1));
   top: calc(50% - var(--span) / 2 + var(--row, 0) * var(--step));
-  width: 2px;
+  width: 3px;
   height: var(--step);
   margin-left: -1px;
-  background: #d25c5c;
+  background: #e14b4b;
   box-shadow: 0 0 1px #251314;
 }
 

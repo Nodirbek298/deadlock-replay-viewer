@@ -123,19 +123,19 @@ export function createMinimap(canvas: HTMLCanvasElement, replay: Replay, fights:
   }
 
   const tints = new Map<string, HTMLCanvasElement>();
-  function tinted(name: string, team: number) {
+  function tinted(name: string, color: string) {
     const icon = symbol(name);
     if (!icon) return;
-    let layer = tints.get(name + team);
+    let layer = tints.get(name + color);
     if (!layer) {
-      tints.set(name + team, layer = document.createElement('canvas'));
+      tints.set(name + color, layer = document.createElement('canvas'));
       const { naturalWidth: w, naturalHeight: h } = icon;
       layer.width = w;
       layer.height = h;
       const paint = layer.getContext('2d')!;
       paint.drawImage(icon, 0, 0);
       paint.globalCompositeOperation = 'multiply';
-      paint.fillStyle = laneColor(team);
+      paint.fillStyle = color;
       paint.fillRect(0, 0, w, h);
       paint.globalCompositeOperation = 'destination-in';
       paint.drawImage(icon, 0, 0);
@@ -144,8 +144,8 @@ export function createMinimap(canvas: HTMLCanvasElement, replay: Replay, fights:
   }
 
   function objectiveMark(name: string, team: number, x: number, y: number, pixels: number, health: number) {
-    const outline = tinted(name, team);
-    const fill = tinted(name + '_fill', team);
+    const outline = tinted(name, laneColor(team));
+    const fill = tinted(name + '_fill', laneColor(team));
     if (!outline || !fill) return;
     const width = pixels / MAP_SIZE * size;
     ctx.save();
@@ -157,14 +157,6 @@ export function createMinimap(canvas: HTMLCanvasElement, replay: Replay, fights:
     ctx.clip();
     ctx.drawImage(fill, -width / 2, -width / 2, width, width);
     ctx.restore();
-  }
-
-  function healthArc(x: number, y: number, r: number, health: number, maxHealth: number, color: string) {
-    const fraction = health / Math.max(maxHealth, health);
-    ctx.strokeStyle = color;
-    ctx.beginPath();
-    ctx.arc(x, y, r, -Math.PI / 2, Math.PI * (2 * fraction - 0.5));
-    ctx.stroke();
   }
 
   return (tick: number, selected: number, expanded = false, pointer?: { x: number; y: number }) => {
@@ -274,36 +266,31 @@ export function createMinimap(canvas: HTMLCanvasElement, replay: Replay, fights:
       if (!state.health) continue;
       const x = px(state.x);
       const y = py(state.y);
-      const yaw = (state.cameraYaw * Math.PI) / 180;
-      const r = Math.max(7, size * 0.037);
+      const r = index === selected ? size * 0.05 : Math.max(7, size * 0.04);
+      if (index === selected) {
+        const cone = symbol('cone');
+        const reach = size * 0.65;
+        ctx.save();
+        ctx.globalAlpha = 0.3;
+        ctx.translate(x, y);
+        ctx.rotate(-state.cameraYaw * Math.PI / 180);
+        if (cone) ctx.drawImage(tinted('cone', '#b2ffe5')!, -reach / 2, -reach / 2, reach, reach);
+        ctx.restore();
+      }
       const color = laneColor(hero.team);
       ctx.fillStyle = color;
       ctx.beginPath();
-      ctx.moveTo(x + Math.cos(yaw) * r * 1.7, y - Math.sin(yaw) * r * 1.7);
-      ctx.lineTo(x + Math.cos(yaw + 0.55) * r, y - Math.sin(yaw + 0.55) * r);
-      ctx.lineTo(x + Math.cos(yaw - 0.55) * r, y - Math.sin(yaw - 0.55) * r);
-      ctx.fill();
-      ctx.beginPath();
       ctx.arc(x, y, r, 0, Math.PI * 2);
-      ctx.fillStyle = '#0b0d11';
       ctx.fill();
       ctx.save();
       ctx.clip();
       const icon = icons[index];
       if (icon.complete && icon.naturalWidth) {
         const side = Math.min(icon.naturalWidth, icon.naturalHeight);
-        ctx.drawImage(icon, 0, 0, side, side, x - r, y - r, r * 2, r * 2);
+        const inner = r * 0.88;
+        ctx.drawImage(icon, 0, 0, side, side, x - inner, y - inner, inner * 2, inner * 2);
       }
       ctx.restore();
-      ctx.lineWidth = 1.75;
-      healthArc(x, y, r, state.health, state.maxHealth, color);
-      if (index === selected) {
-        ctx.strokeStyle = '#fff';
-        ctx.lineWidth = 1.5;
-        ctx.beginPath();
-        ctx.arc(x, y, r + 2, 0, Math.PI * 2);
-        ctx.stroke();
-      }
     }
     if (focus) {
       const font = Math.max(10, size * 0.024);

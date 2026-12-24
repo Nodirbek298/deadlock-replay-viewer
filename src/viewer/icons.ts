@@ -6,6 +6,8 @@ const files: Record<string, string> = { ...assets, ...unitIcons };
 const unknown = 'hud/unknown';
 const resource = (key: string) => Object.hasOwn(files, key) ? files[key] : undefined;
 
+export const itemPath = resource;
+
 function image(path: string, alt: string, fallback = unknown) {
   const icon = new Image();
   icon.alt = alt;

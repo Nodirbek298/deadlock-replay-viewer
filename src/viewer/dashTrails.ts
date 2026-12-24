@@ -2,20 +2,81 @@ import * as THREE from 'three';
 
 import { sampleHero } from '../replay/sample.ts';
 import type { HeroState } from '../replay/sample.ts';
-import { DASH } from '../replay/types.ts';
+import { DASH, ON_GROUND } from '../replay/types.ts';
 import type { HeroTrack, Replay } from '../replay/types.ts';
 import { HERO_ORDER } from './heroModel.ts';
 import type { HeroModel } from './heroModel.ts';
+import { abilityColor, createSprites, particles, SPRITE, SPRITE_GLSL } from './sprites.ts';
 
 const STEPS = 96;
 const TRAIL_SECONDS = 0.2;
 const LIFE = 0.09;
 
+/** The rings and the trail of the game's air_dash particles, for every hero. */
+function createAirDashes(replay: Replay, world: THREE.Group, heroes: { hero: HeroTrack; group: THREE.Group; model: HeroModel | null }[]) {
+  const RING_SECONDS = 0.7;
+  const TRAIL_STEPS = 12;
+  const sprites = createSprites(heroes.length * (TRAIL_STEPS + 2));
+  world.add(sprites.mesh);
+  const blue = abilityColor('dash')!;
+  const state = {} as HeroState;
+  const from = new THREE.Vector3();
+  const to = new THREE.Vector3();
+  const step = replay.ticksPerSample;
+  const inAir = (moves: number) => (moves & DASH) && !(moves & ON_GROUND);
+  const place = (hero: HeroTrack, tick: number, out: THREE.Vector3) => {
+    const { x, y, z } = sampleHero(replay, hero, tick, state);
+    return out.set(x, y, z + 40);
+  };
+  return (tick: number) => {
+    sprites.clear();
+    const at = Math.floor(tick / step);
+    const window = Math.ceil(RING_SECONDS * replay.tickRate / step);
+    for (const { hero, group } of heroes) {
+      if (!group.visible || !hero.health[at]) continue;
+      let last = at;
+      while (last > at - window && last > 0 && !inAir(hero.moves[last])) last--;
+      if (last < 1 || !inAir(hero.moves[last])) continue;
+      let first = last;
+      while (first > 0 && inAir(hero.moves[first - 1])) first--;
+      const age = (tick - first * step) / replay.tickRate;
+      place(hero, first * step, from);
+      const heading = place(hero, (first + 1) * step, to).sub(from);
+      if (age < RING_SECONDS && heading.lengthSq() > 1) {
+        const t = age / RING_SECONDS;
+        heading.normalize();
+        for (const radius of [40, 72]) sprites.lying(from, 5 + radius * (1 - (1 - t) ** 3), blue, 0.45 * (1 - t), SPRITE.ring, heading);
+      }
+      for (let i = 0; i < TRAIL_STEPS; i++) {
+        const newer = tick - i * TRAIL_SECONDS * replay.tickRate / TRAIL_STEPS;
+        const older = newer - TRAIL_SECONDS * replay.tickRate / TRAIL_STEPS;
+        if (older < first * step) break;
+        if (newer > (last + 1) * step) continue;
+        place(hero, older, from);
+        place(hero, newer, to).sub(from);
+        sprites.stretched(from, to, 6, blue, 0.6 * (1 - i / TRAIL_STEPS), SPRITE.beam);
+      }
+    }
+    sprites.flush();
+  };
+}
+
 export function createDashTrails(replay: Replay, world: THREE.Group,
+  heroes: { hero: HeroTrack; group: THREE.Group; model: HeroModel | null }[]) {
+  const jets = createBootJets(replay, world, heroes);
+  const airDashes = createAirDashes(replay, world, heroes);
+  return (tick: number) => {
+    jets(tick);
+    airDashes(tick);
+  };
+}
+
+function createBootJets(replay: Replay, world: THREE.Group,
   heroes: { hero: HeroTrack; group: THREE.Group; model: HeroModel | null }[]) {
   const shiv = heroes.find(({ hero }) => hero.heroId === 19);
   if (!shiv) return () => {};
   const jets = new THREE.InstancedMesh(new THREE.PlaneGeometry(2, 2), new THREE.ShaderMaterial({
+    uniforms: { particles: { value: particles } },
     transparent: true, blending: THREE.AdditiveBlending, depthWrite: false,
     vertexShader: `
       varying vec2 offset;
@@ -30,10 +91,10 @@ export function createDashTrails(replay: Replay, world: THREE.Group,
     fragmentShader: `
       varying vec2 offset;
       varying float strength;
+      ${SPRITE_GLSL}
       void main() {
-        float d = dot(offset, offset);
-        float flare = exp(-4.0*d) * (1.0-smoothstep(0.6, 1.0, d));
-        gl_FragColor = vec4(vec3(0.01, 1.0, 0.73) * flare * strength, 1.0);
+        vec3 color = mix(vec3(0.0, 0.8, 0.3), vec3(0.01, 1.0, 0.73), smoothstep(0.0, 0.2, strength));
+        gl_FragColor = vec4(color * particle(${SPRITE.disc}.0, offset) * strength, 1.0);
       }`,
   }), 2 * STEPS);
   jets.frustumCulled = jets.visible = false;

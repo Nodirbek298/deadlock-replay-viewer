@@ -38,7 +38,7 @@ npm run build
 npm run check                      # add -- path/to/match.dem to check a replay too
 ```
 
-`src/replay/` parses the demo in a Web Worker into a `Replay`, `src/animation/` poses the heroes, and `src/viewer/` draws the scene and HUD. Pushing to `main` deploys to GitHub Pages.
+`src/replay/` parses the demo in a Web Worker into a `Replay`, `src/animation/` poses the heroes, and `src/viewer/` draws the scene and HUD. [docs/ui-parity.md](docs/ui-parity.md) lists the game file behind each part of the HUD. Pushing to `main` deploys to GitHub Pages.
 
 ### Updating game assets
 
@@ -48,7 +48,7 @@ npm run check                      # add -- path/to/match.dem to check a replay 
 npm run export-assets -- --game path/to/Deadlock --cli path/to/Source2Viewer-CLI.exe
 ```
 
-Add `--only map|light|heroes|moves|objectives|troopers|icons|abilities` or `--hero <hero id>` to export part of it. The full export takes about an hour and needs 5 GiB of disk space and 8 GiB of memory.
+Add `--only map|light|heroes|moves|objectives|troopers|icons|abilities|fonts|effects` or `--hero <hero id>` to export part of it. The full export takes about an hour and needs 5 GiB of disk space and 8 GiB of memory.
 
 ## License
 

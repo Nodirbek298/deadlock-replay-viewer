@@ -45,6 +45,7 @@ export function createArm(model: THREE.Object3D, side: string) {
   const to = new THREE.Vector3();
   const identity = new THREE.Quaternion();
   const elbowTarget = new THREE.Vector3();
+  const bent = new THREE.Vector3();
   const wrist = new THREE.Vector3();
   let applied = false;
 
@@ -81,13 +82,16 @@ export function createArm(model: THREE.Object3D, side: string) {
       const b = hand.position.length();
       if (!a || !b) return;
       upper.parent.worldToLocal(wrist.copy(target)).sub(upper.position);
+      // Blend the wrist and elbow positions. Blended rotations flip over when the arm points away from its target.
+      bent.copy(lower.position).applyQuaternion(upper.quaternion);
+      wrist.lerp(from.copy(hand.position).applyQuaternion(lower.quaternion).applyQuaternion(upper.quaternion).add(bent), 1 - weight);
       if (wrist.lengthSq() < 1e-8) return;
       const distance = THREE.MathUtils.clamp(wrist.length(), Math.abs(a - b) + 0.001, a + b - 0.001);
       const along = (a * a - b * b + distance * distance) / (2 * distance);
       wrist.normalize();
       // Keep the elbow below and outside the wrist, even at full reach.
       parentRotation();
-      elbowTarget.set(side === 'L' ? 0.45 : -0.45, -1, -0.25).applyQuaternion(parent.invert());
+      elbowTarget.set(side === 'L' ? 0.45 : -0.45, -1, -0.25).applyQuaternion(parent.invert()).normalize().lerp(bent.normalize(), 1 - weight);
       elbowTarget.addScaledVector(wrist, -elbowTarget.dot(wrist)).setLength(Math.sqrt(Math.max(0, a * a - along * along)));
       elbowTarget.addScaledVector(wrist, along);
       wrist.multiplyScalar(distance).sub(elbowTarget);
@@ -99,9 +103,9 @@ export function createArm(model: THREE.Object3D, side: string) {
       }
       if (side === 'R') orientation.multiplyQuaternions(upper.quaternion, lower.quaternion).multiply(hand.quaternion);
       parent.identity();
-      point(upper, lower, weight, elbowTarget.x, elbowTarget.y, elbowTarget.z);
+      point(upper, lower, 1, elbowTarget.x, elbowTarget.y, elbowTarget.z);
       parent.copy(upper.quaternion).invert();
-      point(lower, hand, weight, wrist.x, wrist.y, wrist.z);
+      point(lower, hand, 1, wrist.x, wrist.y, wrist.z);
       if (side === 'R') {
         // Bringing the weapon closer must not rotate its barrel with the elbow.
         hand.quaternion.multiplyQuaternions(upper.quaternion, lower.quaternion).invert().multiply(orientation);
@@ -191,6 +195,102 @@ export function createGestures(model: THREE.Object3D) {
     return prop && palm && !Number.isFinite(sinceDeath) && !!(meshMask & (door ? 6n : 2n));
   }
 
+  function cast(kind: ReturnType<typeof castMotion>, pose: HeroPose, riding: number, reload: number, free: number, occupied: boolean) {
+    const { sinceCast, windupSeconds = 0, channelSeconds = 0 } = pose;
+    const phase = pose.meshPhase ?? 0;
+    const carry = occupied ? smooth(phase, 0, 0.12) * (1 - smooth(phase, 0.84, 1)) : 0;
+    if (carry) {
+      left?.reach(carry * (1 - riding), door ? 0.24 : -0.45, 0.15, 1, 0.7);
+    }
+    const held = sinceCast - channelSeconds;
+    const prepare = smooth(sinceCast, -Math.min(windupSeconds, 0.4), windupSeconds ? 0 : 0.08);
+    const weight = kind === 'generic' ? 0 : prepare * (1 - smooth(held, 0.1, 0.42)) * (1 - riding) * free;
+    reload *= 1 - weight;
+    if (weapon && reload && pose.reloadPhase !== undefined) {
+      const phase = pose.reloadPhase;
+      loading = reload * smooth(phase, 0, 0.22) * smooth(1 - phase, 0, 0.2);
+      weapon.apply(pose, reload);
+      if (left && right && mainHand && weapon.contact(grip)) {
+        const pull = left.limit(support.copy(grip));
+        if (pull) right.place(loading * pull, mainHand.getWorldPosition(wrist).add(support.sub(grip)));
+      }
+    }
+    if (reload && !weapon && carry < 1 && pose.reloadPhase !== undefined) {
+      const phase = pose.reloadPhase;
+      const insert = smooth(phase, 0.16, 0.56) * (1 - smooth(phase, 0.75, 1));
+      const weight = reload * (1 - carry) * smooth(1 - phase, 0, 0.2);
+      left?.reach(weight, -0.55 - insert * 0.3, -0.8 + insert * 0.85, 0.72, 0.65);
+    }
+    const stance = wolf ? smooth(pose.formBlend ?? 0, 0, 1) * (1 - riding) * free : 0;
+    if (stance) {
+      left?.reach(0.78 * stance, 0.63, -0.37, 0.67, 0.73);
+      right?.reach(0.78 * stance, -0.78, -0.42, 0.48, 0.62);
+      if (!weight) return 21 * stance;
+    }
+    if (!weight) return 0;
+    const crouch = 21 * stance * (1 - weight);
+    const release = smooth(held, -0.07, 0.12);
+    if (kind === 'swap') {
+      const draw = smooth(sinceCast, -0.18, 0.22);
+      left?.reach(weight, 0.42 - 0.82 * draw, 0.48 - 0.45 * draw, 0.95 * draw, 0.48, 0.4 * (1 - draw));
+      return weight * (14 - 11 * draw);
+    }
+    if (kind === 'transform') {
+      const open = smooth(sinceCast, -0.04, 0.21);
+      const spread = 1.25 * open - 0.3;
+      left?.reach(weight, spread, 0.5 - 0.7 * open, 0.48, 1.1 - 0.56 * open);
+      right?.reach(weight, -spread, 0.5 - 0.7 * open, 0.48, 1.1 - 0.56 * open);
+      return crouch + weight * (32 - 48 * open);
+    }
+    if (kind === 'frenzy') {
+      const strike = smooth(sinceCast, -0.02, 0.13);
+      right?.reach(weight, -0.9 + 1.3 * strike, 0.68 - 0.82 * strike, 0.18 + 0.88 * strike, 0.7 - 0.55 * strike);
+      left?.reach(weight, 0.3 + 0.6 * strike, -0.12, 0.83 - 0.98 * strike, 0.6);
+      return crouch + weight * (12 + 24 * strike);
+    }
+    if (kind === 'naptime') {
+      const sway = Math.sin(4 * sinceCast);
+      nod?.(weight * (0.3 + 0.08 * sway));
+      left?.reach(weight, 0.45 + 0.18 * sway, 0.95, 0.55, 0.42);
+      right?.reach(weight, 0.18, 0.45, 0.42, 1.1, 0.65);
+      return weight * (8 - 4 * sway);
+    }
+    if (kind === 'hotel') {
+      const sweep = smooth(sinceCast, 0.08, 0.68);
+      left?.reach(weight, -0.35 + 1.45 * sweep, 0.12, 0.85 - 0.52 * sweep, 0.85 - 0.7 * sweep);
+      return weight * (4 + 19 * sweep);
+    }
+    if (kind === 'airlift') {
+      const flap = 0.42 * Math.sin(sinceCast * 11) + 0.08;
+      for (const wing of wings) wing?.(weight * flap);
+      return weight * (17 - 6 * flap);
+    }
+    if (kind === 'barrage') {
+      const kick = Math.exp(-22 * (pose.sinceRocket ?? Infinity));
+      hatch?.(weight * (1.2 + 0.12 * kick));
+      return weight * (12 - 6 * kick);
+    }
+    if (kind === 'weapon') return 5 * weight;
+    if (kind === 'rush') return crouch + 24 * weight;
+    if (kind === 'throw' || kind === 'strike') {
+      const rise = kind === 'throw' ? 1 - release : release;
+      right?.reach(weight, -0.25, 1.6 * rise - 0.35, 0.3 + 0.7 * release, 0.85 - 0.65 * release);
+      return crouch + (release * 18 - 6) * weight;
+    }
+    if (kind === 'reach') {
+      right?.reach(weight, -0.08, 0, 1, 0.18);
+      return 8 * weight;
+    }
+    for (let sign = -1; sign <= 1; sign += 2) {
+      if (occupied && sign === 1) continue;
+      const limb = sign === 1 ? left : right;
+      if (kind === 'raise') limb?.reach(weight, sign * 0.45, 1, 0.35, 0.5);
+      if (kind === 'guard') limb?.reach(weight, -sign * 0.25, 0.12, 0.4, 1.1);
+      if (kind === 'push') limb?.reach(weight, sign * 0.18, 0, 1, 0.9 - 0.7 * release);
+    }
+    return (kind === 'raise' ? -10 : kind === 'guard' ? 3 : 10) * weight;
+  }
+
   return {
     restore() {
       if (balloon) balloon.quaternion.copy(balloonRest!);
@@ -233,114 +333,20 @@ export function createGestures(model: THREE.Object3D) {
     },
     apply(kind: ReturnType<typeof castMotion>, pose: HeroPose, motion?: { punch: number; extension: number; guard: number; riding?: number }, reload = 0) {
       const { punch = 0, extension = 0, guard = 0, riding = 0 } = motion ?? {};
-      const { sinceCast, windupSeconds = 0, channelSeconds = 0 } = pose;
       const occupied = carrying(pose);
-      if (punch > 0 && !occupied) {
+      const lean = cast(kind, pose, riding, reload, occupied ? 1 : (1 - punch) * (1 - guard), !!occupied);
+      if (occupied) return lean;
+      if (punch > 0) {
         const pull = 1 - extension;
         const power = pose.melee?.light ? 0.46 : 0.78;
         left?.reach(punch, 0.12 + 0.35 * pull, 0.11 + 0.14 * pull, 1 - 0.6 * pull, 0.12 + 0.86 * pull, power * pull);
         fist.close(punch);
-        return 0;
       }
-      if (guard > 0 && !occupied) {
+      if (guard > 0) {
         left?.reach(guard, -0.38, 0.38, 0.55, 1.1);
         right?.reach(guard, 0.38, 0.28, 0.48, 1.1);
-        return 0;
       }
-      if (occupied) {
-        const phase = pose.meshPhase ?? 0;
-        const weight = smooth(phase, 0, 0.12) * (1 - smooth(phase, 0.84, 1));
-        left?.reach(weight * (1 - riding), door ? 0.24 : -0.45, 0.15, 1, 0.7);
-      }
-      const held = sinceCast - channelSeconds;
-      const prepare = smooth(sinceCast, -Math.min(windupSeconds, 0.4), windupSeconds ? 0 : 0.08);
-      const weight = kind === 'generic' ? 0 : prepare * (1 - smooth(held, 0.1, 0.42)) * (1 - riding);
-      const stance = wolf ? smooth(pose.formBlend ?? 0, 0, 1) * (1 - riding) : 0;
-      if (stance) {
-        left?.reach(0.78 * stance, 0.63, -0.37, 0.67, 0.73);
-        right?.reach(0.78 * stance, -0.78, -0.42, 0.48, 0.62);
-        if (!weight) return 21 * stance;
-      }
-      if (kind === 'generic' || held >= 0.42) {
-        if (weapon && reload && pose.reloadPhase !== undefined) {
-          const phase = pose.reloadPhase;
-          loading = reload * smooth(phase, 0, 0.22) * smooth(1 - phase, 0, 0.2);
-          weapon.apply(pose, reload);
-          if (left && right && mainHand && weapon.contact(grip)) {
-            const pull = left.limit(support.copy(grip));
-            if (pull) right.place(loading * pull, mainHand.getWorldPosition(wrist).add(support.sub(grip)));
-          }
-        }
-        if (reload && !weapon && !occupied && pose.reloadPhase !== undefined) {
-          const phase = pose.reloadPhase;
-          const insert = smooth(phase, 0.16, 0.56) * (1 - smooth(phase, 0.75, 1));
-          const weight = reload * smooth(1 - phase, 0, 0.2);
-          left?.reach(weight, -0.55 - insert * 0.3, -0.8 + insert * 0.85, 0.72, 0.65);
-        }
-        return 0;
-      }
-      if (!weight) return 0;
-      const crouch = 21 * stance * (1 - weight);
-      const release = smooth(held, -0.07, 0.12);
-      if (kind === 'swap') {
-        const draw = smooth(sinceCast, -0.18, 0.22);
-        left?.reach(weight, 0.42 - 0.82 * draw, 0.48 - 0.45 * draw, 0.95 * draw, 0.48, 0.4 * (1 - draw));
-        return weight * (14 - 11 * draw);
-      }
-      if (kind === 'transform') {
-        const open = smooth(sinceCast, -0.04, 0.21);
-        const spread = 1.25 * open - 0.3;
-        left?.reach(weight, spread, 0.5 - 0.7 * open, 0.48, 1.1 - 0.56 * open);
-        right?.reach(weight, -spread, 0.5 - 0.7 * open, 0.48, 1.1 - 0.56 * open);
-        return crouch + weight * (32 - 48 * open);
-      }
-      if (kind === 'frenzy') {
-        const strike = smooth(sinceCast, -0.02, 0.13);
-        right?.reach(weight, -0.9 + 1.3 * strike, 0.68 - 0.82 * strike, 0.18 + 0.88 * strike, 0.7 - 0.55 * strike);
-        left?.reach(weight, 0.3 + 0.6 * strike, -0.12, 0.83 - 0.98 * strike, 0.6);
-        return crouch + weight * (12 + 24 * strike);
-      }
-      if (kind === 'naptime') {
-        const sway = Math.sin(4 * sinceCast);
-        nod?.(weight * (0.3 + 0.08 * sway));
-        left?.reach(weight, 0.45 + 0.18 * sway, 0.95, 0.55, 0.42);
-        right?.reach(weight, 0.18, 0.45, 0.42, 1.1, 0.65);
-        return weight * (8 - 4 * sway);
-      }
-      if (kind === 'hotel') {
-        const sweep = smooth(sinceCast, 0.08, 0.68);
-        left?.reach(weight, -0.35 + 1.45 * sweep, 0.12, 0.85 - 0.52 * sweep, 0.85 - 0.7 * sweep);
-        return weight * (4 + 19 * sweep);
-      }
-      if (kind === 'airlift') {
-        const flap = 0.42 * Math.sin(sinceCast * 11) + 0.08;
-        for (const wing of wings) wing?.(weight * flap);
-        return weight * (17 - 6 * flap);
-      }
-      if (kind === 'barrage') {
-        const kick = Math.exp(-22 * (pose.sinceRocket ?? Infinity));
-        hatch?.(weight * (1.2 + 0.12 * kick));
-        return weight * (12 - 6 * kick);
-      }
-      if (kind === 'weapon') return 5 * weight;
-      if (kind === 'rush') return crouch + 24 * weight;
-      if (kind === 'throw' || kind === 'strike') {
-        const rise = kind === 'throw' ? 1 - release : release;
-        right?.reach(weight, -0.25, 1.6 * rise - 0.35, 0.3 + 0.7 * release, 0.85 - 0.65 * release);
-        return crouch + (release * 18 - 6) * weight;
-      }
-      if (kind === 'reach') {
-        right?.reach(weight, -0.08, 0, 1, 0.18);
-        return 8 * weight;
-      }
-      for (let sign = -1; sign <= 1; sign += 2) {
-        if (occupied && sign === 1) continue;
-        const limb = sign === 1 ? left : right;
-        if (kind === 'raise') limb?.reach(weight, sign * 0.45, 1, 0.35, 0.5);
-        if (kind === 'guard') limb?.reach(weight, -sign * 0.25, 0.12, 0.4, 1.1);
-        if (kind === 'push') limb?.reach(weight, sign * 0.18, 0, 1, 0.9 - 0.7 * release);
-      }
-      return (kind === 'raise' ? -10 : kind === 'guard' ? 3 : 10) * weight;
+      return lean;
     },
   };
 }

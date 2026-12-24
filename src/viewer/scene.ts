@@ -29,7 +29,7 @@ import { orbitClearance, shoulderDistance } from './walls.ts';
 import type { createWalls } from './walls.ts';
 import type { Objective, Replay, Team } from '../replay/types.ts';
 
-const TEAM_COLORS = ['#e9a23b', '#4d8df0'];
+const TEAM_COLORS = ['#d4860b', '#4d75c3'];
 export const teamColor = (team: Team) => TEAM_COLORS[team] ?? '#aab1bd';
 
 const FOLLOW_DISTANCE = 1800;
@@ -101,15 +101,18 @@ export function createView(container: HTMLElement, stage: Stage, replay: Replay,
   controls.maxPolarAngle = Math.PI / 2 - 0.02;
 
   const teamsAt = ziplineTeams(replay.ziplines);
+  const a0 = new THREE.Vector3();
   const spans = replay.ziplines.map(({ curve }) => {
     const [a, b, c, d] = [0, 3, 6, 9].map((i) => new THREE.Vector3(curve[i], curve[i + 1], curve[i + 2]));
-    const points = new THREE.CubicBezierCurve3(a, b, c, d).getPoints(CABLE_STEPS);
+    const path = new THREE.CubicBezierCurve3(a, b, c, d);
     const span = new Float32Array(CABLE_STEPS * 6);
-    for (let i = 0; i < CABLE_STEPS; i++) {
-      points[i].toArray(span, i * 6);
-      points[i + 1].toArray(span, i * 6 + 3);
+    const directions = new Float32Array(CABLE_STEPS * 6);
+    for (let i = 0; i < CABLE_STEPS * 2; i++) {
+      const t = Math.ceil(i / 2) / CABLE_STEPS;
+      path.getPoint(t, a0).toArray(span, i * 3);
+      path.getTangent(t, a0).toArray(directions, i * 3);
     }
-    return span;
+    return { span, directions };
   });
   const cablePositions = new Float32Array(spans.length * CABLE_STEPS * 6);
   const cableColors = new Float32Array(cablePositions.length);
@@ -117,13 +120,21 @@ export function createView(container: HTMLElement, stage: Stage, replay: Replay,
   let cableTeams: number[];
   let cableSide: Team | undefined;
   const cableAlong = new Float32Array(spans.length * CABLE_STEPS * 2);
+  const cableDirections = new Float32Array(cablePositions.length);
   const beamMaterial = createBeamMaterial();
   // A faint copy shows where cables run behind buildings and trees.
   const hiddenCableMaterial = new LineMaterial({ vertexColors: true, linewidth: 2, transparent: true, opacity: 0.3, depthTest: false });
   const cableGeometry = new LineSegmentsGeometry().setPositions(cablePositions).setColors(cableColors);
   const hiddenCables = new LineSegments2(cableGeometry, hiddenCableMaterial);
   cableGeometry.setAttribute('instanceAlong', new THREE.InstancedBufferAttribute(cableAlong, 2));
+  const directions = new THREE.InstancedInterleavedBuffer(cableDirections, 6);
+  cableGeometry.setAttribute('instanceFrom', new THREE.InterleavedBufferAttribute(directions, 3, 0));
+  cableGeometry.setAttribute('instanceTo', new THREE.InterleavedBufferAttribute(directions, 3, 3));
   const cables = new THREE.Mesh(cableGeometry, beamMaterial);
+  // Read here rather than on resize, which can come after the first frames.
+  cables.onBeforeRender = (renderer) => {
+    beamMaterial.uniforms.pixels.value = renderer.domElement.clientHeight || 1080;
+  };
   cables.frustumCulled = hiddenCables.frustumCulled = false;
   world.add(cables, hiddenCables);
 
@@ -134,10 +145,11 @@ export function createView(container: HTMLElement, stage: Stage, replay: Replay,
     cableSide = side;
     let offset = 0;
     for (let i = 0; i < spans.length; i++) {
-      const span = spans[i];
+      const { span, directions } = spans[i];
       const team = teams[i];
       if (side !== undefined && team < 0) continue;
       cablePositions.set(span, offset);
+      cableDirections.set(directions, offset);
       cableColor.set(team < 0 ? '#9a9a9a' : teamColor(team));
       if (side !== undefined && side !== team) cableColor.multiplyScalar(0.11);
       for (let j = 0; j < span.length; j += 3) cableColor.toArray(cableColors, offset + j);
@@ -153,6 +165,7 @@ export function createView(container: HTMLElement, stage: Stage, replay: Replay,
     cableGeometry.attributes.instanceStart.needsUpdate = true;
     cableGeometry.attributes.instanceColorStart.needsUpdate = true;
     cableGeometry.attributes.instanceAlong.needsUpdate = true;
+    directions.needsUpdate = true;
   }
 
   const objectiveGeometry = new THREE.BoxGeometry(220, 220, 380).translate(0, 0, 190);
@@ -309,7 +322,6 @@ export function createView(container: HTMLElement, stage: Stage, replay: Replay,
     damageCanvas.height = clientHeight * scale;
     damage.setTransform(scale, 0, 0, scale, 0, 0);
     hits.material.resolution.set(clientWidth, clientHeight);
-    beamMaterial.uniforms.pixels.value = clientHeight;
     hiddenCableMaterial.resolution.set(clientWidth, clientHeight);
     shots.setResolution(clientWidth, clientHeight);
     requestDraw();
@@ -364,9 +376,8 @@ export function createView(container: HTMLElement, stage: Stage, replay: Replay,
 
   function setViewScale() {
     const close = followed >= 0 && shoulder;
-    heroes.forEach((hero, index) => {
-      hero.xrayMaterial.opacity = close ? 0.11 : 0.45;
-      hero.xrayMaterial.visible = overlays && (!close || index !== followed);
+    heroes.forEach((hero) => {
+      hero.xrayMaterial.visible = overlays && !close;
     });
     hiddenCables.visible = overlays && !close;
     hits.material.linewidth = close ? 1.25 : 2.5;

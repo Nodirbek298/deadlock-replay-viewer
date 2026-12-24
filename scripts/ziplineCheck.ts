@@ -1,7 +1,53 @@
 import assert from 'node:assert/strict';
+import * as THREE from 'three';
 
 import { ziplineTeams } from '../src/replay/timeline.ts';
 import type { Replay } from '../src/replay/types.ts';
+import { createBeamMaterial } from '../src/viewer/zipline.ts';
+
+/** Every vertex of a beam stays beside its cable, also where the cable passes the eye. */
+export function checkBeamWidth() {
+  const { vertexShader, uniforms } = createBeamMaterial();
+  // The arithmetic below repeats these lines of the shader, which cannot run here.
+  for (const line of [
+    'cross(mat3(modelViewMatrix) * mix(instanceFrom, instanceTo, end), p)',
+    'across *= step(1e-4, length(across)) / max(length(across), 1e-4);',
+    'vPixel = 2.0 * max(-p.z, 1.0) / (projectionMatrix[1][1] * pixels);',
+    'vAcross = position.x * max(9.0, 3.0 * vPixel);',
+    'vec4(p + across * vAcross, 1.0)',
+  ]) assert.ok(vertexShader.includes(line), line);
+  assert.ok(uniforms.pixels.value >= 480, 'a beam drawn before the first resize is not widened');
+
+  const camera = new THREE.PerspectiveCamera(82, 16 / 9, 4, 60000);
+  const slope = camera.projectionMatrix.elements[5];
+  const p = new THREE.Vector3();
+  const across = new THREE.Vector3();
+  const cables = [
+    [[-500, 40, -900], [600, 60, -1400]],
+    [[0, 30, -400], [0, 30, 700]],
+    [[-200, -20, 300], [900, 50, 1200]],
+    [[0, 0, -10], [0, 0, -5000]],
+    [[0, 0, 0], [0, 0, -100]],
+    [[70, 80, -90], [70, 80, -90]],
+    [[-20000, 500, -40000], [20000, 500, -40000]],
+  ].map(([from, to]) => [new THREE.Vector3(...from), new THREE.Vector3(...to)]);
+  for (const pixels of [480, 1080, 2160]) for (const [from, to] of cables) {
+    const direction = to.clone().sub(from).normalize();
+    for (const end of [0, 1]) {
+      p.lerpVectors(from, to, end);
+      across.crossVectors(direction, p);
+      const length = across.length();
+      across.multiplyScalar(length >= 1e-4 ? 1 / length : 0);
+      const pixel = 2 * Math.max(-p.z, 1) / (slope * pixels);
+      const offset = across.multiplyScalar(Math.max(9, 3 * pixel));
+      assert.ok(offset.toArray().every(Number.isFinite));
+      assert.ok(offset.length() <= Math.max(9, 3 * pixel) + 1e-6);
+      assert.ok(Math.abs(offset.dot(direction)) < 1e-3, 'the beam widens sideways only');
+      if (p.z > -camera.near) continue;
+      assert.ok(offset.length() / pixel <= Math.max(3, 9 / pixel) + 1e-6, 'far cables stay three pixels to a side');
+    }
+  }
+}
 
 export function checkZiplines(replay: Replay) {
   const { ziplines } = replay;

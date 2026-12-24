@@ -25,40 +25,30 @@
     <div id="hud"></div>
     <div id="crosshair" aria-hidden="true"></div>
     <canvas id="minimap" aria-label="Minimap. Select a hero to follow."></canvas>
-    <button id="map-view" aria-controls="minimap" aria-keyshortcuts="M" aria-expanded="false">Map View</button>
+    <button id="map-view" aria-controls="minimap" title="Map view (M)" aria-keyshortcuts="M" aria-expanded="false">Map View</button>
 
     <footer id="timeline" aria-label="Replay controls">
       <div class="speed-controls">
-        <button id="slower" title="Decrease speed" aria-label="Decrease speed">−</button>
+        <button id="slower" title="Decrease speed" aria-label="Decrease speed"><i></i></button>
         <select id="speed" aria-label="Playback speed">
-          <option value="0.25">0.25×</option>
-          <option value="0.5">0.5×</option>
-          <option value="1" selected>1×</option>
-          <option value="2">2×</option>
-          <option value="4">4×</option>
-          <option value="8">8×</option>
+          <option value="0.25">0.25x</option>
+          <option value="0.5">0.5x</option>
+          <option value="1" selected>1x</option>
+          <option value="2">2x</option>
+          <option value="4">4x</option>
+          <option value="8">8x</option>
         </select>
-        <button id="faster" title="Increase speed" aria-label="Increase speed">+</button>
+        <button id="faster" title="Increase speed" aria-label="Increase speed"><i></i></button>
       </div>
       <div class="play-controls">
-        <button id="rewind" aria-label="Back five seconds" title="Back five seconds (←)">
-          <svg viewBox="0 0 16 16"><path d="M15 2v12L8 8v6L1 8l7-6v6Z"/></svg>
-        </button>
-        <button id="step-back" aria-label="Previous tick" title="Previous tick (,)">
-          <svg viewBox="0 0 16 16"><path d="M2 2h3v12H2zm11 0v12L5 8Z"/></svg>
-        </button>
+        <button id="rewind" aria-label="Back five seconds" title="Back five seconds (←)"><i></i></button>
+        <button id="step-back" aria-label="Previous tick" title="Previous tick (,)"><i></i></button>
         <button id="play" aria-label="Play or pause" aria-keyshortcuts="Space" title="Play or pause (Space)"></button>
-        <button id="step-ahead" aria-label="Next tick" title="Next tick (.)">
-          <svg viewBox="0 0 16 16"><path d="M14 2h-3v12h3zM3 2v12l8-6Z"/></svg>
-        </button>
-        <button id="forward" aria-label="Forward five seconds" title="Forward five seconds (→)">
-          <svg viewBox="0 0 16 16"><path d="M1 2v12l7-6v6l7-6-7-6v6Z"/></svg>
-        </button>
+        <button id="step-ahead" aria-label="Next tick" title="Next tick (.)"><i></i></button>
+        <button id="forward" aria-label="Forward five seconds" title="Forward five seconds (→)"><i></i></button>
       </div>
       <div class="event-controls">
-        <button id="prev-event" aria-label="Previous event" title="Previous event">
-          <svg viewBox="0 0 16 16"><path d="M2 2h3v12H2zm11 0v12L5 8Z"/></svg>
-        </button>
+        <button id="prev-event" aria-label="Previous event" title="Previous event"><i></i></button>
         <select id="event-type" aria-label="Timeline events">
           <option value="kill">Kill &amp; Death</option>
           <option value="fight">Fights</option>
@@ -67,9 +57,7 @@
           <option value="shop">Shop</option>
           <option value="all">All events</option>
         </select>
-        <button id="next-event" aria-label="Next event" title="Next event">
-          <svg viewBox="0 0 16 16"><path d="M14 2h-3v12h3zM3 2v12l8-6Z"/></svg>
-        </button>
+        <button id="next-event" aria-label="Next event" title="Next event"><i></i></button>
         <button id="sound" aria-pressed="false" aria-label="Replay sound" title="Enable sound · Volume in Review">
           <svg viewBox="0 0 18 16" aria-hidden="true">
             <path d="M1 5h3l5-4v14l-5-4H1Z"/>

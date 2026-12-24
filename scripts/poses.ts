@@ -232,6 +232,12 @@ export async function checkModels(runner: HeroTrack) {
   for (const file of files) {
     hero.heroId = parseInt(file, 10);
     const gltf = await model(hero.heroId);
+    const landing = gltf.animations.find((clip) => clip.name === 'land');
+    for (const { name, values } of landing?.tracks ?? []) {
+      // The clip is added to the stride, so anything left at its end would throw the body off the ground.
+      if (name === 'pelvis.position') assert.ok(Math.hypot(...values.slice(-3)) < 0.1, `${file} lands away from its feet`);
+      if (name === 'pelvis.quaternion') assert.ok(Math.abs(values.at(-1)!) > 0.99, `${file} lands on its side`);
+    }
     const { scene, animations } = gltf;
     scene.updateMatrixWorld(true);
     const dress = scene.getObjectByName('geistghost_4');

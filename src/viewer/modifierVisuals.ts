@@ -4,30 +4,31 @@ import { sampleHero, type HeroState } from '../replay/sample.ts';
 import { firstAtOrAfter, lastAtOrBefore } from '../replay/timeline.ts';
 import type { ModifierEffect, Replay } from '../replay/types.ts';
 import { HERO_ORDER, type HeroModel } from './heroModel.ts';
+import { abilityColor, particles, SPRITE, SPRITE_GLSL } from './sprites.ts';
 
 const BOMB = 0, WARNING = 1, LOCK = 2, FIRE = 3, TOXIC = 4, SHIELD = 5, STORM = 6, FLASH = 7, PULSE = 8, POP = 9;
-const visuals: Record<string, [number, string]> = {
-  citadel_ability_sticky_bomb: [BOMB, '#ff4817'],
-  ability_doorman_bomb: [BOMB, '#ff62b0'],
-  ability_afterburn: [FIRE, '#ff8f22'],
-  ability_flame_dash: [FIRE, '#ff5421'],
-  mirage_fire_beetles: [FIRE, '#ffbb2f'],
-  upgrade_spirit_burn: [FIRE, '#b456ff'],
-  upgrade_toxic_bullets: [TOXIC, '#87ef44'],
-  ability_bookworm_knightbarrier: [SHIELD, '#69dcff'],
-  citadel_ability_storm_cloud: [STORM, '#9e91ff'],
-  ability_priest_flashbang: [FLASH, '#fff7ce'],
-  citadel_ability_chrono_pulse_grenade: [PULSE, '#e785ff'],
+const visuals: Record<string, number> = {
+  citadel_ability_sticky_bomb: BOMB,
+  ability_doorman_bomb: BOMB,
+  ability_afterburn: FIRE,
+  ability_flame_dash: FIRE,
+  mirage_fire_beetles: FIRE,
+  upgrade_spirit_burn: FIRE,
+  upgrade_toxic_bullets: TOXIC,
+  ability_bookworm_knightbarrier: SHIELD,
+  citadel_ability_storm_cloud: STORM,
+  ability_priest_flashbang: FLASH,
+  citadel_ability_chrono_pulse_grenade: PULSE,
 };
 
-function appearance(event: ModifierEffect): [number, string] | undefined {
-  if (event.phase === 'warning') return [WARNING, '#ffb430'];
-  if (event.phase === 'immobilized') return [LOCK, '#75acff'];
-  return visuals[event.ability];
+function appearance({ phase, ability }: ModifierEffect): [number, THREE.Color] | undefined {
+  const kind = phase === 'warning' ? WARNING : phase === 'immobilized' ? LOCK : visuals[ability];
+  return kind === undefined ? undefined : [kind, abilityColor(ability)!];
 }
 
 function modifierMaterial() {
   return new THREE.ShaderMaterial({
+    uniforms: { particles: { value: particles } },
     transparent: true, depthWrite: false, blending: THREE.AdditiveBlending,
     defines: { BOMB, WARNING, LOCK, FIRE, TOXIC, SHIELD, STORM, FLASH, PULSE, POP },
     vertexShader: `
@@ -49,8 +50,9 @@ function modifierMaterial() {
     fragmentShader: `
       varying vec3 data, tint, eye, facing;
       varying vec2 surface;
+      ${SPRITE_GLSL}
       float stripe(float v, float width) {
-        return 1. - smoothstep(width, width + clamp(fwidth(v), 0.008, 0.1), abs(v));
+        return particle(${SPRITE.beam}., vec2(v / (1.6 * width + clamp(fwidth(v), 0.008, 0.1)), 0.));
       }
       void main() {
         int kind = int(data.x + 0.5);
@@ -77,7 +79,7 @@ function modifierMaterial() {
           float x = fract(col) - 0.5 + 0.1 * sin(11. * rise + seed);
           float y = (h + 0.82 - 1.64 * rise) * (kind == FIRE ? 1.65 : 5.);
           float d = length(vec2(x, y));
-          float spot = kind == FIRE ? exp(-21. * d * d) * 2.4 : 1.5 * stripe(d - 0.18, 0.042);
+          float spot = kind == FIRE ? particle(${SPRITE.flame}., 2.2 * vec2(x, y)) * 3. : 1.5 * stripe(d - 0.18, 0.042);
           light = spot * sin(3.14159 * rise);
         } else if (kind == SHIELD) {
           light = 0.04 + 0.94 * rim + 0.24 * stripe(h + 1. - 2. * fract(0.58 * t), 0.018);
@@ -119,7 +121,7 @@ export function createModifierVisuals(replay: Replay, world: THREE.Group,
       impact = new THREE.Vector3(state.x, state.y, state.z + state.viewHeight * 0.68);
     }
     span = Math.max(span, end - tick + (impact ? replay.tickRate * POP_SECONDS : 0));
-    return [{ tick, event, kind, color: new THREE.Color(tint), impact }];
+    return [{ tick, event, kind, color: tint, impact }];
   });
   if (!entries.length) return () => {};
 

@@ -1,13 +1,13 @@
 // Exports the Deadlock map, hero models and ability names from a local install to public/game/ with
 // Source2Viewer-CLI (https://github.com/ValveResourceFormat/ValveResourceFormat).
 //
-//   npm run export-assets -- --game "<Steam>/steamapps/common/Deadlock" --cli <path to Source2Viewer-CLI> [--map dl_midtown] [--only map|light|heroes|moves|objectives|troopers|abilities|icons] [--hero <hero id>] [--allow-mods]
+//   npm run export-assets -- --game "<Steam>/steamapps/common/Deadlock" --cli <path to Source2Viewer-CLI> [--map dl_midtown] [--only map|light|heroes|moves|objectives|troopers|abilities|icons|fonts|effects] [--hero <hero id>] [--allow-mods]
 //
 // As the game ships them, the map is several GiB and each hero hundreds of MiB, so meshes are
 // simplified and textures scaled down.
 
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, readSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, readSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, join, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
@@ -129,7 +129,7 @@ const mods = existsSync(addons) ? readdirSync(addons).filter((name) => /^pak\d+_
 if (mods.length && !options['allow-mods']) {
   fail(`Mods are enabled (${mods.join(', ')} in ${addons}) and would end up in the export. Disable them, or pass --allow-mods.`);
 }
-const PARTS = { map: exportMap, light: exportLight, heroes: exportHeroes, moves: exportMoves, objectives: exportObjectives, troopers: exportTroopers, abilities: exportAbilityNames, icons: exportIcons };
+const PARTS = { map: exportMap, light: exportLight, heroes: exportHeroes, moves: exportMoves, objectives: exportObjectives, troopers: exportTroopers, abilities: exportAbilityNames, icons: exportIcons, fonts: exportFonts, effects: exportEffects };
 if (options.only && !(options.only in PARTS)) fail(`--only takes one of: ${Object.keys(PARTS).join(', ')}.`);
 
 const mapPackage = join(citadel, 'maps', `${options.map}.vpk`);
@@ -547,6 +547,9 @@ const multiply = ([ax, ay, az, aw], [bx, by, bz, bw]) => [
   aw * bz + ax * by - ay * bx + az * bw, aw * bw - ax * bx - ay * by - az * bz,
 ];
 
+const conjugate = ([x, y, z, w]) => [-x, -y, -z, w];
+const rotate = (turn, vector) => multiply(multiply(turn, [...vector, 0]), conjugate(turn)).slice(0, 3);
+
 function sampleAt(times, values, time) {
   let i = times.findIndex((t) => t >= time);
   if (i < 0) i = times.length - 1;
@@ -576,17 +579,21 @@ async function slimMoves(document) {
     if (base) {
       // The root also turns Source axes into glTF axes. Its children take that over, so clips with and without it can blend.
       const turn = track('root_motion', 'rotation')?.getOutput().getArray().slice(0, 4) ?? base.getRotation();
-      const [x, y, z, w] = base.getRotation();
-      const axes = multiply([-x, -y, -z, w], turn);
+      const axes = multiply(conjugate(base.getRotation()), turn);
       const children = new Set(base.listChildren());
       for (const channel of channels) {
         const path = channel.getTargetPath();
-        if (!children.has(channel.getTargetNode()) || path === 'scale' || (additive && path === 'rotation')) continue;
+        const node = channel.getTargetNode();
+        if (!children.has(node) || path === 'scale') continue;
         const values = channel.getSampler().getOutput().getArray().slice();
         const size = path === 'rotation' ? 4 : 3;
+        const rest = node.getRotation(), origin = node.getTranslation();
+        // A landing is the difference between a pose in Source axes and a rest pose in glTF axes.
+        const change = additive ? multiply(multiply(conjugate(rest), axes), rest) : axes;
         for (let i = 0; i < values.length; i += size) {
           const value = [...values.subarray(i, i + size)];
-          values.set(size === 4 ? multiply(axes, value) : multiply(multiply(axes, [...value, 0]), [-axes[0], -axes[1], -axes[2], axes[3]]).slice(0, 3), i);
+          if (size === 4) values.set(multiply(change, value), i);
+          else values.set(additive ? rotate(axes, value.map((v, k) => v + origin[k])).map((v, k) => v - origin[k]) : rotate(axes, value), i);
         }
         replace(channel.getSampler(), values);
       }
@@ -809,7 +816,17 @@ async function exportIcons(temp) {
     weapon: 'hud/core/core_weapon_icon.psd', mystic: 'hud/core/core_spirit_icon.psd',
     armor: 'hud/core/core_armor_icon.psd', soul: 'hud/icons/icon_soul.svg',
     ultimate: 'hud/icons/icon_ultimate_blk.svg', ultimate_off: 'hud/icons/icon_ultimate_off_blk.svg', points: 'hud/levelup_ap_icon.svg',
-    arrow: 'hud/kill_feed_arrow.png', death: 'hud/icons/skull.svg', unknown: 'hud/ping/ping_icon_question.svg',
+    arrow: 'hud/kill_feed_arrow.png', crosshair: 'hud/kill_feed_crosshair.png',
+    feed_killer: 'hud/kill_feed/feed_killer_bg.svg', feed_victim: 'hud/kill_feed/feed_victim_bg.svg', death: 'hud/icons/skull.svg', unknown: 'hud/ping/ping_icon_question.svg',
+    top_ultimate: 'hud/top_bar/icon_ultimate.svg', top_ultimate_off: 'hud/top_bar/icon_ultimate_off.svg',
+    health_team1: 'hud/healthbar/healthbar_fill_texture_team1.png', health_team2: 'hud/healthbar/healthbar_fill_texture_team2.png',
+    regen: 'hud/healthbar/icon_regen_arrows.svg', jar: 'hud/core/spirit_jar_frame.png', jar_fill: 'hud/core/spirit_jar_fill.png',
+    lock: 'hud/shop_ability_upgrades_lock_icon.png', info: 'profile/info.svg', dust: 'masks/dust_01.psd',
+    mouse1: 'glyphs/mouse1.svg', mouse2: 'glyphs/mouse2.svg',
+    ability_1: 'hud/core/ability_frame_1.svg', ability_2: 'hud/core/ability_frame_2.svg', ability_3: 'hud/core/ability_frame_3.svg',
+    play: 'hud/replay/play_icon.psd', pause: 'hud/replay/pause_icon.psd', plus: 'hud/replay/plus_icon.psd', minus: 'hud/replay/minus_icon.psd',
+    back2: 'hud/replay/jump_back2_icon.psd', back3: 'hud/replay/jump_back3_icon.psd',
+    skip2: 'hud/replay/jump_skip2_icon.psd', skip3: 'hud/replay/jump_skip3_icon.psd',
   };
   for (const [name, path] of Object.entries(hud)) add(null, path, 'hud/' + name);
   const map = {
@@ -818,7 +835,7 @@ async function exportIcons(temp) {
     patron: 'boss_health_final.psd', patron_fill: 'boss_health_final_fill.psd',
     patron_core: 'boss_health_final_stage2.psd', patron_core_fill: 'boss_health_final_stage2_fill.psd',
     camp_small: 'neutral_small.psd', camp_medium: 'neutral_medium.psd', camp_large: 'neutral_large.psd',
-    vault: 'neutral_vault.psd', midboss: 'super_neutral_marker.psd', crate: 'item_crate_spawn.psd', health: 'powerup_health.svg',
+    vault: 'neutral_vault.psd', midboss: 'super_neutral_marker.psd', crate: 'item_crate_spawn.psd', health: 'powerup_health.svg', cone: 'player_cone.psd',
   };
   const symbols = Object.entries(map).map(([name, path]) => [file('minimap/' + path), 'map/' + name]);
   add('citadel_ability_zip_line', 'hud/zipline_icon.psd', 'hud/zipline');
@@ -828,7 +845,7 @@ async function exportIcons(temp) {
     if (!id || id === '0') continue;
     add('hero_' + id, image(body, 'm_strIconImageSmall'), 'heroes/' + id);
     add('map_' + id, image(body, 'm_strMinimapImage'), 'heroes/' + id + '_mm');
-    add('top_' + id, image(body, 'm_strTopBarVertical'), 'heroes/' + id + '_top');
+    add('top_' + id, image(body, 'm_strIconHeroCard'), 'heroes/' + id + '_top');
     const signature = [...body.matchAll(/ESlot_Signature_\d = "(\w+)"/g)].map(([, name]) => name.toLowerCase());
     const cooldowns = signature.map((name) => {
       const ability = abilities.get(name) ?? '';
@@ -839,6 +856,7 @@ async function exportIcons(temp) {
   }
 
   const labels = JSON.parse(readFileSync(join(output, 'abilities.json'), 'utf8'));
+  const tiers = {};
   for (const [name, body] of abilities) {
     const art = image(body, 'm_strAbilityImage');
     if (name.startsWith('upgrade_')) {
@@ -846,6 +864,8 @@ async function exportIcons(temp) {
       if (!shop && !labels[name]) continue;
       const group = shop?.match(/^items\/(\w+)\//)?.[1] ?? 'legacy';
       add(name, shop ?? art, 'items/' + group + '/' + name);
+      const tier = body.match(/m_iItemTier = "EModTier_(\d)"/)?.[1];
+      if (tier) tiers[name] = Number(tier);
     } else if (!/^(citadel_)?weapon_/.test(name) && !name.startsWith('item_projectile_test_')) {
       add(name, art, 'abilities/' + name);
     }
@@ -887,8 +907,123 @@ async function exportIcons(temp) {
   for (const [key, target] of Object.entries(index)) if (missing.has(target)) delete index[key];
   writeFileSync(join(output, 'heroes.json'), JSON.stringify(heroes) + '\r\n');
   writeFileSync(resolve(import.meta.dirname, '../src/viewer/iconAssets.json'), JSON.stringify(index) + '\r\n');
+  const base = entries('heroes.vdata').get('hero_base');
+  const numbers = (field) => [...new Set([...base.matchAll(new RegExp(field + ' = (\\d+)', 'g'))].map(([, value]) => Number(value)))];
+  const rules = { tiers, levels: numbers('m_unRequiredGold'), investment: numbers('nGoldThreshold') };
+  writeFileSync(resolve(import.meta.dirname, '../src/viewer/shopRules.json'), JSON.stringify(rules) + '\r\n');
   writeFileSync(resolve(import.meta.dirname, '../src/replay/unitIcons.json'), JSON.stringify(unitIcons) + '\r\n');
   console.log('Wrote', resources.size - missing.size, 'images for', Object.keys(index).length, 'keys. Missing optional variants:', [...missing]);
+}
+
+function exportFonts() {
+  mkdirSync(join(output, 'fonts'), { recursive: true });
+  for (const name of ['valvepulp-bold', 'valveoracle-medium', 'valveoracle-semibold']) {
+    copyFileSync(join(citadel, 'panorama', 'fonts', name + '.ttf'), join(output, 'fonts', name + '.ttf'));
+  }
+}
+
+/** Reads textures of the game by their path under materials/, without the extension. */
+async function effectTextures(temp, paths) {
+  runCli(['--input', assetPackage, '--vpk_filepath', paths.map((path) => `materials/${path}.vtex_c`).join(','), '--decompile', '--output', temp], { quiet: true });
+  // A sprite sheet is written as one file per frame.
+  return paths.map((path) => ['', '_seq0', '_seq0_10'].map((frame) => join(temp, 'materials', `${path}${frame}.png`)).find(existsSync));
+}
+
+async function exportEffects(temp) {
+  mkdirSync(join(output, 'fx'), { recursive: true });
+  const beams = await effectTextures(temp, ['particle/beams/beam_lightning01', 'particle/beam_plasma_06', 'particle/beam_energy_01']);
+  const [red, green, blue] = await Promise.all(beams.map((file) => sharp(file).extractChannel(3).resize(256, 512, { fit: 'fill' }).toBuffer()));
+  await sharp(red).toColourspace('b-w').joinChannel([green, blue]).toColourspace('srgb').webp({ quality: 90 }).toFile(join(output, 'fx', 'beam.webp'));
+
+  const cells = await effectTextures(temp, PARTICLES);
+  const size = 256;
+  const layers = await Promise.all(cells.map(async (file, i) => {
+    const image = sharp(file);
+    // The flame is drawn on black; every other texture keeps its shape in alpha.
+    const mask = (await image.stats()).isOpaque ? image.toColourspace('b-w') : image.extractChannel(3);
+    const inside = await mask.resize(size - 8, size - 8, { fit: 'fill' }).toColourspace('srgb').png().toBuffer();
+    return { input: inside, left: (i % 4) * size + 4, top: Math.floor(i / 4) * size + 4 };
+  }));
+  await sharp({ create: { width: 4 * size, height: 3 * size, channels: 3, background: '#000' } })
+    .composite(layers).webp({ quality: 90 }).toFile(join(output, 'fx', 'particles.webp'));
+  writeFileSync(resolve(import.meta.dirname, '../src/viewer/effectColors.json'), JSON.stringify(effectColors(temp)) + '\r\n');
+}
+
+/** Cells of particles.webp, in the order of SPRITE in src/viewer/sprites.ts. */
+const PARTICLES = [
+  'particle_glow_05', 'glows/glow04', 'particle_flares/particle_flare_004b_mod', 'particle_ring_wavy6',
+  'particle_ring_blur', 'glows/glow_anamorphic01', 'muzzle/muzzle_flash', 'sparks/spark_cone',
+  'sparks/sparks', 'smoke/clouds/cartoon_cloud', 'lanaya/plasma_flame', 'beam_generic_7',
+].map((name) => 'particle/' + name);
+
+const SYSTEM_COLORS = {
+  soul: 'particles/generic/generic_gold_ambient',
+  soul_enemy: 'particles/generic/generic_gold_ambient_enemy',
+  soul_gain: 'particles/generic/gain_gold',
+  dash: 'particles/generic/air_dash',
+};
+
+/** The most vivid color in the particle systems of each ability, and of the tracer and muzzle flash of each weapon. */
+function effectColors(temp) {
+  runCli(['--input', assetPackage, '--vpk_filepath', 'scripts/abilities.vdata_c', '--decompile', '--output', temp], { quiet: true });
+  const systems = (body, field = '') => [...body.matchAll(new RegExp(field + ' = resource_name:"(particles/[^"]+)\\.vpcf"', 'g'))].map(([, path]) => path);
+  const bodies = readFileSync(join(temp, 'scripts', 'abilities.vdata'), 'utf8').split(/^\t(?=\w+ =\s*$)/m).slice(1)
+    .map((body) => [body.match(/^\w+/)[0].toLowerCase(), body]);
+  const own = (path) => !/\/(generic|impact_fx|blood_impact|status_fx|dev)\/|preview|warning|skillshot|_smoke|_dust|debris|refract|darken|aoe/.test(path);
+  const files = new Map();
+  for (let wanted = [...new Set(bodies.flatMap(([, body]) => systems(body)).filter(own).concat(Object.values(SYSTEM_COLORS)))], depth = 0; wanted.length && depth < 4; depth++) {
+    for (let i = 0; i < wanted.length; i += 100) {
+      runCli(['--input', assetPackage, '--vpk_filepath', wanted.slice(i, i + 100).map((path) => path + '.vpcf_c').join(','), '--decompile', '--output', temp], { quiet: true });
+    }
+    const next = new Set();
+    for (const path of wanted) {
+      const file = join(temp, path + '.vpcf');
+      const text = existsSync(file) ? readFileSync(file, 'utf8') : '';
+      const children = [...text.matchAll(/m_ChildRef = resource:"(particles\/[^"]+)\.vpcf"/g)].map(([, child]) => child).filter((child) => own(child) || path.startsWith('particles/generic/'));
+      const colors = [...text.matchAll(/m_(?:ConstantColor|ColorMin|ColorMax|LiteralColor)\s*=\s*\[\s*(\d+),\s*(\d+),\s*(\d+)/g)].map((match) => match.slice(1).map(Number));
+      files.set(path, { children, colors });
+      for (const child of children) next.add(child);
+    }
+    wanted = [...next].filter((path) => !files.has(path));
+  }
+  const chroma = (color) => Math.max(...color) - Math.min(...color);
+  function vivid(roots) {
+    const hues = new Map();
+    const seen = new Set();
+    const visit = (path) => {
+      if (seen.has(path) || !files.has(path)) return;
+      seen.add(path);
+      const { children, colors } = files.get(path);
+      for (const color of colors) {
+        const range = chroma(color);
+        const [r, g, b] = color;
+        // A pure primary is a placeholder that the game tints at run time.
+        if (range < 24 || (range === 255 && r + g + b === 255)) continue;
+        const top = Math.max(r, g, b);
+        const hue = ((top === r ? (g - b) / range : top === g ? 2 + (b - r) / range : 4 + (r - g) / range) + 6) % 6;
+        const bin = Math.round(hue * 2) % 12;
+        const entry = hues.get(bin) ?? { weight: 0, color };
+        entry.weight += range;
+        if (range > chroma(entry.color)) entry.color = color;
+        hues.set(bin, entry);
+      }
+      children.forEach(visit);
+    };
+    roots.forEach(visit);
+    const best = [...hues.values()].sort((a, b) => b.weight - a.weight)[0];
+    return best && '#' + best.color.map((value) => value.toString(16).padStart(2, '0')).join('');
+  }
+  const extra = Object.fromEntries(Object.entries(SYSTEM_COLORS).map(([name, path]) => [name, [vivid([path]), null, null]]));
+  return Object.assign(extra, Object.fromEntries(bodies.flatMap(([name, body]) => {
+    const shot = vivid(systems(body, 'm_szBulletTravelTracerParticle'));
+    const flash = vivid(systems(body, 'm_szMuzzleFlashEffectName'));
+    const words = name.split('_').filter((word) => word.length > 2 && !/^(citadel|ability|upgrade)$/.test(word));
+    const score = (path) => words.filter((word) => basename(path).includes(word)).length;
+    const paths = systems(body);
+    const best = Math.max(0, ...paths.map(score));
+    const color = vivid(paths.filter((path) => score(path) === best));
+    return shot || flash || color ? [[name, [color ?? shot ?? flash, shot ?? null, flash ?? null]]] : [];
+  })));
 }
 
 for (const [part, run] of Object.entries(PARTS)) {

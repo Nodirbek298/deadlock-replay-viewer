@@ -5,7 +5,7 @@ import type { HeroTrack } from '../replay/types.ts';
 import { add, prepareClip, prepareSlide } from './clips.ts';
 import { castMotion, createGestures, signatureMotion } from './combat.ts';
 import { createZiplineGrip } from './zipline.ts';
-import { createLocomotion } from './locomotion.ts';
+import { AGAIN, createLocomotion } from './locomotion.ts';
 
 // Upper-body clips weigh this much against the run or idle under them, which still moves the hips.
 export const OVERLAY_WEIGHT = 4;
@@ -27,6 +27,10 @@ export function heroAnimator(model: THREE.Object3D, clips: THREE.AnimationClip[]
     if (clip.name === 'slide') ({ clip, lift } = prepareSlide(model, clip));
     return [clip.name, mixer.clipAction(clip)];
   }));
+  for (const [name, action] of [...actions]) {
+    // A second dash can start before the first one has faded.
+    if (name.startsWith('dash')) actions.set(name + AGAIN, mixer.clipAction(action.getClip().clone()));
+  }
   const zipline = actions.get('zipline');
   const ride = zipline && createZiplineGrip(model, hero, zipline);
   const gestures = createGestures(model);
@@ -93,6 +97,8 @@ export function heroAnimator(model: THREE.Object3D, clips: THREE.AnimationClip[]
     const released = kind === 'throw' && pose.throw && pose.throw.age >= 0;
     const hold = kind === 'weapon' ? guard : Math.max(windup, channel, guard);
     const reloading = reload * (1 - hold) * (1 - casting) * (1 - punch);
+    // Like the hands, the torso is back from the gun when the reload ends.
+    const tuck = pose.reloadPhase === undefined ? 0 : reloading * THREE.MathUtils.smoothstep(1 - pose.reloadPhase, 0, 0.2);
     const shot = dead ? 0 : (1 - reloading) * (1 - punch) * (1 - guard) * (1 - THREE.MathUtils.smoothstep(sinceShot, 0.045, SHOOT_HOLD));
     add(shoot, shoot?.blendMode === THREE.AdditiveAnimationBlendMode ? shot : shot * OVERLAY_WEIGHT, sinceShot, false);
     if (!dead) {
@@ -114,9 +120,11 @@ export function heroAnimator(model: THREE.Object3D, clips: THREE.AnimationClip[]
       const age = pose.sinceMeleeHit ?? Infinity;
       const direction = pose.hitDirection ?? 0;
       const flinch = dead ? 0 : THREE.MathUtils.smoothstep(age, 0, 0.045) * (1 - THREE.MathUtils.smoothstep(age, 0.045, 0.28));
-      const bend = lean + castLean - recoil + 12 * reloading - 13 * Math.cos(direction) * flinch;
+      // Ease back to the front behind the body, where the shorter way round changes sides.
+      const look = Math.sign(turn) * Math.min(Math.abs(turn), 55, 180 - Math.abs(turn));
+      const bend = lean + castLean - recoil + 12 * tuck - 13 * Math.cos(direction) * flinch;
       angles.set(THREE.MathUtils.degToRad(THREE.MathUtils.clamp(pitch, -55, 55) * 0.75 * (1 - riding) * (1 - body) + bend),
-        THREE.MathUtils.degToRad(THREE.MathUtils.clamp(turn * (1 - riding) * (1 - body) + twist + 15 * reloading, -55, 55)), 0.2 * Math.sin(direction) * flinch - 0.17 * reloading, 'YXZ');
+        THREE.MathUtils.degToRad(THREE.MathUtils.clamp(look * (1 - riding) * (1 - body) + twist + 15 * tuck, -55, 55)), 0.2 * Math.sin(direction) * flinch - 0.17 * tuck, 'YXZ');
       if (dead) angles.set(angles.x * (1 - fall) + 0.35 * Math.sin(collapse * Math.PI), angles.y * (1 - fall), 0.15 * collapse);
       parent.identity();
       center.copy(spine.position);

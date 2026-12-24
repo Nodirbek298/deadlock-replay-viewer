@@ -93,7 +93,7 @@ export async function checkIcons() {
       assert.equal(unit(target), unit(target));
     }
     assert.equal(abilityImage('__proto__', '').src, unknown);
-    assert.equal(heroImage(21, '', 'top').src, heroImage(21).src, 'missing optional top portrait');
+    assert.equal(heroImage(68, '', 'top').src, heroImage(68).src, 'missing optional top portrait');
     const top = heroImage(19, 'Shiv', 'top');
     assert.equal(top.src, 'game/icons/heroes/19_top.webp');
     top.onerror!(new Event('error'));

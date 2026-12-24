@@ -7,7 +7,7 @@ import { CSS2DObject, CSS2DRenderer } from 'three/addons/renderers/CSS2DRenderer
 
 import type { Fight } from '../replay/fights.ts';
 import { applyCameraLag, cameraAt, verticalFov } from '../replay/zoom.ts';
-import { heroTimeline, lastAtOrBefore, ziplineTeams } from '../replay/timeline.ts';
+import { heroTimeline, lastAtOrBefore, ultimateAt, ziplineTeams } from '../replay/timeline.ts';
 import { createHeroModel, createObjectiveModel, grounded, HERO_ORDER, load, objectiveUrl, trooperUrl, XRAY_ORDER } from './heroModel.ts';
 import type { HeroModel, ObjectiveModel } from './heroModel.ts';
 import { createDamageOverlay } from './damage.ts';
@@ -21,6 +21,7 @@ import { createShots } from './shots.ts';
 import { createSnowfall } from './snow.ts';
 import { createTimeWalls } from './timeWalls.ts';
 import { createTroopers } from './troopers.ts';
+import { createBeamMaterial } from './zipline.ts';
 import { createVitals, type Nameplate } from './vitals.ts';
 import { MAX_PIXEL_RATIO, ORBIT_FOV, OVERVIEW_HAZE } from './stage.ts';
 import type { Stage } from './stage.ts';
@@ -83,7 +84,7 @@ export function preloadModels() {
 /** Shows a replay on a stage, which it takes over and disposes of with itself. */
 export function createView(container: HTMLElement, stage: Stage, replay: Replay, fights: Fight[], onSelect: (hero: number) => void,
   requestDraw: () => void, upperPanels: HTMLElement[], lowerPanels: HTMLElement[]) {
-  const { renderer, scene, camera, composer, bloom, fog, world, streetLamps, orbitFocus, orbitDrop, shoulderCut } = stage;
+  const { renderer, scene, camera, composer, bloom, fog, world, orbitFocus, orbitDrop, shoulderCut } = stage;
   let frame = 0;
   const labelRenderer = new CSS2DRenderer();
   labelRenderer.domElement.className = 'labels';
@@ -115,12 +116,14 @@ export function createView(container: HTMLElement, stage: Stage, replay: Replay,
   const cableColor = new THREE.Color();
   let cableTeams: number[];
   let cableSide: Team | undefined;
-  const cableMaterial = new LineMaterial({ vertexColors: true, linewidth: 3 });
+  const cableAlong = new Float32Array(spans.length * CABLE_STEPS * 2);
+  const beamMaterial = createBeamMaterial();
   // A faint copy shows where cables run behind buildings and trees.
   const hiddenCableMaterial = new LineMaterial({ vertexColors: true, linewidth: 2, transparent: true, opacity: 0.3, depthTest: false });
   const cableGeometry = new LineSegmentsGeometry().setPositions(cablePositions).setColors(cableColors);
   const hiddenCables = new LineSegments2(cableGeometry, hiddenCableMaterial);
-  const cables = new LineSegments2(cableGeometry, cableMaterial);
+  cableGeometry.setAttribute('instanceAlong', new THREE.InstancedBufferAttribute(cableAlong, 2));
+  const cables = new THREE.Mesh(cableGeometry, beamMaterial);
   cables.frustumCulled = hiddenCables.frustumCulled = false;
   world.add(cables, hiddenCables);
 
@@ -138,11 +141,18 @@ export function createView(container: HTMLElement, stage: Stage, replay: Replay,
       cableColor.set(team < 0 ? '#9a9a9a' : teamColor(team));
       if (side !== undefined && side !== team) cableColor.multiplyScalar(0.11);
       for (let j = 0; j < span.length; j += 3) cableColor.toArray(cableColors, offset + j);
+      for (let j = 0, along = 0; j < span.length; j += 6) {
+        const k = (offset + j) / 3;
+        cableAlong[k] = along;
+        along += Math.hypot(span[j + 3] - span[j], span[j + 4] - span[j + 1], span[j + 5] - span[j + 2]);
+        cableAlong[k + 1] = along;
+      }
       offset += span.length;
     }
     cableGeometry.instanceCount = offset / 6;
     cableGeometry.attributes.instanceStart.needsUpdate = true;
     cableGeometry.attributes.instanceColorStart.needsUpdate = true;
+    cableGeometry.attributes.instanceAlong.needsUpdate = true;
   }
 
   const objectiveGeometry = new THREE.BoxGeometry(220, 220, 380).translate(0, 0, 190);
@@ -224,14 +234,12 @@ export function createView(container: HTMLElement, stage: Stage, replay: Replay,
     element.setAttribute('aria-label', 'Watch ' + hero.hero);
     element.style.setProperty('--team', teamColor(hero.team));
     const name = document.createElement('b');
-    name.textContent = hero.hero;
-    const player = document.createElement('span');
-    player.textContent = hero.player;
-    const vitals = createVitals(hero.heroId);
+    name.textContent = hero.player || hero.hero;
+    const vitals = createVitals();
     const cast = document.createElement('em');
     cast.className = 'cast';
     cast.hidden = true;
-    element.append(cast, name, player, vitals.element);
+    element.append(cast, name, vitals.element);
     element.addEventListener('click', () => onSelect(index));
 
     const label = new CSS2DObject(element);
@@ -242,7 +250,7 @@ export function createView(container: HTMLElement, stage: Stage, replay: Replay,
 
     const timeline = heroTimeline(replay, index);
     const entry = { hero, group, ring, xrayMaterial, label, element, vitals, cast, timeline, shownCast: '', model: null as HeroModel | null };
-    createHeroModel(hero, replay.ticksPerSample / replay.tickRate, HERO_SCALE, xrayMaterial, streetLamps).then((model) => {
+    createHeroModel(hero, replay.ticksPerSample / replay.tickRate, HERO_SCALE, xrayMaterial).then((model) => {
       if (!model || disposed) return;
       capsule.visible = false;
       group.add(model.object);
@@ -301,7 +309,7 @@ export function createView(container: HTMLElement, stage: Stage, replay: Replay,
     damageCanvas.height = clientHeight * scale;
     damage.setTransform(scale, 0, 0, scale, 0, 0);
     hits.material.resolution.set(clientWidth, clientHeight);
-    cableMaterial.resolution.set(clientWidth, clientHeight);
+    beamMaterial.uniforms.pixels.value = clientHeight;
     hiddenCableMaterial.resolution.set(clientWidth, clientHeight);
     shots.setResolution(clientWidth, clientHeight);
     requestDraw();
@@ -361,7 +369,6 @@ export function createView(container: HTMLElement, stage: Stage, replay: Replay,
       hero.xrayMaterial.visible = overlays && (!close || index !== followed);
     });
     hiddenCables.visible = overlays && !close;
-    cableMaterial.color.setScalar(close ? 3.5 : 1);
     hits.material.linewidth = close ? 1.25 : 2.5;
     bloom.enabled = close;
     camera.zoom = 1;
@@ -408,7 +415,8 @@ export function createView(container: HTMLElement, stage: Stage, replay: Replay,
         label.visible = overlays && alive;
         group.position.set(state.x, state.y, state.z);
         group.rotation.z = THREE.MathUtils.degToRad(state.bodyYaw);
-        vitals.update(state);
+        const ultimate = ultimateAt(entry.hero, tick);
+        vitals.update(state, !!ultimate?.trained && !ultimate.remaining);
 
         const shown = cast && tick - cast.tick < CAST_SECONDS * replay.tickRate ? labelFor(cast.ability) : '';
         if (shown !== entry.shownCast) {
@@ -488,6 +496,7 @@ export function createView(container: HTMLElement, stage: Stage, replay: Replay,
       hits.update(tick, CHEST_HEIGHT * scale);
       shots.update(tick, followed, camera);
       updateTimeWalls(tick);
+      beamMaterial.uniforms.seconds.value = seconds;
       updateCables(tick, close ? heroes[followed].hero.team : undefined);
       updateDashTrails(tick);
       updateModifiers(tick);

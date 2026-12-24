@@ -1,5 +1,4 @@
 import type { HeroState } from '../replay/sample.ts';
-import { heroImage } from './icons.ts';
 
 export const formatSouls = (souls: number) => (souls < 1000 ? String(souls) : `${(souls / 1000).toFixed(1)}k`);
 
@@ -50,29 +49,26 @@ export function stackNameplates(boxes: Nameplate[], above: DOMRectReadOnly[] = [
   }
 }
 
-/** Health bar with health and souls beside it, for the roster and the hero labels. */
-export function createVitals(heroId: number) {
+/** The ultimate's badge and the health bar over a hero, with a notch at every 250 health. */
+export function createVitals() {
   const element = document.createElement('span');
   element.className = 'vitals';
-  element.appendChild(heroImage(heroId));
+  const ultimate = element.appendChild(document.createElement('i'));
   const bar = element.appendChild(document.createElement('i'));
   bar.className = 'hp';
   const fill = bar.appendChild(document.createElement('i'));
-  const health = element.appendChild(document.createElement('small'));
-  health.className = 'health';
-  const souls = element.appendChild(document.createElement('small'));
-  souls.className = 'souls';
   let shown = '';
 
   return {
     element,
-    update({ health: hp, maxHealth, souls: earned }: HeroState) {
-      const key = `${hp}/${maxHealth}/${earned}`;
+    update({ health, maxHealth }: HeroState, ready: boolean) {
+      const key = `${health}/${maxHealth}/${ready}`;
       if (key === shown) return;
       shown = key;
-      fill.style.width = `${(100 * hp) / Math.max(maxHealth, hp, 1)}%`;
-      health.textContent = hp ? String(hp) : '';
-      souls.textContent = formatSouls(earned);
+      const full = Math.max(maxHealth, health, 1);
+      ultimate.className = ready ? 'ult ready' : 'ult';
+      fill.style.width = `${(100 * health) / full}%`;
+      bar.style.setProperty('--notch', `${25000 / full}%`);
     },
   };
 }

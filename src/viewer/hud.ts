@@ -9,7 +9,7 @@ import { RELOAD, ZIPLINE } from '../replay/types.ts';
 import type { ActiveEffect, Cooldown, HeroTrack, ItemTransaction, Replay } from '../replay/types.ts';
 import { damageTaken, reduction } from './damage.ts';
 import type { DamagePeriod, DamageSource } from './damage.ts';
-import { abilityImage, damageImage, heroImage } from './icons.ts';
+import { abilityImage, damageImage, heroImage, mapImage } from './icons.ts';
 import { effectLabel, killDescription, labelFor, labelsReady, transactionLabel } from './labels.ts';
 import { teamColor } from './scene.ts';
 import { formatSouls } from './vitals.ts';
@@ -183,14 +183,16 @@ export function createHud(root: HTMLElement, replay: Replay, onSelect: (hero: nu
     const gauge = gauges[index];
     gauge.hidden = value === undefined;
     if (value === undefined) return;
-    if (gauge.textContent !== value) gauge.textContent = value;
+    if (gauge.textContent !== value) {
+      gauge.textContent = value;
+      gauge.style.setProperty('--digits', String(value.length));
+    }
     if (gauge.title === title) return;
     gauge.dataset.unit = unit;
     gauge.title = title;
     gauge.setAttribute('aria-label', title);
   }
-  const inventoryCount = el('output', 'inventory-count');
-  resources.append(level, souls, inventoryCount, stamina, ammo, boost);
+  resources.append(level, souls, stamina, ammo, boost);
   let orders: ItemTransaction[] = [];
   let lastSlots: number | undefined;
   let lastItems: string[] | undefined;
@@ -227,20 +229,19 @@ export function createHud(root: HTMLElement, replay: Replay, onSelect: (hero: nu
     button.onclick = () => onSpectate(action);
     controls.append(button);
   }
-  const timers = el('details', 'timers');
-  timers.open = true;
-  timers.append(el('summary', '', 'Map Timers'));
+  const timers = el('div', 'timers');
   const opening = replay.mapSpawns ?? { snacks: 180, crates: 180, bridge: 300, tunnelCrates: 300 };
   const bridges = replay.pickups?.filter(p => p.kind === 'bridge') ?? [];
   const firstSnack = replay.pickups?.find(p => p.kind === 'snack' && p.states.length)?.states[0].tick;
   const spawns = [
-    [replay.camps?.length ? 'camp' : 120, 'Next Camp'], ['snacks', 'Healing Snacks'], [opening.crates, 'Crates & Statues'],
-    ['bridge', 'Bridge Buffs'], [opening.tunnelCrates, 'Tunnel Crates'], ['boss', 'Mid Boss'],
+    [replay.camps?.length ? 'camp' : 120, 'Camps', 'camp_small'], [opening.crates, 'Crates & Statues', 'crate'],
+    ['snacks', 'Healing Snacks', 'health'], ['bridge', 'Bridge Buffs', 'bridge'],
+    [opening.tunnelCrates, 'Tunnel Crates', 'crate'], ['boss', 'Mid Boss', 'midboss'],
   ] as const;
-  const countdowns = spawns.map(([at, label]) => {
+  const countdowns = spawns.map(([at, label, icon]) => {
     const row = el('div');
     const time = el('time');
-    row.append(time, label);
+    row.append(time, label, mapImage(icon));
     timers.append(row);
     return { at, row, time };
   });
@@ -542,8 +543,8 @@ export function createHud(root: HTMLElement, replay: Replay, onSelect: (hero: nu
       level.textContent = String(current?.level ?? '');
       const bonus = current?.investment;
       if (bonus) {
-        readout(0, '+' + bonus.weapon, 'SHOP', 'Weapon bonus from shop investment');
-        readout(1, '+' + bonus.spirit, 'SHOP', 'Spirit bonus from shop investment');
+        readout(0, String(bonus.weapon), '%', 'Weapon bonus from shop investment');
+        readout(1, String(bonus.spirit), '', 'Spirit bonus from shop investment');
       } else {
         readout(0, limit ? String(limit) : undefined, 'MAG', 'Magazine capacity');
         readout(1, current?.regen?.toFixed(1), 'HP/S', 'Health regeneration per second');
@@ -552,10 +553,9 @@ export function createHud(root: HTMLElement, replay: Replay, onSelect: (hero: nu
         ? 'Maximum health · Vitality bonus from shop investment +' + bonus.vitality : 'Maximum health');
       const available = current?.abilityPoints;
       points.hidden = available === undefined;
-      const text = available === undefined ? '' : available + ' AP';
+      const text = available === undefined ? '' : String(available);
       if (points.textContent !== text) points.textContent = text;
       inventory.hidden = !current;
-      inventoryCount.hidden = current?.inventorySlots === undefined;
       if (current && current.items !== lastItems) {
         lastItems = current.items;
         lastSlots = undefined;
@@ -583,9 +583,7 @@ export function createHud(root: HTMLElement, replay: Replay, onSelect: (hero: nu
       if (current && current.inventorySlots !== lastSlots) {
         lastSlots = current.inventorySlots;
         const open = Math.max(lastSlots ?? 12, current.items.length);
-        inventoryCount.textContent = current.items.length + '/' + open;
-        inventoryCount.title = current.items.length + ' equipped items, ' + open + ' slots unlocked';
-        inventoryCount.setAttribute('aria-label', inventoryCount.title);
+        inventory.setAttribute('aria-label', 'Equipped items: ' + current.items.length + ' of ' + open + ' unlocked slots');
         for (let i = 0; i < inventory.children.length; i++) {
           inventory.children[i].classList.toggle('unavailable', i >= open);
         }

@@ -219,12 +219,17 @@ body:not([data-state='loading']) #progress {
   gap: 6px;
 }
 
-.vitals img {
-  width: 18px;
-  height: 18px;
-  border-radius: 50%;
-  background: #13120f;
-  border: 1px solid var(--team);
+.vitals .ult {
+  flex: none;
+  width: 1.5em;
+  aspect-ratio: 1;
+  margin-right: -0.2em;
+  z-index: 1;
+  background: url('/game/icons/hud/ultimate_off.webp') center / contain;
+}
+
+.vitals .ult.ready {
+  background-image: url('/game/icons/hud/ultimate.webp');
 }
 
 body[data-camera='shoulder'] .label {
@@ -250,17 +255,11 @@ body[data-camera='shoulder'] .label[data-detail='near'] .hp {
   height: max(10px, 20 * var(--u));
 }
 
-body[data-camera='shoulder'] .label[data-detail='near'] .vitals img {
-  width: max(20px, 36 * var(--u));
-  height: auto;
-  aspect-ratio: 1;
-}
-
 body[data-camera='shoulder'] .label:is([data-detail='far'], [data-detail='covered']):not(:hover, :focus-visible) :is(b, .cast) {
   display: none;
 }
 
-body[data-camera='shoulder'] .label[data-detail='far']:not(:hover, :focus-visible) .vitals img,
+body[data-camera='shoulder'] .label[data-detail='far']:not(:hover, :focus-visible) .vitals .ult,
 body[data-camera='shoulder'] .label[data-detail='covered']:not(:hover, :focus-visible) .hp {
   display: none;
 }
@@ -269,25 +268,8 @@ body[data-camera='shoulder'] .label[data-detail='covered']:not(:hover, :focus-vi
   opacity: 0.65;
 }
 
-body[data-camera='shoulder'] .label b {
-  color: var(--team);
-}
-
 .vitals .hp {
   flex: 1;
-}
-
-.vitals small {
-  font-size: 10px;
-  font-variant-numeric: tabular-nums;
-}
-
-.vitals .health {
-  color: #8fe398;
-}
-
-.vitals .souls {
-  color: #7fd8d0;
 }
 
 /* Over heroes' heads, as in the game: name and a team-colored health bar. */
@@ -312,12 +294,7 @@ body[data-camera='shoulder'] .label b {
 }
 
 .label b {
-  color: #fff;
-}
-
-.label > span:not(.vitals),
-.label .vitals small {
-  display: none;
+  color: #ffefd3;
 }
 
 .label .cast {
@@ -333,13 +310,20 @@ body[data-camera='shoulder'] .label b {
   flex: none;
   width: 64px;
   height: 6px;
-  border: 1px solid rgb(0 0 0 / 0.8);
-  border-radius: 1px;
-  background: rgb(0 0 0 / 0.55);
+  position: relative;
+  background: color-mix(in srgb, var(--team) 45%, #000);
+  clip-path: polygon(0 38%, 100% 0, 100% 100%, 0 100%);
 }
 
 .label .hp > i {
-  background: linear-gradient(var(--team), color-mix(in srgb, var(--team) 70%, #000));
+  background: var(--team);
+}
+
+.label .hp::after {
+  content: '';
+  position: absolute;
+  inset: 40% 0 0;
+  background: linear-gradient(90deg, #0000 calc(100% - 2px), #0009 0) left / var(--notch) 100%;
 }
 
 .label.selected b {
@@ -852,7 +836,7 @@ body:not([data-state='ready'][data-camera='shoulder']) #crosshair {
   pointer-events: auto;
 }
 
-.incoming summary, .timers summary {
+.incoming summary {
   cursor: pointer;
   list-style: none;
 }
@@ -1033,9 +1017,10 @@ body:not([data-state='ready'][data-camera='shoulder']) #crosshair {
   cursor: pointer;
   width: var(--map-size);
   height: var(--map-size);
+  border: calc(var(--map-size) * 0.05) solid transparent;
   border-radius: 50%;
-  background: #080b0b;
-  box-shadow: 0 0 0 2px #040507, 0 3px 13px #0007;
+  --plate: url('/game/icons/map/plate.webp') center / contain border-box;
+  background: var(--plate), var(--plate), var(--plate);
 }
 
 #map-view {
@@ -1071,7 +1056,8 @@ body[data-map] #minimap {
   top: calc(50% - var(--transport-height) / 2 + 28px);
   right: 50%;
   translate: 50% -50%;
-  box-shadow: 0 0 0 2px #796e5d, 0 0 0 200vmax #07090ad9;
+  background-color: #07090ad9;
+  box-shadow: 0 0 0 200vmax #07090ad9;
 }
 
 body[data-map] #map-view {
@@ -1084,7 +1070,7 @@ body[data-map] #crosshair {
   display: none;
 }
 
-body[data-map] #hud :is(button, .ability, .item, .inventory-count, .timers, .incoming, .boost, .souls, .readouts output) {
+body[data-map] #hud :is(button, .ability, .item, .timers, .incoming, .boost, .souls, .readouts output) {
   pointer-events: none;
 }
 
@@ -1092,7 +1078,8 @@ body[data-map] #hud :is(button, .ability, .item, .inventory-count, .timers, .inc
   position: absolute;
   bottom: calc(var(--transport-height) + 1.12vh);
   right: calc(var(--map-size) + clamp(24px, 6.4vw, 140px));
-  width: max(137px, 11vw);
+  width: max-content;
+  min-width: max(137px, 11vw);
   padding: 0.38em 0.7em;
   background: #0a0909ab;
   border: 1px solid #d8c59b45;
@@ -1105,27 +1092,24 @@ body[data-map] #hud :is(button, .ability, .item, .inventory-count, .timers, .inc
   pointer-events: auto;
 }
 
-.timers summary {
-  color: #dac49b;
-  font-size: 0.95em;
-  text-align: right;
-  padding: 0.36em 0;
-}
-
 .timers div {
+  white-space: nowrap;
   display: flex;
   align-items: center;
-  justify-content: space-between;
+  gap: 0.5em;
   padding: 0.49em 0;
-  border-bottom: 1px solid #d5c59c78;
+  border-bottom: 1px solid var(--team);
 }
 
 .timers time {
   font-size: 1.18em;
+  margin-right: auto;
 }
 
-.timers div:first-of-type {
-  border-color: var(--team);
+.timers img {
+  width: 1.5em;
+  height: 1.5em;
+  object-fit: contain;
 }
 
 .stats {
@@ -1280,8 +1264,9 @@ body[data-map] #hud :is(button, .ability, .item, .inventory-count, .timers, .inc
 .readouts output::after {
   content: attr(data-unit);
   position: absolute;
-  top: 100%;
-  justify-self: center;
+  left: 50%;
+  bottom: 0.15em;
+  margin-left: calc(var(--digits) * 0.6em + 0.3em);
   color: #ffce92;
   font-size: max(8px, 0.5em);
   letter-spacing: 0.05em;
@@ -1353,19 +1338,6 @@ body[data-map] #hud :is(button, .ability, .item, .inventory-count, .timers, .inc
 
 .inventory .unavailable:nth-child(11) {
   grid-area: 1 / 6;
-}
-
-.inventory-count {
-  color: var(--paper);
-  pointer-events: auto;
-  margin-left: auto;
-  font-size: max(10px, 14 * var(--u));
-}
-
-.inventory-count::after {
-  content: ' ITEMS';
-  font-size: 0.75em;
-  color: #c6bda9;
 }
 
 .inventory .item {
@@ -1561,6 +1533,17 @@ body:has(.ammo.reloading:not([hidden])) #crosshair {
   font-weight: 900;
   color: #80f6b6;
   text-shadow: var(--shadow);
+}
+
+.ability-points::before {
+  content: '';
+  display: inline-block;
+  width: 0.9em;
+  height: 0.9em;
+  margin-right: 0.2em;
+  vertical-align: -0.1em;
+  background: currentColor;
+  mask: url('/game/icons/hud/points.webp') center / contain no-repeat;
 }
 
 .ability {

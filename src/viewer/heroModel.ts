@@ -6,7 +6,7 @@ import { clone } from 'three/addons/utils/SkeletonUtils.js';
 
 import { bindCloth, createClothCollision } from '../animation/cloth.ts';
 import { loadAsset } from './assets.ts';
-import { applyLamps } from './lighting.ts';
+import { applyLight } from './lighting.ts';
 import { createEquipment } from './equipment.ts';
 import { heroAnimator, OVERLAY_WEIGHT } from '../animation/animator.ts';
 import { mergeMoves, needsFall, prepareClip, REFERENCE_RIG, sharedClips } from '../animation/clips.ts';
@@ -151,6 +151,7 @@ export async function createObjectiveModel(name: string): Promise<ObjectiveModel
       material.depthWrite = false;
       // The coat uses grain as an opacity mask. Average it before it shimmers into isolated pixels.
       material.onBeforeCompile = (shader) => {
+        applyLight(shader);
         shader.vertexShader = 'varying float cloakFade;\n' + shader.vertexShader.replace('#include <begin_vertex>', `
           #include <begin_vertex>
           cloakFade = smoothstep(-1.0, 0.6, position.y);
@@ -163,6 +164,7 @@ export async function createObjectiveModel(name: string): Promise<ObjectiveModel
         `);
       };
     }
+    if (!cloak) object.material.onBeforeCompile = applyLight;
     object.castShadow = object.receiveShadow = !cloak;
   });
   const mixer = new THREE.AnimationMixer(model);
@@ -278,7 +280,7 @@ export function weaponMuzzle(model: THREE.Object3D, id: number) {
 }
 
 // The spectator renders the followed hero with a narrower lens than the street.
-export function heroLens(lamps?: THREE.IUniform<THREE.Data3DTexture | null>) {
+export function heroLens() {
   const lens = new THREE.Vector3(1, 0, 0);
   let camera: THREE.PerspectiveCamera | undefined;
   return {
@@ -302,7 +304,7 @@ export function heroLens(lamps?: THREE.IUniform<THREE.Data3DTexture | null>) {
       return point.unproject(camera);
     },
     compile(shader: THREE.WebGLProgramParametersWithUniforms) {
-      if (lamps) applyLamps(shader, lamps, 0.22);
+      applyLight(shader);
       shader.uniforms.heroLens = { value: lens };
       shader.vertexShader = 'uniform vec3 heroLens;\n' + shader.vertexShader.replace('#include <project_vertex>', `
         #include <project_vertex>
@@ -340,8 +342,7 @@ export async function preloadHero(heroId: number) {
  * A hero's model in Source units, facing +X, with an x-ray copy in `xray` drawn over the map.
  * Null when there is no model for the hero.
  */
-export async function createHeroModel(hero: HeroTrack, sampleSeconds: number, scale: number, xray: THREE.Material,
-  lamps: THREE.IUniform<THREE.Data3DTexture | null>): Promise<HeroModel | null> {
+export async function createHeroModel(hero: HeroTrack, sampleSeconds: number, scale: number, xray: THREE.Material): Promise<HeroModel | null> {
   const gltf = await load(`game/heroes/${hero.heroId}.glb`);
   if (!gltf) return null;
 
@@ -352,7 +353,7 @@ export async function createHeroModel(hero: HeroTrack, sampleSeconds: number, sc
   const bounds = fitBounds(model, HERO_SLACK);
   const equipment = createEquipment(model);
   const collide = createClothCollision(model);
-  const lens = heroLens(lamps);
+  const lens = heroLens();
   const grip = hero.ziplineOffset && new THREE.Vector3(...hero.ziplineOffset);
   const support = new THREE.Vector3();
   for (const object of meshes) {
@@ -420,6 +421,7 @@ export function createTrooperModel(gltf: GLTF): TrooperModel {
     const material = (mesh.material as THREE.Material).clone();
     material.opacity = 1;
     material.alphaHash = true;
+    material.onBeforeCompile = applyLight;
     mesh.material = material;
     return material;
   });

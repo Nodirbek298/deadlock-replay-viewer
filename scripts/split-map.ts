@@ -2,8 +2,8 @@ import draco3d from 'draco3dgltf';
 
 // Share of the map's surface in the first part: the streets and buildings, in under half of the bytes.
 const FIRST = 0.85;
-// The viewer works out the street lighting and the season from the first part.
-const NEEDED_FIRST = /lamp|illum|winter_christmas_tree/;
+// The viewer works out the season from the first part.
+const NEEDED_FIRST = /winter_christmas_tree/;
 
 export function readGlb(glb: Buffer) {
   const length = glb.readUInt32LE(12);

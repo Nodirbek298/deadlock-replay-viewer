@@ -93,7 +93,7 @@ export function checkHits() {
   const draw = createDamageOverlay(battle, ctx, world, camera, () => '#fff');
   for (const tick of [9, 1, 9]) {
     draw(tick, 0, 64);
-    assert.deepEqual(overlay, tick === 1 ? [] : ['bar34', 'bar16', '63', '+$28', 'hit']);
+    assert.deepEqual(overlay, tick === 1 ? [] : ['bar34', 'bar16', '63', '28', 'hit']);
   }
   draw(9, -1, 64);
   assert.deepEqual(overlay, ['63', '63'], 'free camera has no personal hit marker or reward');
@@ -184,8 +184,8 @@ export function checkHits() {
   assert.deepEqual(overlay, ['hit'], 'a melee strike does not pay souls early');
   for (const tick of [9, 13, 74, 77, 9]) {
     rewards(tick, 0, 64);
-    assert.deepEqual(overlay, tick === 9 ? ['Deny +$28', '+$56', 'hit'] : tick === 13 ? ['+$168', 'Deny +$28', 'hit']
-      : tick === 74 ? ['+$168'] : [], 'sum only recorded payouts through this tick and keep denies separate');
+    assert.deepEqual(overlay, tick === 9 ? ['Deny 28', '56', 'hit'] : tick === 13 ? ['168', 'Deny 28', 'hit']
+      : tick === 74 ? ['168'] : [], 'sum only recorded payouts through this tick and keep denies separate');
   }
 
   const shield = { ...hit, damage: 0, amount: 33, shield: 92, shieldMax: 125 };
@@ -257,7 +257,9 @@ export function checkHits() {
     else {
       assert.ok(overlay.includes(tick === 3 ? '62' : '84'), 'only count damage through the current tick');
       assert.ok(overlay.includes('hit'), 'a later damage pulse must not cancel a confirmed hit marker');
-      assert.deepEqual(overlay.filter((text) => text.startsWith('Neutral')), tick === 6 ? [] : [tick === 3 ? 'Neutral 85' : 'Neutral 63']);
+      assert.deepEqual(overlay.filter((text) => text.startsWith('Neutral')), tick === 6 ? [] : ['Neutral']);
+      const [frame, fill] = overlay.filter((text) => text.startsWith('bar')).map((text) => Number(text.slice(3)));
+      if (tick !== 6) assert.ok(Math.abs(fill / (frame - 2) - (tick === 3 ? 85 : 63) / camp.states[0].maxHealth) < 0.01, 'the bar shows the remaining health');
     }
   }
   drawCamp(5, 1, 64);
@@ -298,18 +300,18 @@ export function checkHits() {
   }
   assert.deepEqual(objectiveLabel(1, true), []);
   assert.deepEqual(objectiveLabel(3, false), [], 'the nearby label cannot see through buildings');
-  assert.deepEqual(objectiveLabel(3, true), [['Patron 400', 300, 186]], 'objective damage without a hero hit');
+  assert.deepEqual(objectiveLabel(3, true), [['Patron', 300, 186]], 'objective damage without a hero hit');
   assert.deepEqual(objectiveLabel(6, true), [['Transforming Patron', 300, 236]]);
   assert.ok(!overlay.some(s => s.startsWith('bar')), 'the transition does not advertise 1 HP');
   assert.deepEqual(objectiveLabel(7, true), [['Transforming Patron', 500, 226]], 'the core is centered above its recorded origin');
-  assert.deepEqual(objectiveLabel(8, true), [['Weakened Patron 12000', 500, 226]]);
-  assert.deepEqual(objectiveLabel(12, true), [['Weakened Patron 9000', 500, 226]], 'nearby and targeted draw only once');
-  assert.deepEqual(objectiveLabel(12, false), [['Weakened Patron 9000', 500, 226]], 'recent hits retain their target');
+  assert.deepEqual(objectiveLabel(8, true), [['Weakened Patron', 500, 226]]);
+  assert.deepEqual(objectiveLabel(12, true), [['Weakened Patron', 500, 226]], 'nearby and targeted draw only once');
+  assert.deepEqual(objectiveLabel(12, false), [['Weakened Patron', 500, 226]], 'recent hits retain their target');
   assert.deepEqual(objectiveLabel(76, false), [], 'recent feedback expires');
   assert.deepEqual(objectiveLabel(79, true, -1), [], 'orbit omits shoulder bars');
   assert.equal(objectiveLabel(79, true).length, 1);
   assert.deepEqual(objectiveLabel(80, true), [], 'target lifetime can end before recorded destruction');
-  assert.deepEqual(objectiveLabel(3, true), [['Patron 400', 300, 186]], 'rewind restores the original body');
+  assert.deepEqual(objectiveLabel(3, true), [['Patron', 300, 186]], 'rewind restores the original body');
 
   const npc = { ...camp, handle: 7, until: 6 };
   const drawTargets: number[] = [];
@@ -317,7 +319,8 @@ export function checkHits() {
   class Portrait { naturalWidth = 32; }
   Object.assign(globalThis, { Image: Portrait });
   try {
-    ctx.drawImage = (_icon: CanvasImageSource, x: number) => { drawTargets.push(x); };
+    ctx.fillRect = (x: number) => { drawTargets.push(x); };
+    ctx.drawImage = () => { drawTargets.push(0); };
     const drawNearby = createDamageOverlay({ ...replay, hits: [], neutrals: [npc] }, ctx, world, camera, () => '#fff');
     const visible = (tick: number, clear: boolean, followed = 0) => {
       drawTargets.length = 0;
@@ -326,7 +329,7 @@ export function checkHits() {
     };
     assert.equal(visible(2, true), undefined, 'the neutral has not spawned');
     const start = visible(3, true);
-    assert.equal(visible(4, true), start + 5, 'the icon follows the interpolated target');
+    assert.equal(visible(4, true), start + 5, 'the bar follows the interpolated target');
     assert.equal(visible(4, false), undefined, 'a wall hides untargeted units');
     assert.equal(visible(4, true, -1), undefined, 'orbit stays clear');
     assert.equal(visible(6, true), undefined, 'do not draw a despawned unit');

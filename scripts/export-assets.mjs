@@ -1,7 +1,7 @@
 // Exports the Deadlock map, hero models and ability names from a local install to public/game/ with
 // Source2Viewer-CLI (https://github.com/ValveResourceFormat/ValveResourceFormat).
 //
-//   npm run export-assets -- --game "<Steam>/steamapps/common/Deadlock" --cli <path to Source2Viewer-CLI> [--map dl_midtown] [--only map|heroes|moves|objectives|troopers|abilities|icons] [--hero <hero id>] [--allow-mods]
+//   npm run export-assets -- --game "<Steam>/steamapps/common/Deadlock" --cli <path to Source2Viewer-CLI> [--map dl_midtown] [--only map|light|heroes|moves|objectives|troopers|abilities|icons] [--hero <hero id>] [--allow-mods]
 //
 // As the game ships them, the map is several GiB and each hero hundreds of MiB, so meshes are
 // simplified and textures scaled down.
@@ -14,13 +14,14 @@ import { parseArgs } from 'node:util';
 import { gzipSync } from 'node:zlib';
 
 import { Document, NodeIO } from '@gltf-transform/core';
-import { ALL_EXTENSIONS, EXTTextureWebP, KHRDracoMeshCompression } from '@gltf-transform/extensions';
+import { ALL_EXTENSIONS, EXTTextureWebP, KHRDracoMeshCompression, KHRMaterialsEmissiveStrength } from '@gltf-transform/extensions';
 import { dedup, draco, meshopt, prune, quantize, resample, simplify, weld } from '@gltf-transform/functions';
 import draco3d from 'draco3dgltf';
 import { MeshoptDecoder, MeshoptEncoder, MeshoptSimplifier } from 'meshoptimizer';
 import sharp from 'sharp';
 
 import { HERO_NAMES } from '../src/replay/heroNames.ts';
+import { packLight } from './light.mjs';
 
 const { values: options } = parseArgs({
   options: {
@@ -37,17 +38,9 @@ const { values: options } = parseArgs({
 const KEEP = { x: 11000, y: 12000, zMin: -3000, zMax: 9000 };
 // In Source units (inches).
 const SIMPLIFY_ERROR = 3;
-// Decals, effects, invisible helpers, and the skyline around the map, which hides the action.
-const SKIP = /_agg_overlay_|backdrop|cloud|flame|_fx|particle|tools|nodraw|_mt_|skybox|water_|ghosts_passive/;
-const UNKNOWN = { tint: [0.25, 0.25, 0.25], paint: false };
-const FOLIAGE_MATERIAL = /leaves|foliage|grass|ivy/;
-// Foliage is tinted by painted vertex colors, which the export does not carry:
-// FOLIAGE stands in for an untextured leaf, FOLIAGE_TINT multiplies a grey leaf texture.
-const FOLIAGE = [0.05, 0.12, 0.03];
-const FOLIAGE_TINT = [0.16, 0.36, 0.1];
-// Leaf cards do not simplify; this fraction of them is kept.
-const FOLIAGE_KEPT = 0.5;
-const MAP_TEXTURE = 2048;
+// Effects, invisible helpers, and the skyline around the map, which hides the action.
+const SKIP = /backdrop|cloud|smoke|fog_plane|_fx|particle|tools|nodraw|_mt_|skybox|water_harbor|ghosts_passive|editor_/;
+const MAP_TEXTURE = 1024;
 
 const COMPASS = ['n', 'ne', 'e', 'se', 's', 'sw', 'w', 'nw'];
 // Hero clips the viewer plays, by the name it plays them under.
@@ -136,11 +129,11 @@ const mods = existsSync(addons) ? readdirSync(addons).filter((name) => /^pak\d+_
 if (mods.length && !options['allow-mods']) {
   fail(`Mods are enabled (${mods.join(', ')} in ${addons}) and would end up in the export. Disable them, or pass --allow-mods.`);
 }
-const PARTS = { map: exportMap, heroes: exportHeroes, moves: exportMoves, objectives: exportObjectives, troopers: exportTroopers, abilities: exportAbilityNames, icons: exportIcons };
+const PARTS = { map: exportMap, light: exportLight, heroes: exportHeroes, moves: exportMoves, objectives: exportObjectives, troopers: exportTroopers, abilities: exportAbilityNames, icons: exportIcons };
 if (options.only && !(options.only in PARTS)) fail(`--only takes one of: ${Object.keys(PARTS).join(', ')}.`);
 
 const mapPackage = join(citadel, 'maps', `${options.map}.vpk`);
-if ((!options.only || options.only === 'map') && !existsSync(mapPackage)) {
+if ((!options.only || options.only === 'map' || options.only === 'light') && !existsSync(mapPackage)) {
   const available = readdirSync(join(citadel, 'maps')).filter((name) => name.endsWith('.vpk'));
   fail(`Map "${options.map}" not found. Available: ${available.join(', ') || 'none'}`);
 }
@@ -160,45 +153,109 @@ function runCli(args, { quiet = false } = {}) {
 }
 
 /** A color texture as WebP, at most `size` texels on a side. */
-async function webp(input, size, keepAlpha) {
+async function webp(input, size, keepAlpha, quality = 90, grade) {
   let image = sharp(input);
   // Opaque Source 2 materials leave alpha at 0, and resizing premultiplies by it, so it goes first.
   if (!keepAlpha) {
     const { data, info } = await image.removeAlpha().raw().toBuffer({ resolveWithObject: true });
     image = sharp(data, { raw: info });
   }
-  const buffer = await image.resize(size, size, { fit: 'inside', withoutEnlargement: true }).webp({ quality: 90 }).toBuffer();
-  return new Uint8Array(buffer);
+  image = image.resize(size, size, { fit: 'inside', withoutEnlargement: true });
+  if (grade) image = await graded(image, grade);
+  return new Uint8Array(await image.webp({ quality, alphaQuality: quality }).toBuffer());
 }
 
 // Color textures are sRGB; vertex colors are linear.
 const toLinear = (c) => (c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4);
+const toSrgb = (c) => (c <= 0.0031308 ? c * 12.92 : 1.055 * c ** (1 / 2.4) - 0.055);
+const LINEAR = Float32Array.from({ length: 256 }, (_, i) => toLinear(i / 255));
+
+/** The color correction of the game's materials: contrast around the texture's average, then saturation; and the opacity of overlays. */
+async function graded(image, { contrast, saturation, opacity: [low, high, from, to] }) {
+  const { data, info } = await image.ensureAlpha().raw().toBuffer({ resolveWithObject: true });
+  const average = [0, 0, 0];
+  for (let i = 0; i < data.length; i += 4) for (let k = 0; k < 3; k++) average[k] += LINEAR[data[i + k]] / (data.length / 4);
+  for (let i = 0; i < data.length; i += 4) {
+    const [r, g, b] = [0, 1, 2].map((k) => (LINEAR[data[i + k]] - average[k]) * contrast + average[k]);
+    // Its luminance weights are squared.
+    const gray = 0.0804 * r + 0.9103 * g + 0.0093 * b;
+    [r, g, b].forEach((c, k) => { data[i + k] = 255 * toSrgb(Math.min(1, Math.max(0, gray + (c - gray) * saturation))) + 0.5; });
+    data[i + 3] = 255 * (from + (to - from) * Math.min(1, Math.max(0, (data[i + 3] / 255 - low) / (high - low)))) + 0.5;
+  }
+  return sharp(data, { raw: info });
+}
 
 /** How the map draws a material: its color texture, if any, and a linear tint that multiplies it. */
-async function materialInfo(vmatFile, root, key) {
+async function materialInfo(vmatFile, root) {
   const text = readFileSync(vmatFile, 'utf8');
-  const vector = (name) => text.match(new RegExp(`"${name}"\\s+"\\[([^\\]]+)\\]"`))?.[1].split(/\s+/).map(Number);
-  // Blend materials number their layers; the first layer with a color texture stands for the material, with its own tint.
-  const [, layer = '', texture] = text.match(/"TextureColor(\d*)"\s+"([^"]+\.png)"/) ?? [];
-  let tint = FOLIAGE_MATERIAL.test(key) ? FOLIAGE_TINT : (vector(`g_vColorTint${layer}`) ?? vector('g_vColorTint') ?? [1, 1, 1]).slice(0, 3).map(toLinear);
+  const vector = (name) => text.match(new RegExp(`"${name}"\\s+"\\[?([^\\]"]+)\\]?"`))?.[1].split(/\s+/).map(Number);
+  // Blend materials number their layers. The first that is set, to a texture or a color, stands for the material, with its own tint.
+  const [, layer = '', texture] = text.match(/"TextureColor(\d*)"\s+"(?!\[0\.0 0\.0 0\.0 )([^"]+)"/) ?? [];
+  let tint = (vector(`g_vColorTint${layer || 1}`) ?? vector('g_vColorTint') ?? [1, 1, 1]).slice(0, 3).map(toLinear);
   // A world overlay is blended over the layers in overlay mode, which its average color stands in for.
   const overlay = text.match(/"TextureColorWorldOverlay"\s+"([^"]+\.png)"/)?.[1];
   if (overlay && existsSync(join(root, overlay))) {
     const { channels } = await sharp(join(root, overlay)).stats();
     tint = tint.map((c, k) => c * toLinear(Math.min(1, (2 * channels[k].mean) / 255)));
   }
-  const paint = /"F_PAINT_VERTEX_COLORS"\s+"1"/.test(text);
-  if (texture && existsSync(join(root, texture))) {
+  if (vector(`g_nTextureColorTintMode${layer || 1}`)?.[0] === 2) tint = tint.map((c) => c * 2);
+  const [contrast, saturation, brightness] = vector(`g_vAlbedoContrastSaturationBrightness${layer || 1}`) ?? [1, 1, 1];
+  tint = tint.map((c) => c * brightness);
+  const opacity = [...(vector('g_vColorTranslucencyInputRange') ?? [0, 1]).slice(0, 2), ...(vector('g_vColorTranslucencyOutputRange') ?? [0, 1]).slice(0, 2)];
+  const grade = [contrast, saturation, opacity].join() === '1,1,0,1,0,1' ? undefined : { contrast, saturation, opacity };
+  if (texture?.endsWith('.png') && existsSync(join(root, texture))) {
     const normal = text.match(/"TextureNormal\d*"\s+"([^"]+\.png)"/)?.[1];
     const normalMap = normal && existsSync(join(root, normal)) ? join(root, normal) : null;
-    return { texture: join(root, texture), normalMap, tint, paint, cutout: /"F_(ALPHA_TEST|TRANSLUCENT)"\s+"1"/.test(text) };
+    return { texture: join(root, texture), normalMap, tint, layer, grade };
   }
-  const rgb = vector('TextureColor\\w*')?.slice(0, 3).map(toLinear) ?? (FOLIAGE_MATERIAL.test(key) ? FOLIAGE : null);
-  return rgb && { tint: rgb.map((c, k) => c * tint[k]), paint };
+  return { tint, layer, grade };
+}
+
+/** What only the exported map knows of a material: the textures the vmat names differently, and how it glows and blends. */
+async function exportedInfo(gltf, { name, extras, alphaMode, pbrMetallicRoughness, emissiveTexture, emissiveFactor }, root, layer) {
+  const shader = extras?.vmat?.ShaderName ?? '';
+  const { IntParams: flags = {}, FloatParams: amounts = {} } = extras?.vmat ?? {};
+  // Flat colors come as textures of a single texel.
+  const read = async (slot) => {
+    if (!slot) return {};
+    const file = join(root, decodeURIComponent(gltf.images[gltf.textures[slot.index].source].uri));
+    const { data, info } = await sharp(file).resize(1, 1, { fit: 'fill' }).removeAlpha().raw().toBuffer({ resolveWithObject: true });
+    const { width, height } = await sharp(file).metadata();
+    return width * height > 1 ? { file } : { texel: [0, 1, 2].map((k) => toLinear(data[k % info.channels] / 255)) };
+  };
+  const color = await read(pbrMetallicRoughness?.baseColorTexture);
+  const glow = await read(emissiveTexture);
+  const brightness = (amounts.g_flSelfIllumScale1 ?? amounts.g_flSelfIllumScale ?? 1) * 2 ** (amounts.g_flSelfIllumBrightness1 ?? 0);
+  const glows = emissiveTexture && brightness > 0 && !glow.texel?.every((c) => c < 0.01);
+  return {
+    texture: color.file,
+    texel: color.texel ?? [1, 1, 1],
+    alpha: /overlay/.test(shader) || flags.F_ADDITIVE_BLEND ? 'BLEND' : alphaMode ? 'MASK' : 'OPAQUE',
+    additive: !!flags.F_ADDITIVE_BLEND,
+    // How strongly the vertex colors tint it.
+    paint: /^environment/.test(shader) ? amounts[`g_fVertexColorStrength${layer || 1}`] ?? 1 : flags.F_PAINT_VERTEX_COLORS || flags.F_VERTEX_COLOR ? 1 : 0,
+    glow: glows && {
+      texture: glow.file,
+      color: (emissiveFactor ?? [1, 1, 1]).map((c, k) => c * (glow.texel?.[k] ?? 1)),
+      brightness,
+      // Neon and the like glow in the color of the piece.
+      tinted: (amounts.g_flSelfIllumAlbedoFactor1 ?? amounts.g_flSelfIllumAlbedoFactor ?? 0) > 0.5,
+    },
+    name,
+  };
 }
 
 /** World-geometry meshes are named after their material, e.g. n0_lr0_agg_merge_wood_rough_01_layer_4_fragment1. */
 const materialKey = (meshName) => meshName.match(/^n\d+_lr\d+_agg_(?:merge|prop)_(.+?)_\d+_fragment\d+$/)?.[1];
+
+/** The light the game bakes into the map's air. */
+async function exportLight(temp) {
+  const path = `maps/${options.map}/lightmaps/fog_irradiance_volume.vtex_c`;
+  runCli(['--input', mapPackage, '--vpk_filepath', path, '--output', temp], { quiet: true });
+  const image = await packLight(readFileSync(join(temp, path)));
+  writeFileSync(join(output, 'light.webp'), image);
+  console.log(`Wrote light.webp (${(image.length / 2 ** 20).toFixed(1)} MiB)`);
+}
 
 async function exportMap(temp) {
   // Materials are exported only for their names: world geometry is also named after its material, but placed models are not.
@@ -229,9 +286,12 @@ async function exportMap(temp) {
   const infos = new Map();
   for (const key of keys) {
     const file = vmatFiles.get(key) ?? vmatFiles.get(key.replace(/_layer$/, ''));
-    infos.set(key, file && existsSync(file) ? await materialInfo(file, materialRoot, key) : null);
+    const own = file && existsSync(file) ? await materialInfo(file, materialRoot) : { tint: [1, 1, 1] };
+    const exported = await exportedInfo(gltf, gltf.materials.find(({ name }) => name === key) ?? {}, join(temp, 'maps'), own.layer);
+    // The materials keep the transparency of overlays in a texture of its own.
+    const texture = exported.alpha === 'BLEND' ? exported.texture : own.texture ?? exported.texture;
+    infos.set(key, { ...exported, ...own, texture, tint: texture ? own.tint : own.tint.map((c, k) => c * exported.texel[k]) });
   }
-  const infoFor = (key) => infos.get(key) ?? null;
 
   const buffers = gltf.buffers.map((buffer) => openSync(join(temp, 'maps', buffer.uri), 'r'));
   const TYPES = { 5121: Uint8Array, 5123: Uint16Array, 5125: Uint32Array, 5126: Float32Array };
@@ -257,19 +317,20 @@ async function exportMap(temp) {
   function addPrimitive(meshName, primitive, matrix) {
     const key = keyOf(meshName, primitive);
     if (SKIP.test(meshName) || SKIP.test(key ?? '')) return;
-    const material = infoFor(key) ?? UNKNOWN;
+    const material = infos.get(key);
+    if (!material) return;
     const group = groups.get(key) ?? { material, positions: [], normals: [], uvs: [], colors: [], indices: [], vertexCount: 0 };
     groups.set(key, group);
     const { array: source } = readAccessor(primitive.attributes.POSITION);
-    const textured = material.texture && primitive.attributes.TEXCOORD_0 !== undefined;
+    const textured = (material.texture || material.glow?.texture) && primitive.attributes.TEXCOORD_0 !== undefined;
     const uvSource = textured ? readAccessor(primitive.attributes.TEXCOORD_0).array : null;
     const normalSource = primitive.attributes.NORMAL !== undefined ? readAccessor(primitive.attributes.NORMAL).array : null;
     const indices = primitive.indices !== undefined
       ? readAccessor(primitive.indices).array
       : Uint32Array.from({ length: source.length / 3 }, (_, i) => i);
-    // World geometry carries each placed piece's tint in its vertex colors.
-    const tinted = material.paint || /_agg_/.test(meshName);
-    const vertexColors = tinted && primitive.attributes.COLOR_0 !== undefined ? readAccessor(primitive.attributes.COLOR_0) : null;
+    // The tint of this placed piece, on top of what is painted on its vertices.
+    const piece = gltf.materials[primitive.material]?.pbrMetallicRoughness?.baseColorFactor ?? [1, 1, 1];
+    const vertexColors = material.paint && primitive.attributes.COLOR_0 !== undefined ? readAccessor(primitive.attributes.COLOR_0) : null;
 
     // The simplifier keeps UV seams intact on its own, as long as seam vertices share a position.
     const remap = new Map(), welded = new Map();
@@ -301,12 +362,11 @@ async function exportMap(temp) {
           normals.push(...n);
           uvs.push(...uv);
           const rgb = vertexColors?.array.subarray(v * vertexColors.size, v * vertexColors.size + 3);
-          // Black marks a piece placed without a tint.
-          const painted = rgb && rgb.some((value) => value > 0);
+          // Black marks a piece without paint.
+          const painted = rgb?.some((value) => value > 0);
           for (let k = 0; k < 3; k++) {
-            const value = rgb?.[k];
-            const paint = !painted ? 1 : vertexColors.array instanceof Uint8Array ? toLinear(value / 255) : value;
-            colors.push(material.tint[k] * paint);
+            const value = !painted ? 1 : rgb instanceof Uint8Array ? toLinear(rgb[k] / 255) : rgb[k];
+            colors.push(material.tint[k] * piece[k] * (1 + (value - 1) * material.paint));
           }
         }
         remap.set(v, r);
@@ -318,21 +378,18 @@ async function exportMap(temp) {
       const [x, y, z] = [positions[v * 3], positions[v * 3 + 1], positions[v * 3 + 2]];
       return Math.abs(x) <= KEEP.x && Math.abs(y) <= KEEP.y && z > KEEP.zMin && z < KEEP.zMax;
     };
-    // Leaf cards are quads, two triangles each, so thin them a quad at a time;
-    // stepping by the golden ratio spreads the kept ones evenly for any fraction.
-    const thin = FOLIAGE_MATERIAL.test(meshName);
     const kept = [];
     for (let i = 0; i < local.length; i += 3) {
-      if (thin && ((Math.floor(i / 6) * 0.618034) % 1) >= FOLIAGE_KEPT) continue;
       if (inside(local[i]) && inside(local[i + 1]) && inside(local[i + 2])) kept.push(local[i], local[i + 1], local[i + 2]);
     }
     if (!kept.length) return;
 
-    const [simplified] = MeshoptSimplifier.simplify(
+    // Decals lie on their wall, and leaf cards do not simplify.
+    const [simplified] = material.alpha !== 'OPAQUE' ? [kept] : MeshoptSimplifier.simplify(
       Uint32Array.from(kept), Float32Array.from(positions), 3, 0, SIMPLIFY_ERROR, ['ErrorAbsolute', 'Prune'],
     );
     const used = new Map();
-    group.indices.push(simplified.map((v) => {
+    group.indices.push(Uint32Array.from(simplified, (v) => {
       let r = used.get(v);
       if (r === undefined) {
         used.set(v, (r = used.size));
@@ -373,12 +430,13 @@ async function exportMap(temp) {
   const buffer = document.createBuffer();
   const accessor = (type, array) => document.createAccessor().setType(type).setArray(array).setBuffer(buffer);
   const mesh = document.createMesh('map');
+  const strengths = document.createExtension(KHRMaterialsEmissiveStrength);
   const textures = new Map();
   let triangles = 0;
   for (const [key, group] of groups) {
     if (!group.vertexCount) continue;
-    const { texture, cutout } = group.material;
-    const material = document.createMaterial(key ?? 'unknown').setMetallicFactor(0).setRoughnessFactor(1);
+    const { texture, normalMap, alpha, additive, glow, grade } = group.material;
+    const material = document.createMaterial(key).setMetallicFactor(0).setRoughnessFactor(1).setAlphaMode(alpha).setDoubleSided(alpha === 'MASK');
     const indexArray = new Uint32Array(group.indices.reduce((sum, part) => sum + part.length, 0));
     group.indices.reduce((offset, part) => (indexArray.set(part, offset), offset + part.length), 0);
     triangles += indexArray.length / 3;
@@ -388,31 +446,31 @@ async function exportMap(temp) {
       .setAttribute('NORMAL', accessor('VEC3', new Float32Array(group.normals)))
       .setAttribute('COLOR_0', accessor('VEC3', new Float32Array(group.colors)))
       .setIndices(accessor('SCALAR', indexArray));
+    const add = async (file, size, keepAlpha, grade) => {
+      const id = file + JSON.stringify(grade);
+      if (!textures.has(id)) textures.set(id, document.createTexture().setMimeType('image/webp').setImage(await webp(file, size, keepAlpha, 80, grade)));
+      return textures.get(id);
+    };
     if (texture) {
-      if (!textures.has(texture)) {
-        textures.set(texture, document.createTexture().setMimeType('image/webp').setImage(await webp(texture, MAP_TEXTURE, cutout)));
-      }
-      material.setBaseColorTexture(textures.get(texture));
-      const normal = group.material.normalMap;
-      if (normal) {
-        if (!textures.has(normal)) {
-          textures.set(normal, document.createTexture().setMimeType('image/webp').setImage(await webp(normal, 1024, false)));
-        }
-        material.setNormalTexture(textures.get(normal));
-      }
-      if (cutout) material.setAlphaMode('MASK').setDoubleSided(true);
-      primitive.setAttribute('TEXCOORD_0', accessor('VEC2', new Float32Array(group.uvs)));
+      material.setBaseColorTexture(await add(texture, MAP_TEXTURE, alpha !== 'OPAQUE', grade));
+      if (normalMap && alpha !== 'BLEND') material.setNormalTexture(await add(normalMap, 512, false));
     }
+    if (glow) {
+      material.setEmissiveFactor(glow.color).setExtension('KHR_materials_emissive_strength', strengths.createEmissiveStrength().setEmissiveStrength(glow.brightness));
+      if (glow.texture) material.setEmissiveTexture(await add(glow.texture, 1024, false));
+    }
+    if (additive || glow?.tinted) material.setExtras({ additive, tintedGlow: !!glow?.tinted });
+    if (texture || glow?.texture) primitive.setAttribute('TEXCOORD_0', accessor('VEC2', new Float32Array(group.uvs)));
     mesh.addPrimitive(primitive);
   }
   document.createScene().addChild(document.createNode('map').setMesh(mesh));
   document.createExtension(KHRDracoMeshCompression).setRequired(true);
   document.createExtension(EXTTextureWebP).setRequired(true);
   // Tiling UVs span many repeats, so they need more bits than the default.
-  await document.transform(weld(), draco({ quantizePosition: 16, quantizeNormal: 10, quantizeColor: 8, quantizeTexcoord: 14 }));
+  await document.transform(weld(), draco({ quantizePosition: 16, quantizeNormal: 8, quantizeColor: 8, quantizeTexcoord: 14 }));
 
   const io = new NodeIO()
-    .registerExtensions([KHRDracoMeshCompression, EXTTextureWebP])
+    .registerExtensions([KHRDracoMeshCompression, EXTTextureWebP, KHRMaterialsEmissiveStrength])
     .registerDependencies({ 'draco3d.encoder': await draco3d.createEncoderModule() });
   mkdirSync(output, { recursive: true });
   const file = join(output, 'map.glb');
@@ -731,10 +789,10 @@ async function exportIcons(temp) {
   const heroes = {};
   const resources = new Map();
   const index = {};
+  const file = (path) => 'panorama/images/' + path.toLowerCase().replace(/\.svg$/, '.vsvg_c').replace(/\.(psd|png)$/, '_$1.vtex_c');
   const add = (key, path, target) => {
     if (!path) return;
-    const file = path.toLowerCase().replace(/\.svg$/, '.vsvg_c').replace(/\.(psd|png)$/, '_$1.vtex_c');
-    const source = 'panorama/images/' + file;
+    const source = file(path);
     if (!resources.has(source)) resources.set(source, target);
     const outputPath = resources.get(source);
     if (key) index[key] = outputPath;
@@ -750,12 +808,19 @@ async function exportIcons(temp) {
     team1: 'hud/core/icon_team1.psd', team2: 'hud/core/icon_team2.psd',
     weapon: 'hud/core/core_weapon_icon.psd', mystic: 'hud/core/core_spirit_icon.psd',
     armor: 'hud/core/core_armor_icon.psd', soul: 'hud/icons/icon_soul.svg',
+    ultimate: 'hud/icons/icon_ultimate_blk.svg', ultimate_off: 'hud/icons/icon_ultimate_off_blk.svg', points: 'hud/levelup_ap_icon.svg',
     arrow: 'hud/kill_feed_arrow.png', death: 'hud/icons/skull.svg', unknown: 'hud/ping/ping_icon_question.svg',
   };
   for (const [name, path] of Object.entries(hud)) add(null, path, 'hud/' + name);
-  add('minimap_shop', 'minimap/minimap_shop.psd', 'hud/shop');
-  add('minimap_snack', 'minimap/health_pad.psd', 'hud/snack');
-  add('minimap_bridge', 'hud/modifiers/icon_powerup.svg', 'hud/bridge');
+  const map = {
+    plan: 'base/minimap_midtown_mid.psd', plate: 'compass_frame.psd', shop: 'minimap_shop.psd', snack: 'health_pad.psd', bridge: 'gold_crate_marker.psd',
+    boss: 'boss_health.psd', boss_fill: 'boss_health_fill.psd', boss_t2: 'boss_health_t2.psd', boss_t2_fill: 'boss_health_fill_t2.psd',
+    patron: 'boss_health_final.psd', patron_fill: 'boss_health_final_fill.psd',
+    patron_core: 'boss_health_final_stage2.psd', patron_core_fill: 'boss_health_final_stage2_fill.psd',
+    camp_small: 'neutral_small.psd', camp_medium: 'neutral_medium.psd', camp_large: 'neutral_large.psd',
+    vault: 'neutral_vault.psd', midboss: 'super_neutral_marker.psd', crate: 'item_crate_spawn.psd', health: 'powerup_health.svg',
+  };
+  const symbols = Object.entries(map).map(([name, path]) => [file('minimap/' + path), 'map/' + name]);
   add('citadel_ability_zip_line', 'hud/zipline_icon.psd', 'hud/zipline');
 
   for (const body of entries('heroes.vdata').values()) {
@@ -794,15 +859,15 @@ async function exportIcons(temp) {
   }
 
   const iconRoot = join(temp, 'icons');
-  const wanted = [...resources.keys()];
+  const wanted = [...new Set([...resources, ...symbols].map(([source]) => source))];
   for (let i = 0; i < wanted.length; i += 100) {
     runCli(['--input', assetPackage, '--vpk_filepath', wanted.slice(i, i + 100).join(','), '--decompile', '--output', iconRoot], { quiet: true });
   }
   const missing = new Set();
-  for (const [source, target] of resources) {
+  for (const [source, target] of [...resources, ...symbols]) {
     const input = join(iconRoot, source.replace(/\.vtex_c$/, '.png').replace(/\.vsvg_c$/, '.svg'));
     if (!existsSync(input)) {
-      if (target.endsWith('_mm') || target.endsWith('_top') || /^hud\/(shop|snack|bridge)$/.test(target)) {
+      if (target.endsWith('_mm') || target.endsWith('_top')) {
         missing.add(target);
         continue;
       }
@@ -812,10 +877,11 @@ async function exportIcons(temp) {
     mkdirSync(join(file, '..'), { recursive: true });
     const svg = input.endsWith('.svg');
     const icon = sharp(input, svg ? { density: 384 } : {});
-    if (source.startsWith('panorama/images/minimap/')) icon.trim();
-    const size = svg ? 128 : 256;
+    const symbol = target.startsWith('map/');
+    if (source.startsWith('panorama/images/minimap/') && !symbol) icon.trim();
+    const size = svg ? 128 : symbol ? 1024 : 256;
     const data = await icon.resize(size, size, { fit: 'inside', withoutEnlargement: true })
-      .webp(svg ? { lossless: true } : { quality: 80 }).toBuffer();
+      .webp(svg ? { lossless: true } : { quality: symbol ? 95 : 80 }).toBuffer();
     writeFileSync(file, data);
   }
   for (const [key, target] of Object.entries(index)) if (missing.has(target)) delete index[key];

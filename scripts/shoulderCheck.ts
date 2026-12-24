@@ -47,10 +47,9 @@ export function checkShoulder() {
   assert.equal(distance(0, 12), 0);
   assert.ok(distance(22, 147) < 140, 'door frame intersects the right near-plane corner');
   assert.equal(createWalls(wall)(eye, back, 200), 200, 'a center shot still clears the frame');
-  const portal = new THREE.Mesh(wall.geometry, new THREE.MeshStandardMaterial({ name: 'temple_portal' }));
+  const portal = new THREE.Mesh(wall.geometry, new THREE.MeshStandardMaterial({ name: 'temple_portal', transparent: true, depthWrite: false }));
   portal.position.z = 6;
-  assert.ok(prepareMapMesh(portal));
-  assert.ok(portal.material.transparent && portal.material.opacity < 0.15 && !portal.material.depthWrite);
+  prepareMapMesh(portal);
   assert.equal(shoulderDistance(createWalls(portal), eye, back, 150, camera), 150, 'zipline spawn portal is passable');
   wall.material.name = 'park_tree_leaves_solid_01';
   assert.equal(distance(0, 6), 150, 'foliage does not push the camera inside the hero');

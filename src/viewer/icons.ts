@@ -39,12 +39,13 @@ export function damageImage(kind: IncomingDamage['kind'], key?: string) {
   return image((key && resource(key)) || damageTypes[kind], '');
 }
 
-export function mapImage(kind: 'shop' | 'bridge' | 'snack', requestDraw?: () => void) {
-  const path = resource('minimap_' + kind);
-  if (!path) return;
-  const icon = image(path, kind);
+export const hudImage = (name: string) => image('hud/' + name, '');
+
+/** A symbol of the game's minimap. */
+export function mapImage(name: string, ready?: () => void) {
+  const icon = image('map/' + name, name);
   icon.onerror = null;
-  if (requestDraw) icon.onload = requestDraw;
+  if (ready) icon.decode().then(ready, () => {});
   return icon;
 }
 

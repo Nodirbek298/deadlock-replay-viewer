@@ -69,6 +69,7 @@ let playback: Playback | undefined;
 let view: ReturnType<typeof createView> | undefined;
 let stage: Stage | undefined;
 let map: Object3D | undefined;
+let mapReading: object | undefined;
 let drawMinimap: ReturnType<typeof createMinimap> | undefined;
 let drawHud: ReturnType<typeof createHud> | undefined;
 let selected = -1;
@@ -86,6 +87,7 @@ function stopWorker() {
 function openStage() {
   if (stage) return stage;
   stage = createStage(viewport);
+  stage.renderer.domElement.addEventListener('webglcontextrestored', readMap);
   if (map) {
     stage.setMap(map);
     stage.prepare();
@@ -94,9 +96,11 @@ function openStage() {
 }
 
 function closeStage() {
+  if (!stage) return;
   if (view) view.dispose();
-  else stage?.dispose();
+  else stage.dispose();
   view = stage = undefined;
+  readMap();
 }
 
 function load(file: File) {
@@ -157,14 +161,21 @@ function start(replay: Replay) {
   requestDraw();
 }
 
-loadMap((loaded) => {
-  map = loaded;
-  if (view) view.setMap(map);
-  else if (stage) {
-    stage.setMap(map);
-    stage.prepare();
-  }
-});
+function readMap() {
+  const reading = mapReading = {};
+  map?.removeFromParent();
+  map = undefined;
+  loadMap((loaded) => {
+    if (reading !== mapReading) return;
+    map = loaded;
+    if (view) view.setMap(map);
+    else if (stage) {
+      stage.setMap(map);
+      stage.prepare();
+    }
+  });
+}
+readMap();
 
 labelsReady.then(() => {
   if (['effect', 'kill', 'shop', 'all'].includes(eventType.value)) buildMarkers();
@@ -373,16 +384,16 @@ function setMapView(open: boolean) {
 function inspectMap(event: PointerEvent) {
   if (!playback || !document.body.hasAttribute('data-map')) return;
   mapPointer = event.type === 'pointerleave' ? undefined : { x: event.offsetX, y: event.offsetY };
-  if (!playback.playing) drawMinimap?.(playback.tick, selected, map?.userData.snow?.image, true, mapPointer);
+  if (!playback.playing) drawMinimap?.(playback.tick, selected, true, mapPointer);
 }
 minimap.addEventListener('pointermove', inspectMap);
 minimap.addEventListener('pointerleave', inspectMap);
 
 minimap.addEventListener('click', (event) => {
   if (!playback) return;
-  const { left, top, width } = minimap.getBoundingClientRect();
-  const index = minimapHeroAt(playback.replay, playback.tick, (event.clientX - left) / width,
-    (event.clientY - top) / width, Math.max(0.04, 9 / width));
+  const width = minimap.clientWidth;
+  const index = minimapHeroAt(playback.replay, playback.tick, event.offsetX / width, event.offsetY / width,
+    Math.max(0.04, 9 / width));
   if (index < 0) setMapView(!document.body.hasAttribute('data-map'));
   else if (index !== selected) select(index);
   else setMapView(false);
@@ -431,7 +442,7 @@ function frame(now: number) {
   else if (volume.valueAsNumber) audio.update(playback, selected, from, view.listener);
   if (!document.body.hasAttribute('data-clean')) {
     updateReview(playback);
-    drawMinimap(tick, selected, map?.userData.snow?.image, document.body.hasAttribute('data-map'), mapPointer);
+    drawMinimap(tick, selected, document.body.hasAttribute('data-map'), mapPointer);
     clock.textContent = `${playback.clockAt(tick)} / ${playback.clockAt(playback.lastTick)}`;
     drawHud?.update(tick, selected);
   }

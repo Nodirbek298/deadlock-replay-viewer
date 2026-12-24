@@ -118,7 +118,6 @@ export function createStage(container: HTMLElement) {
   );
   world.add(placeholder);
 
-  const streetLamps = new THREE.Uniform<THREE.Data3DTexture | null>(null);
   const orbitFocus = new THREE.Vector2();
   const orbitDrop = { value: 0 };
   const shoulderCut = new THREE.Vector2();
@@ -127,7 +126,7 @@ export function createStage(container: HTMLElement) {
   let disposed = false;
 
   const stage = {
-    renderer, scene, camera, composer, bloom, fog, world, streetLamps, orbitFocus, orbitDrop, shoulderCut,
+    renderer, scene, camera, composer, bloom, fog, world, orbitFocus, orbitDrop, shoulderCut,
     walls: null as ReturnType<typeof createWalls> | null,
     snowHeight: null as THREE.DataTexture | null,
 
@@ -161,17 +160,16 @@ export function createStage(container: HTMLElement) {
     setMap(map: THREE.Object3D) {
       if (currentMap) world.remove(currentMap);
       currentMap = map;
-      const { snow, lamps } = map.userData;
-      streetLamps.value = lamps;
+      const { snow } = map.userData;
       stage.snowHeight = snow ?? null;
-      sun.intensity = snow ? 0.53 : 1.45;
+      sun.intensity = 0.12;
       placeholder.visible = false;
       world.add(map);
       // The map never moves, so its matrices are worked out once rather than every frame.
       map.updateWorldMatrix(true, true);
       map.matrixWorldAutoUpdate = false;
-      const cutaway = orbitCutaway(orbitFocus, undefined, snow, lamps, orbitDrop);
-      const propCutaway = orbitCutaway(orbitFocus, shoulderCut, undefined, lamps, orbitDrop);
+      const cutaway = orbitCutaway(orbitFocus, undefined, snow, orbitDrop);
+      const propCutaway = orbitCutaway(orbitFocus, shoulderCut, undefined, orbitDrop);
       map.traverse((object) => {
         if (!(object instanceof THREE.Mesh)) return;
         object.castShadow = object.receiveShadow = object.material.depthWrite;

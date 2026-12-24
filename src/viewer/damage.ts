@@ -5,7 +5,7 @@ import type { HeroState, UnitState } from '../replay/sample.ts';
 import { firstAtOrAfter, lastAtOrBefore, objectiveStatus } from '../replay/timeline.ts';
 import type { Absorption, Heal, Hit, IncomingDamage, Objective, OrbHit, Replay, UnitHit, UnitTarget } from '../replay/types.ts';
 import { hitPosition } from './hits.ts';
-import { unitImages } from './icons.ts';
+import { hudImage, unitImages } from './icons.ts';
 import { stackNameplates, type Nameplate } from './vitals.ts';
 import type { createWalls } from './walls.ts';
 
@@ -161,9 +161,10 @@ export function createDamageOverlay(replay: Replay, ctx: CanvasRenderingContext2
   const screen = new THREE.Vector3();
 
   const bars: (Nameplate & {
-    length: number; team: number; fraction?: number; age: number; text: string; icon?: HTMLImageElement;
+    length: number; team: number; fraction?: number; age: number; text: string;
   })[] = [];
   const iconFor = unitImages(requestDraw);
+  const soul = requestDraw && hudImage('soul');
   const direction = new THREE.Vector3();
 
   function visible(walls: ReturnType<typeof createWalls>, range: number) {
@@ -190,11 +191,9 @@ export function createDamageOverlay(replay: Replay, ctx: CanvasRenderingContext2
     }
     screen.z += target.height * 0.6;
     if (!visible(walls, 1250)) return;
-    const icon = iconFor(target);
-    if (!icon?.naturalWidth) return;
     bars.push({ x: (screen.x + 1) * width / 2, bottom: (1 - screen.y) * height / 2 + 15,
-      width: 32, height: 34, length: 28, team: target.team, fraction: Math.min(1, current.health / current.maxHealth),
-      age: 0, text: '', icon });
+      width: 32, height: 6, length: 28, team: target.team, fraction: Math.min(1, current.health / current.maxHealth),
+      age: 0, text: '' });
   }
 
   function objectiveBar(target: UnitTarget, objective: Objective, tick: number, width: number, height: number,
@@ -209,9 +208,8 @@ export function createDamageOverlay(replay: Replay, ctx: CanvasRenderingContext2
     const nearby = walls && visible(walls, 2200);
     if (!nearby && age === undefined) return;
     screen.set(x, y, z + extent + 20);
-    const text = transforming ? name : name + ' ' + state.health;
-    const fraction = transforming ? undefined : Math.min(1, state.health / state.maxHealth);
-    projectBar(width, height, nearby ? 0 : age!, target.team, fraction, text, requestDraw ? iconFor(target) : undefined);
+        const fraction = transforming ? undefined : Math.min(1, state.health / state.maxHealth);
+    projectBar(width, height, nearby ? 0 : age!, target.team, fraction, name);
   }
 
   function healthBar({ handle, target }: UnitHit, tick: number, age: number, width: number, height: number) {
@@ -238,25 +236,24 @@ export function createDamageOverlay(replay: Replay, ctx: CanvasRenderingContext2
     } else if (current) screen.set(current.x, current.y, current.z + target.height + 20);
     else return;
     if (!health || !maximum || maximum <= 1 || team === undefined) return;
-    const icon = lane || !requestDraw ? undefined : iconFor(target);
-    projectBar(width, height, age, team, Math.min(1, health / maximum), lane ? '' : target.kind + ' ' + health, icon);
+    projectBar(width, height, age, team, Math.min(1, health / maximum), lane ? '' : target.kind);
   }
 
   function projectBar(width: number, height: number, age: number, team: number, fraction: number | undefined,
-    text: string, icon?: HTMLImageElement) {
+    text: string) {
     world.localToWorld(screen).project(camera);
     if (Math.abs(screen.z) > 1 || Math.abs(screen.x) > 1 || screen.y < -1) return;
     const lane = !text;
     const length = lane ? 32 : Math.ceil(Math.max(86, ctx.measureText(text).width));
-    const half = (length + (icon ? 29 : 0)) / 2;
+    const half = length / 2;
     const x = THREE.MathUtils.clamp((screen.x + 1) * width / 2, half + 2, width - half - 2);
     const bottom = Math.max(lane ? 6 : height * 0.19, (1 - screen.y) * height / 2 + 6);
-    bars.push({ x, bottom, width: half * 2 + 2, height: lane ? 6 : 25, length, team, fraction, age, text, icon });
+    bars.push({ x, bottom, width: half * 2 + 2, height: lane ? 6 : 25, length, team, fraction, age, text });
   }
 
   function paintBar(bar: typeof bars[number]) {
-    const { length, team, fraction, age, text, icon } = bar;
-    const x = Math.round(bar.x - length / 2 + (icon && text ? 14.5 : 0));
+    const { length, team, fraction, age, text } = bar;
+    const x = Math.round(bar.x - length / 2);
     const y = Math.round(bar.bottom - 6);
     ctx.globalAlpha = 1 - THREE.MathUtils.smoothstep(age, 0.75, 1);
     if (fraction !== undefined) {
@@ -264,13 +261,6 @@ export function createDamageOverlay(replay: Replay, ctx: CanvasRenderingContext2
       ctx.fillRect(x - 1, y - 1, length + 2, text ? 7 : 5);
       ctx.fillStyle = teamColor(team);
       ctx.fillRect(x, y, length * fraction, text ? 5 : 3);
-    }
-    if (icon?.naturalWidth) {
-      const left = text ? x - 29 : x + 2;
-      const top = text ? y - 17 : y - 26;
-      ctx.fillStyle = '#171410cf';
-      ctx.fillRect(left, top, 24, 24);
-      ctx.drawImage(icon, left + 1, top + 1, 22, 22);
     }
     if (!text) return;
     ctx.strokeText(text, x + length / 2, y - 5);
@@ -343,7 +333,7 @@ export function createDamageOverlay(replay: Replay, ctx: CanvasRenderingContext2
       if (Math.abs(screen.z) > 1) continue;
       const x = (screen.x + 1) * width / 2 + ('handle' in hit ? 23 : 34);
       const y = (1 - screen.y) * height / 2 - age * 64;
-      const color = followed < 0 ? teamColor(replay.heroes[hit.attacker].team) : last.crit ? '#ffac56' : '#fff2bf';
+      const color = followed < 0 ? teamColor(replay.heroes[hit.attacker].team) : '#fff';
       const value = String(Math.round(amount));
       if (x < 0 || x > width || y < 0 || y > height) continue;
       const icon = followed >= 0 && 'handle' in hit && (hit.target?.kind === 'Slide Trap' || hit.target?.kind === 'Chess Piece') &&
@@ -409,8 +399,8 @@ export function createDamageOverlay(replay: Replay, ctx: CanvasRenderingContext2
         const age = (tick - award.tick) / replay.tickRate;
         if (age >= 1) break;
         if (award.hero !== followed || shownAwards.has(award.group)) continue;
-        const text = (award.denied ? 'Deny ' : '') + '+$' + award.amount;
-        label(text, width * 0.6, height * 0.45 - age * 36 - shownAwards.size * 21, award.denied ? '#ffc18b' : '#81ffd0', age);
+        const text = (award.denied ? 'Deny ' : '') + award.amount;
+        label(text, width * 0.6, height * 0.45 - age * 36 - shownAwards.size * 21, award.denied ? '#ffc18b' : '#81ffd0', age, soul);
         shownAwards.add(award.group);
       }
     }

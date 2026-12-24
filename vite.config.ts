@@ -17,7 +17,7 @@ export default defineConfig(async ({ command }) => {
   for (const { url, bytes } of parts) add(url, bytes);
   for (const file of readdirSync('public/game', { recursive: true, encoding: 'utf8' })) {
     const url = `game/${file.replaceAll('\\', '/')}`;
-    if (/\.(glb|bin)$/.test(url) && url !== MAP) add(url, readFileSync(`public/${url}`));
+    if (/\.(glb|bin)$|^game\/light/.test(url) && url !== MAP) add(url, readFileSync(`public/${url}`));
   }
   return {
     ...config,

@@ -48,7 +48,7 @@ npm run check                      # add -- path/to/match.dem to check a replay 
 npm run export-assets -- --game path/to/Deadlock --cli path/to/Source2Viewer-CLI.exe
 ```
 
-Add `--only map|heroes|moves|objectives|troopers|icons|abilities` or `--hero <hero id>` to export part of it. The full export takes about an hour and needs 5 GiB of disk space and 8 GiB of memory.
+Add `--only map|light|heroes|moves|objectives|troopers|icons|abilities` or `--hero <hero id>` to export part of it. The full export takes about an hour and needs 5 GiB of disk space and 8 GiB of memory.
 
 ## License
 

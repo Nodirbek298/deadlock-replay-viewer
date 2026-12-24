@@ -15,9 +15,7 @@ export function checkMinimap() {
   });
   const routes: number[][] = [];
   const dots: number[][] = [];
-  let towers = 0;
-  let diamonds = 0;
-  let terrain: Uint8ClampedArray | undefined;
+  let fills: number[] = [];
   const portraits: string[] = [];
   const targets: string[] = [];
   const centers: number[][] = [];
@@ -29,40 +27,37 @@ export function checkMinimap() {
     complete = true;
     naturalWidth = 128;
     naturalHeight = 200;
+    decode() { return { then(ready: () => void) { ready(); } }; }
   }
   const context = {
-    scale() {}, setTransform() {}, save() {}, restore() {}, clip() {}, translate() {}, lineTo() {},
+    scale() {}, setTransform() {}, save() {}, restore() {}, clip() {}, lineTo() {}, rotate() {},
+    translate(x: number, y: number) { centers.push([Math.round(x), Math.round(y)]); },
     beginPath() {}, stroke() {}, fill() {}, fillRect() {},
     moveTo(x: number, y: number) { arrows.push([x, y]); },
     drawImage(image: unknown, x: number, y: number, w: number, h: number) {
-      if (!(image instanceof Portrait)) return;
+      if (!(image instanceof Portrait) || w === undefined) return;
       if (!image.src.includes('/heroes/')) {
-        assert.ok(w > 0 && w === h, 'map target artwork remains square');
+        assert.ok(w > 0 && w === h, 'map symbols remain square');
         targets.push(image.src);
-        centers.push([Math.round(x + w / 2), Math.round(y + h / 2)]);
         return;
       }
       assert.deepEqual([x, y, w, h], [0, 0, 128, 128], 'crop a tall portrait to the top square');
       portraits.push(image.src);
     },
-    createImageData(width: number, height: number) { return { data: new Uint8ClampedArray(width * height * 4) }; },
-    putImageData(image: ImageData) { terrain = image.data; },
-    rotate(angle: number) { if (angle === Math.PI / 4) diamonds++; },
     measureText(text: string) { return { width: text.length * 5 }; },
     strokeText() {},
-    fillText(text: string, x: number, y: number) {
-      if (text === 'Shop') assert.ok(Math.hypot(Math.abs(x - width / 2) + 10, y - width / 2) < width / 2);
+    fillText(text: string) {
       timers.push(text);
     },
     clearRect() {
-      centers.length = timers.length = targets.length = dots.length = towers = diamonds = portraits.length = arcs.length = arrows.length = 0;
+      centers.length = timers.length = targets.length = dots.length = fills.length = portraits.length = arcs.length = arrows.length = 0;
     },
     bezierCurveTo(...points: number[]) { routes.push(points.map(Math.round)); },
     arc(x: number, y: number, r: number, start: number, end: number) {
       if (r === 2) dots.push([Math.round(x), Math.round(y)]);
       if (start === -Math.PI / 2) arcs.push(end - start);
     },
-    rect() { towers++; },
+    rect(_x: number, _y: number, w: number, h: number) { fills.push(h / w); },
   };
   let width = 220;
   const canvas = { get clientWidth() { return width; }, getContext: () => context } as unknown as HTMLCanvasElement;
@@ -72,42 +67,40 @@ export function checkMinimap() {
     for (const [tick, count, objectives] of [[59, 0, 0], [62, 2, 1], [64, 2, 1], [66, 1, 1], [67, 1, 0], [68, 0, 0], [62, 2, 1]]) {
       draw(tick, -1);
       assert.equal(dots.length, count, `troopers at tick ${tick}`);
-      assert.equal(targets.length, objectives, `objectives at tick ${tick}`);
-      assert.equal(diamonds, 0);
+      assert.equal(fills.length, objectives, `objectives at tick ${tick}`);
       if (tick === 62) assert.deepEqual(dots[0], [112, 109]);
     }
     assert.deepEqual(routes, [[121, 88, 132, 77, 143, 66]], 'cache the projected cable across seeks');
     assert.equal(canvas.width, 440);
     width = 320;
     draw(62, -1);
-    assert.deepEqual(targets, ['game/icons/hud/walker.webp']);
+    assert.deepEqual(centers, [[160, 160]]);
     const neutral = { kind: 'Neutral' as const, npc: 'neutral_specimen_weak', team: -1, height: 44, until: 65,
       states: [{ tick: 60, health: 147, maxHealth: 147, x: 128, y: 256, z: 0 }] };
     const withCamps = createMinimap(canvas, { ...replay, neutrals: [neutral, { ...neutral }] }, []);
     for (const tick of [59, 60, 64, 65, 67, 60]) {
-      withCamps(tick, -1, undefined, true);
-      const neutralIcons = targets.filter((src) => src.endsWith('neutral_specimen_weak.webp'));
-      assert.equal(neutralIcons.length, tick >= 60 && tick < 65 ? 1 : 0, 'map camp spawn, grouping and disappearance');
-      assert.equal(targets.some((src) => src.endsWith('walker.webp')), tick >= 60 && tick < 67);
+      withCamps(tick, -1, true);
+      assert.deepEqual(targets.filter((src) => src.includes('camp_')), tick >= 60 && tick < 65 ? ['game/icons/map/camp_small.webp'] : [],
+        'map camp spawn, grouping and disappearance');
     }
     withCamps(62, -1);
-    assert.equal(targets.length, 2, 'the small map includes one live camp and a walker');
+    assert.deepEqual([targets.length, fills.length], [1, 1], 'the small map includes one live camp and a walker');
     const shops = createMinimap(canvas, { ...replay, shops: [{ x: -10600, y: 2000, z: 248, team: 0,
       states: [{ tick: 1, open: true }, { tick: 5, open: false }] }] }, []);
     for (const tick of [0, 1, 4, 5, 1]) {
       shops(tick, -1);
-      assert.equal(timers.includes('Shop') || targets.some(src => src.endsWith('/hud/shop.webp')), tick > 0 && tick < 5);
+      assert.equal(targets.some(src => src.endsWith('/map/shop.webp')), tick > 0 && tick < 5);
     }
     const drops = createMinimap(canvas, { ...replay, pickups: [
       { kind: 'snack', x: 2200, y: 1120, z: 700, states: [{ tick: 2, active: true }, { tick: 5, active: false }] },
       { kind: 'bridge', x: 3900, y: -128, z: 912, states: [{ tick: 5, active: true, next: 600 }] },
     ] }, []);
     for (const tick of [1, 2, 4, 5, 2]) {
-      drops(tick, -1, undefined, true);
-      assert.equal(timers.includes('+') || targets.some(src => src.endsWith('/hud/snack.webp')), tick >= 2 && tick < 5);
-      assert.equal(timers.includes('Buff') || targets.some(src => src.endsWith('/hud/bridge.webp')), tick >= 5);
+      drops(tick, -1, true);
+      assert.equal(targets.some(src => src.endsWith('/map/snack.webp')), tick >= 2 && tick < 5);
+      assert.equal(targets.some(src => src.endsWith('/map/bridge.webp')), tick >= 5);
       drops(tick, -1);
-      assert.deepEqual([targets, timers], [[], []]);
+      assert.ok(!targets.some(src => /snack|bridge/.test(src)));
     }
     const countdown = createMinimap(canvas, { ...replay, clock: Float32Array.of(50, 60, 60, 61, 121, 122),
       camps: [
@@ -115,10 +108,10 @@ export function checkMinimap() {
         { x: 0, y: 0, boss: true, timers: [{ tick: 4, at: 182 }] },
       ] }, []);
     for (const [tick, expected] of [
-      [0, []], [2, ['60']], [4, ['60', 'Mid Boss 2:02']], [6, ['59', 'Mid Boss 2:01']], [7, ['Mid Boss 2:01']],
-      [8, ['Mid Boss 1:01']], [9, ['60', 'Mid Boss 1:01']], [10, ['59', 'Mid Boss 1:00']], [4, ['60', 'Mid Boss 2:02']],
+      [0, []], [2, ['60']], [4, ['60', '2:02']], [6, ['59', '2:01']], [7, ['2:01']],
+      [8, ['1:01']], [9, ['60', '1:01']], [10, ['59', '1:00']], [4, ['60', '2:02']],
     ] as const) {
-      countdown(tick, -1, undefined, true);
+      countdown(tick, -1, true);
       assert.deepEqual(timers, expected, 'map timers follow the clock across pauses, clears, respawns and seeks');
     }
     countdown(4, -1);
@@ -129,18 +122,7 @@ export function checkMinimap() {
     Object.assign(globalThis, { devicePixelRatio: 3 });
     draw(62, -1);
     assert.equal(canvas.width, 960);
-    const heights = { width: 4, height: 4, data: Float32Array.of(
-      1800, 1800, 1800, 1800, 1800, 1800, 1800, 1800, 200, 200, 200, 1800, 200, 200, 200, 1800,
-    ) };
-    draw(62, -1, heights);
-    assert.ok(terrain && terrain[1] > terrain[9] && terrain[5] > terrain[1], 'streets face north and building edges stand out');
-    const layer = terrain;
-    draw(65, -1, heights);
-    assert.equal(terrain, layer);
     const shrine = { ...replay.objectives[0], kind: 'Shrine' as const };
-    createMinimap(canvas, { ...replay, objectives: [shrine] }, [])(62, -1);
-    assert.equal(diamonds, 1, 'the fallback stays visible where the export has no dedicated artwork');
-    assert.equal(towers, 1);
     const patron: Objective = {
       ...replay.objectives[0], kind: 'Patron', x: -1100, y: 2200,
       phases: [{ tick: 63, phase: 2, aliveState: 1 }, { tick: 65, phase: 1, aliveState: 3 }],
@@ -152,25 +134,25 @@ export function checkMinimap() {
     const drawBoss = createMinimap(canvas, { ...replay, objectives: [patron] }, []);
     for (const tick of [59, 60, 62, 63, 64, 65, 66, 67, 62]) {
       drawBoss(tick, -1);
-      assert.deepEqual(arcs, tick === 62 ? [Math.PI] : tick === 66 ? [1.5 * Math.PI] : [],
-        'only partial HP gets a ring, excluding the transformation');
-      assert.deepEqual(centers, tick < 60 || tick >= 67 ? [] : tick < 64 ? [[144, 128]] : [[192, 176]],
-        'the icon and its ring follow the current body or core');
+      assert.deepEqual(fills, tick < 60 || tick >= 67 ? [] : tick === 60 ? [1, 1] : tick === 62 ? [0.5, 1]
+        : tick < 66 ? [0, 1] : [0, 0.75], 'the arc drains first, then the core');
+      assert.deepEqual(centers, tick < 60 || tick >= 67 ? [] : [[144, 128], tick < 64 ? [144, 128] : [192, 176]],
+        'the core leaves its place in the base');
     }
-    drawBoss(62, -1, undefined, true, { x: 144, y: 128 });
+    drawBoss(62, -1, true, { x: 144, y: 128 });
     assert.ok(timers.includes('Patron  500 / 1000'));
-    drawBoss(63, -1, undefined, true, { x: 144, y: 128 });
+    drawBoss(63, -1, true, { x: 144, y: 128 });
     assert.ok(timers.includes('Transforming Patron'));
-    drawBoss(66, -1, undefined, true, { x: 192, y: 176 });
+    drawBoss(66, -1, true, { x: 192, y: 176 });
     assert.ok(timers.includes('Weakened Patron  9000 / 12000'));
-    drawBoss(62, -1, undefined, true, { x: 192, y: 176 });
+    drawBoss(62, -1, true, { x: 192, y: 176 });
     assert.equal(timers.length, 0, 'no stale detail at the future core location');
     const damaged = { ...shrine, target: { ...patron.target!, kind: 'Shrine' as const, until: 63 } };
     const drawShrine = createMinimap(canvas, { ...replay, objectives: [damaged] }, []);
     drawShrine(62, -1);
-    assert.deepEqual([diamonds, ...arcs], [1, Math.PI], 'a fallback marker still gets a health ring');
+    assert.deepEqual(fills, [0.5]);
     drawShrine(63, -1);
-    assert.deepEqual([diamonds, ...arcs], [0]);
+    assert.deepEqual(fills, []);
     const tracks = [[2200, 50, 0], [2640, 100, 100], [3080, 0, 0]];
     const heroes: HeroTrack[] = tracks.map(([x, health, nextHealth], index) => ({
       heroId: index + 1, player: '', hero: '', team: 1, ang: new Float32Array(4),
@@ -187,7 +169,7 @@ export function checkMinimap() {
     const before = routes.length;
     for (const [tick, team] of [[59, 1], [60, -1], [69, -1], [70, 0], [59, 1]]) {
       assert.deepEqual(owners(tick), [team]);
-      map(tick, -1, heights);
+      map(tick, -1);
     }
     assert.equal(routes.length - before, 4, 'update the route layer only when ownership changes');
     const scaled = { ...match, minimapBounds: { minX: -4400, maxX: 13200, minY: -8800, maxY: 8800 } };

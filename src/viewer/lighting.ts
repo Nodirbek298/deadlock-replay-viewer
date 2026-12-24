@@ -1,82 +1,61 @@
 import * as THREE from 'three';
 
-const SIZE = 384;
-const DEPTH = 56;
-const STEP = 58;
-const FLOOR = -1044;
+import { loadAsset } from './assets.ts';
 
-const fixtures: Record<string, number> = {
-  arch_asylum_ceiling_lamp_glass_01: 49,
-  arch_fairfax_center_ceiling_light_illum_01: 3,
-  factory_lamp_glass_01: 5,
-  ceiling_lamp_illum_01: 21,
-  street_lamp_illum_01: 12,
-  broadway_lamp_illum_01: 12,
-};
+// Written by scripts/export-assets.mjs, which has the same numbers: the light the game bakes into
+// the map's air, as square roots, in horizontal slices laid out in rows from the lowest up.
+const CELLS = new THREE.Vector3(367, 407, 70);
+const COLUMNS = 11;
+const ROWS = 7;
+const LOW = new THREE.Vector3(-9120, -10416.7, -1097.7);
+const CELL = new THREE.Vector3(51.299, 51.231, 51.347);
+const EXPOSURE = 4.2;
 
-// The export keeps the fixtures but drops their lights. Integrate emitting area once in Source space.
-export function lampField(meshes: THREE.Mesh[]) {
-  let field: Float32Array | undefined;
-  const triangle = new THREE.Triangle();
-  const point = new THREE.Vector3();
-  for (const mesh of meshes) {
-    if (Array.isArray(mesh.material)) continue;
-    const power = fixtures[mesh.material.name];
-    if (!power) continue;
-    const cone = mesh.material.name === 'arch_asylum_ceiling_lamp_glass_01' ? 0.72 : 2;
-    const { index, attributes: { position } } = mesh.geometry;
-    mesh.updateWorldMatrix(true, false);
-    field ??= new Float32Array(SIZE * SIZE * DEPTH);
-    for (let i = 0; i + 2 < (index?.count ?? position.count); i += 3) {
-      triangle.setFromAttributeAndIndices(position, index?.getX(i) ?? i, index?.getX(i + 1) ?? i + 1, index?.getX(i + 2) ?? i + 2);
-      triangle.a.applyMatrix4(mesh.matrixWorld);
-      triangle.b.applyMatrix4(mesh.matrixWorld);
-      triangle.c.applyMatrix4(mesh.matrixWorld);
-      const flux = triangle.getArea() * power;
-      if (flux < 1) continue;
-      triangle.getMidpoint(point);
-      const cx = point.x / STEP + SIZE / 2 - 0.5;
-      const cy = point.y / STEP + SIZE / 2 - 0.5;
-      const cz = (point.z - FLOOR) / STEP - 0.5;
-      for (let z = Math.max(0, Math.ceil(cz - 8)); z <= Math.min(DEPTH - 1, cz); z++) {
-        const dz = cz - z;
-        const radius = Math.min(8, cone * dz);
-        for (let y = Math.max(0, Math.ceil(cy - radius)); y <= Math.min(SIZE - 1, cy + radius); y++) {
-          for (let x = Math.max(0, Math.ceil(cx - radius)); x <= Math.min(SIZE - 1, cx + radius); x++) {
-            const side = (cx - x) ** 2 + (cy - y) ** 2;
-            const d2 = side + dz * dz;
-            if (d2 >= 64 || side >= radius * radius) continue;
-            const beam = 1 - THREE.MathUtils.smoothstep(side / (radius * radius), 0.12, 1);
-            const falloff = (1 - d2 / 64) ** 2 / ((2.5 + d2) * Math.sqrt(2.5 + d2));
-            field[(z * SIZE + y) * SIZE + x] += 5.4 * flux * beam * falloff / (STEP * STEP);
-          }
-        }
-      }
-    }
-  }
-  if (!field) return;
-  const energy = new Uint8Array(field.length);
-  for (let i = 0; i < field.length; i++) energy[i] = Math.min(255, Math.round(field[i] * 48));
-  const texture = new THREE.Data3DTexture(energy, SIZE, SIZE, DEPTH);
-  texture.format = THREE.RedFormat;
-  texture.magFilter = texture.minFilter = THREE.LinearFilter;
+const bakedLight = new THREE.Uniform<THREE.Texture | null>(null);
+
+export async function loadLight() {
+  const image = await createImageBitmap(new Blob([await loadAsset('game/light.webp')]), {
+    colorSpaceConversion: 'none', premultiplyAlpha: 'none',
+  });
+  const texture = new THREE.Texture(image);
+  texture.flipY = false;
+  texture.generateMipmaps = false;
+  texture.minFilter = THREE.LinearFilter;
   texture.needsUpdate = true;
-  return texture;
+  bakedLight.value = texture;
 }
 
-export function applyLamps(shader: Pick<THREE.WebGLProgramParametersWithUniforms, 'uniforms' | 'fragmentShader'>, lamps: THREE.IUniform<THREE.Data3DTexture | null>, strength = 1) {
-  shader.uniforms.lampField = lamps;
-  shader.fragmentShader = 'uniform highp sampler3D lampField;\n' + shader.fragmentShader.replace('#include <aomap_fragment>', `
-    vec3 shade = mix(vec3(0.57, 0.58, 0.62), vec3(1.0), smoothstep(0.0, 0.88, dot(normal, viewMatrix[1].xyz)));
-    reflectedLight.indirectDiffuse *= shade;
-    reflectedLight.indirectSpecular *= shade;
-    vec3 lampWorld = cameraPosition - vViewPosition * mat3(viewMatrix);
-    vec3 lampUVW = vec3(lampWorld.x, -lampWorld.z, lampWorld.y + ${-FLOOR}.0) /
-      vec3(${SIZE * STEP}.0, ${SIZE * STEP}.0, ${DEPTH * STEP}.0) + vec3(0.5, 0.5, 0.0);
-    float illumination = texture(lampField, lampUVW).r * (${strength.toFixed(2)} * 255.0 / 48.0);
-    if (lampUVW.z < 0.0 || lampUVW.z > 1.0) illumination = 0.0;
-    float incidence = smoothstep(-0.7, 0.7, dot(normal, viewMatrix[1].xyz));
-    reflectedLight.indirectDiffuse += diffuseColor.rgb * vec3(1.04, 1.09, 0.72) * illumination * incidence;
+const vec3 = ({ x, y, z }: THREE.Vector3) => `vec3(${[x, y, z].map((v) => v.toFixed(3)).join()})`;
+
+/** Lights a standard material as the game's map does. Without the baked light it keeps the scene's own. */
+export function applyLight(shader: Pick<THREE.WebGLProgramParametersWithUniforms, 'uniforms' | 'fragmentShader'>) {
+  shader.uniforms.bakedLight = bakedLight;
+  shader.fragmentShader = `
+    uniform sampler2D bakedLight;
+    vec3 lightSlice(vec2 cell, float slice) {
+      vec2 tile = vec2(mod(slice, ${COLUMNS}.0), floor(slice / ${COLUMNS}.0));
+      return texture2D(bakedLight, (tile * ${vec3(CELLS)}.xy + cell) / (${vec3(CELLS)}.xy * vec2(${COLUMNS}.0, ${ROWS}.0))).rgb;
+    }
+    vec3 lightAt(vec3 point) {
+      vec3 cell = clamp((point - ${vec3(LOW)}) / ${vec3(CELL)}, vec3(0.5), ${vec3(CELLS)} - 0.501);
+      float slice = floor(cell.z - 0.5);
+      vec3 light = mix(lightSlice(cell.xy, slice), lightSlice(cell.xy, slice + 1.0), cell.z - 0.5 - slice);
+      return light * light;
+    }
+  ` + shader.fragmentShader.replace('#include <aomap_fragment>', `
+    if (textureSize(bakedLight, 0).x > 1) {
+      vec3 eye = vec3(cameraPosition.x, -cameraPosition.z, cameraPosition.y);
+      vec3 toEye = vViewPosition * mat3(viewMatrix);
+      vec3 facing = normal * mat3(viewMatrix);
+      // From in front of the surface, since the cells behind it are inside the wall.
+      vec3 point = eye - vec3(toEye.x, -toEye.z, toEye.y);
+      vec3 outward = vec3(facing.x, -facing.z, facing.y);
+      vec3 near = lightAt(point + outward * 45.0);
+      vec3 far = lightAt(point + outward * 130.0);
+      vec3 baked = (near * 0.6 + far * 0.4) * ${EXPOSURE.toFixed(2)};
+      reflectedLight.indirectDiffuse = diffuseColor.rgb * baked * (0.82 + 0.18 * outward.z);
+      reflectedLight.indirectSpecular *= baked * 1.5;
+    }
     #include <aomap_fragment>
   `);
 }

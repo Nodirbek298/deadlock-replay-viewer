@@ -19,7 +19,7 @@
     <g id="bridge">
       <path fill-rule="evenodd" d="M0 0h390v300H0zm29 300V164A166 128 0 0 1 361 164v136z"/>
       <path d="M0 -22h390M0 -13h390M0 16h390M23 218v-54a172 134 0 0 1 344 0v54" stroke="#ba915a" stroke-width="3" opacity=".65" fill="none"/>
-      <path d="M15 -26v-64q0-12 10-12h22m-6 0 8-8 8 8" stroke="#101a1c" stroke-width="5" fill="none"/>
+      <path d="M15 0v-90q0-12 10-12h22m-6 0 8-8 8 8" stroke="#101a1c" stroke-width="5" fill="none"/>
       <path d="M43 -101h15l-3 11h-9z" fill="#f6ca80"/>
     </g>
   </defs>
@@ -34,18 +34,18 @@
   </g>
   <g fill="#3a4037">
     <use href="#block" x="671" y="483"/><use href="#block" x="758" y="398"/><use href="#block" x="865" y="497"/>
-    <use href="#tower" transform="translate(955 135) scale(1.26)"/><use href="#block" x="1092" y="480"/>
+    <use href="#tower" transform="translate(955 135) scale(1.26)"/><use href="#block" x="1090" y="480"/>
     <use href="#block" x="1188" y="506"/><use href="#tower" transform="translate(1290 185) scale(1.1)"/><use href="#block" x="1378" y="427"/>
   </g>
-  <path d="M0 604h580V451h62v-65h65v221h99v-53h71v132H0zM1172 765V605h63V558h37v-75h56v75h70V330h108v401z"/>
+  <path d="M0 648h64v-46h88v-34h72v58h92v-38h84v44h98v-30h82V451h62v-65h65v221h99v-53h71v346H0zM1172 900V605h63V558h37v-75h56v75h70V330h108v570z"/>
   <use href="#block" transform="translate(735 498) scale(1.55)"/><use href="#block" x="989" y="553"/>
   <use href="#block" transform="translate(1430 209) scale(1.8)"/>
   <g stroke="#101b1b" fill="none">
-    <path d="M465 30Q996 710 1700 165M460 47Q996 730 1700 181" stroke-width="3"/>
-    <path d="M493 150q569 791 1230 227" stroke-width="5"/>
+    <path d="M412 -41Q961 737 1700 165M396 -39Q956 763 1700 181" stroke-width="3"/>
+    <path d="M358 -59Q983 1009 1723 377" stroke-width="5"/>
   </g>
   <g fill="#101b1b" transform="translate(530 715) rotate(-4)">
-    <use href="#bridge"/><use href="#bridge" x="390"/><use href="#bridge" x="780"/>
+    <use href="#bridge" x="-780"/><use href="#bridge" x="-390"/><use href="#bridge"/><use href="#bridge" x="390"/><use href="#bridge" x="780"/>
   </g>
   <path fill="url(#fade)" d="M0 595h1600v305H0z"/>
 </svg>

@@ -12,7 +12,7 @@ self.onmessage = async ({ data: file }: MessageEvent<Blob>) => {
     const replay = await parser.parse(file, (fraction) => {
       const next = Math.floor(fraction * 100);
       if (next !== percent) post({ type: 'progress', percent: (percent = next) });
-    });
+    }, (heroId) => post({ type: 'hero', heroId }));
     const arrays = [
       replay.clock,
       ...replay.heroes.flatMap((h) => [h.pos, h.ang, h.motion, h.moves, h.health, h.maxHealth, h.souls]),

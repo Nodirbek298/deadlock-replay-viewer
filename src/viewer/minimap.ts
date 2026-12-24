@@ -4,7 +4,8 @@ import type { HeroState, UnitState } from '../replay/sample.ts';
 import type { Replay, Unit } from '../replay/types.ts';
 import { campRemaining, lastAtOrBefore, objectiveStatus, ziplineTeams } from '../replay/timeline.ts';
 import { heroImage, mapImage, unitImages } from './icons.ts';
-import { MAP_EXTENT, teamColor } from './scene.ts';
+import { teamColor } from './scene.ts';
+import { MAP_EXTENT } from './stage.ts';
 
 interface MapHeight {
   width: number;

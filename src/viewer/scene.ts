@@ -1,11 +1,5 @@
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
-import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
-import { GTAOPass } from 'three/addons/postprocessing/GTAOPass.js';
-import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
-import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
-import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
-import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
 import { LineMaterial } from 'three/addons/lines/LineMaterial.js';
 import { LineSegments2 } from 'three/addons/lines/LineSegments2.js';
 import { LineSegmentsGeometry } from 'three/addons/lines/LineSegmentsGeometry.js';
@@ -14,7 +8,7 @@ import { CSS2DObject, CSS2DRenderer } from 'three/addons/renderers/CSS2DRenderer
 import type { Fight } from '../replay/fights.ts';
 import { applyCameraLag, cameraAt, verticalFov } from '../replay/zoom.ts';
 import { heroTimeline, lastAtOrBefore, ziplineTeams } from '../replay/timeline.ts';
-import { createHeroModel, createObjectiveModel, grounded, HERO_ORDER, XRAY_ORDER } from './heroModel.ts';
+import { createHeroModel, createObjectiveModel, grounded, HERO_ORDER, load, objectiveUrl, trooperUrl, XRAY_ORDER } from './heroModel.ts';
 import type { HeroModel, ObjectiveModel } from './heroModel.ts';
 import { createDamageOverlay } from './damage.ts';
 import { createObjectivePose } from './objectives.ts';
@@ -28,30 +22,21 @@ import { createSnowfall } from './snow.ts';
 import { createTimeWalls } from './timeWalls.ts';
 import { createTroopers } from './troopers.ts';
 import { createVitals, type Nameplate } from './vitals.ts';
-import { orbitCutaway } from './map.ts';
-import { createWalls, fadesNearCamera, orbitClearance, shoulderDistance } from './walls.ts';
+import { MAX_PIXEL_RATIO, ORBIT_FOV, OVERVIEW_HAZE } from './stage.ts';
+import type { Stage } from './stage.ts';
+import { orbitClearance, shoulderDistance } from './walls.ts';
+import type { createWalls } from './walls.ts';
 import type { Objective, Replay, Team } from '../replay/types.ts';
 
 const TEAM_COLORS = ['#e9a23b', '#4d8df0'];
 export const teamColor = (team: Team) => TEAM_COLORS[team] ?? '#aab1bd';
 
-/** Half the side of a square that contains the whole map, in Source units. */
-export const MAP_EXTENT = 11000;
-
 const FOLLOW_DISTANCE = 1800;
 // Behind a hero the camera sees down streets but not across the whole map; haze hides where drawing stops.
 const SHOULDER_HAZE: [number, number] = [900, 9300];
-const OVERVIEW_HAZE: [number, number] = [30000, 120000];
-const OVERVIEW_FAR = 200000;
 // Behind a hero's shoulder, other heroes' labels show within this range, about as far as they can be made out.
 const LABEL_RANGE = 3500;
 const LABEL_HEIGHT = 240;
-// Half the side of the sun's shadow box: tight behind a hero, wider as the orbit camera pulls back.
-const SHADOW_NEAR = 900;
-const SHADOW_FAR = 7000;
-const SHADOW_MAP = 2048;
-// Past this, extra pixels cost more frame time than they add sharpness.
-const MAX_PIXEL_RATIO = 2;
 // When frames keep arriving slower than SLOW_FRAME ms, well after the CPU finished its part, the GPU
 // is behind and the resolution drops a step; after a run of frames faster than FAST_FRAME it rises.
 const MIN_PIXEL_RATIO = 1;
@@ -63,15 +48,6 @@ const SLOW_RUN = 30;
 const FAST_RUN = 180;
 // Longer gaps are a hidden tab or a pause, not a slow frame.
 const STALLED = 250;
-const ORBIT_FOV = 50;
-const HORIZON = '#38435c';
-const SKY: [number, string][] = [
-  [0, '#1e2946'], [0.30, '#263559'], [0.42, '#726987'], [0.48, '#b77c65'], [0.5, HORIZON],
-  [0.55, '#343240'], [0.68, '#191823'], [1, '#0c0b10'],
-];
-// Ambient occlusion reach and depth tolerance, in Source units (inches).
-const AO_RADIUS = 90;
-const AO_THICKNESS = 60;
 // Larger than life so heroes stay readable from the overview camera.
 const HERO_SCALE = 1.6;
 const CAST_SECONDS = 2;
@@ -91,82 +67,30 @@ const OBJECTIVE_MODELS: Record<string, string> = {
   Patron: 'patron_',
   'Mid Boss': 'midboss',
 };
-const objectiveModelName = ({ kind, team }: Objective) => {
+const objectiveModelName = ({ kind, team }: { kind: string; team: Team }) => {
   const name = OBJECTIVE_MODELS[kind] ?? '';
   return name.endsWith('_') ? name + (TEAM_SUFFIX[team] ?? TEAM_SUFFIX[0]) : name;
 };
 
-export function createView(container: HTMLElement, replay: Replay, fights: Fight[], onSelect: (hero: number) => void,
+/** Fetches the models that every match uses. */
+export function preloadModels() {
+  for (const team of [0, 1] as const) {
+    load(trooperUrl(team));
+    for (const kind in OBJECTIVE_MODELS) load(objectiveUrl(objectiveModelName({ kind, team })));
+  }
+}
+
+/** Shows a replay on a stage, which it takes over and disposes of with itself. */
+export function createView(container: HTMLElement, stage: Stage, replay: Replay, fights: Fight[], onSelect: (hero: number) => void,
   requestDraw: () => void, upperPanels: HTMLElement[], lowerPanels: HTMLElement[]) {
-  const renderer = new THREE.WebGLRenderer();
-  renderer.setPixelRatio(Math.min(devicePixelRatio, MAX_PIXEL_RATIO));
-  renderer.toneMapping = THREE.ACESFilmicToneMapping;
-  renderer.shadowMap.enabled = true;
-  renderer.shadowMap.type = THREE.PCFShadowMap;
-  // Redrawn every other frame, which halves its cost and does not show at replay speeds.
-  renderer.shadowMap.autoUpdate = false;
+  const { renderer, scene, camera, composer, bloom, fog, world, streetLamps, orbitFocus, orbitDrop, shoulderCut } = stage;
   let frame = 0;
   const labelRenderer = new CSS2DRenderer();
   labelRenderer.domElement.className = 'labels';
   const damageCanvas = document.createElement('canvas');
   damageCanvas.className = 'damage';
   const damage = damageCanvas.getContext('2d')!;
-  container.append(renderer.domElement, labelRenderer.domElement, damageCanvas);
-
-  const scene = new THREE.Scene();
-  const sky = document.createElement('canvas');
-  sky.width = 512;
-  sky.height = 256;
-  const skyContext = sky.getContext('2d')!;
-  const gradient = skyContext.createLinearGradient(0, 0, 0, sky.height);
-  for (const [stop, color] of SKY) gradient.addColorStop(stop, color);
-  skyContext.fillStyle = gradient;
-  skyContext.fillRect(0, 0, sky.width, sky.height);
-  const skyTexture = new THREE.CanvasTexture(sky);
-  skyTexture.colorSpace = THREE.SRGBColorSpace;
-  skyTexture.mapping = THREE.EquirectangularReflectionMapping;
-  scene.background = skyTexture;
-  const fog = new THREE.Fog(HORIZON, ...OVERVIEW_HAZE);
-  scene.fog = fog;
-  // Lights heroes and troopers from all around, as the game's own image-based lighting does.
-  const environment = new THREE.PMREMGenerator(renderer).fromScene(new RoomEnvironment(), 0.04);
-  scene.environment = environment.texture;
-  // It lights the map's materials too, evenly from all sides: much more and the sun's shading is lost.
-  scene.environmentIntensity = 0.12;
-  scene.add(new THREE.HemisphereLight('#91afff', '#91634e', 0.93));
-  const sun = new THREE.DirectionalLight('#ffcf99', 1.45);
-  const sunDirection = new THREE.Vector3(0.7, 0.55, 0.35).normalize();
-  sun.castShadow = true;
-  sun.shadow.mapSize.set(SHADOW_MAP, SHADOW_MAP);
-  scene.add(sun, sun.target);
-
-  const camera = new THREE.PerspectiveCamera(ORBIT_FOV, 1, 4, OVERVIEW_FAR);
-  camera.position.set(0, 17000, 20000);
-  // Multisampled, since the composer bypasses the canvas's own antialiasing.
-  const composer = new EffectComposer(
-    renderer,
-    new THREE.WebGLRenderTarget(1, 1, { type: THREE.HalfFloatType, samples: 4, depthTexture: new THREE.DepthTexture(1, 1) }),
-  );
-  composer.addPass(new RenderPass(scene, camera));
-  const ao = new GTAOPass(scene, camera);
-  ao.updateGtaoMaterial({ radius: AO_RADIUS, thickness: AO_THICKNESS, samples: 8 });
-  ao.updatePdMaterial({ samples: 8 });
-  // Half size is soft enough not to show.
-  const setAoSize = ao.setSize.bind(ao);
-  ao.setSize = (width, height) => setAoSize(width / 2, height / 2);
-  // Normals come from the depth of the scene as drawn, instead of from drawing all of it a second time.
-  const renderAo = ao.render.bind(ao);
-  ao.render = (renderer, writeBuffer, readBuffer, ...rest) => {
-    if (ao.depthTexture !== readBuffer.depthTexture) ao.setGBuffer(readBuffer.depthTexture ?? undefined);
-    renderAo(renderer, writeBuffer, readBuffer, ...rest);
-  };
-  composer.addPass(ao);
-  const bloom = new UnrealBloomPass(new THREE.Vector2(1, 1), 0.26, 0.35, 1.35);
-  const sizeBloom = bloom.setSize.bind(bloom);
-  bloom.setSize = (width, height) => sizeBloom(width / 2, height / 2);
-  bloom.enabled = false;
-  composer.addPass(bloom);
-  composer.addPass(new OutputPass());
+  container.append(labelRenderer.domElement, damageCanvas);
 
   const controls = new OrbitControls(camera, renderer.domElement);
   controls.enableDamping = true;
@@ -174,26 +98,6 @@ export function createView(container: HTMLElement, replay: Replay, fights: Fight
   controls.minDistance = 200;
   controls.maxDistance = 60000;
   controls.maxPolarAngle = Math.PI / 2 - 0.02;
-
-  // Everything under `world` is positioned in Source coordinates (Z up).
-  const world = new THREE.Group();
-  world.rotation.x = -Math.PI / 2;
-  scene.add(world);
-  // Neither moves. A parent that recomputes its matrix forces every descendant to as well, which
-  // would undo the map's and off-screen troopers' opting out of matrix updates.
-  world.updateMatrix();
-  world.matrixAutoUpdate = scene.matrixAutoUpdate = false;
-
-  // Translucent so fights in the mid-boss pit and tunnels stay visible from above.
-  const ground = new THREE.Mesh(
-    new THREE.PlaneGeometry(MAP_EXTENT * 2, MAP_EXTENT * 2),
-    new THREE.MeshBasicMaterial({ color: '#232a36', transparent: true, opacity: 0.7, depthWrite: false }),
-  );
-  const placeholder = new THREE.Group().add(
-    ground,
-    new THREE.GridHelper(MAP_EXTENT * 2, 22, '#465064', '#2f3745').rotateX(Math.PI / 2),
-  );
-  world.add(placeholder);
 
   const teamsAt = ziplineTeams(replay.ziplines);
   const spans = replay.ziplines.map(({ curve }) => {
@@ -299,7 +203,6 @@ export function createView(container: HTMLElement, replay: Replay, fights: Fight
   });
   labelResize.observe(container);
   for (const panel of [...upperPanels, ...lowerPanels]) labelResize.observe(panel);
-  const streetLamps = new THREE.Uniform<THREE.Data3DTexture | null>(null);
   const heroes = replay.heroes.map((hero, index) => {
     const group = new THREE.Group();
     const color = teamColor(hero.team);
@@ -391,9 +294,7 @@ export function createView(container: HTMLElement, replay: Replay, fights: Fight
 
   const resize = new ResizeObserver(() => {
     const { clientWidth, clientHeight } = container;
-    renderer.setSize(clientWidth, clientHeight);
-    composer.setPixelRatio(renderer.getPixelRatio());
-    composer.setSize(clientWidth, clientHeight);
+    stage.resize();
     labelRenderer.setSize(clientWidth, clientHeight);
     const scale = Math.min(devicePixelRatio, 2);
     damageCanvas.width = clientWidth * scale;
@@ -403,8 +304,6 @@ export function createView(container: HTMLElement, replay: Replay, fights: Fight
     cableMaterial.resolution.set(clientWidth, clientHeight);
     hiddenCableMaterial.resolution.set(clientWidth, clientHeight);
     shots.setResolution(clientWidth, clientHeight);
-    camera.aspect = clientWidth / clientHeight;
-    camera.updateProjectionMatrix();
     requestDraw();
   });
   resize.observe(container);
@@ -414,7 +313,7 @@ export function createView(container: HTMLElement, replay: Replay, fights: Fight
   let followed = -1;
   let shoulder = true;
   let overlays = true;
-  let wallDistance: ReturnType<typeof createWalls> | null = null;
+  let wallDistance: ReturnType<typeof createWalls> | null;
   const eye = new THREE.Vector3();
   const forward = new THREE.Vector3();
   const right = new THREE.Vector3();
@@ -472,12 +371,16 @@ export function createView(container: HTMLElement, replay: Replay, fights: Fight
     camera.updateProjectionMatrix();
     controls.enabled = !close;
   }
-  const orbitFocus = new THREE.Vector2();
-  const orbitDrop = { value: 0 };
-  const shoulderCut = new THREE.Vector2();
-  let currentMap: THREE.Object3D | null = null;
 
   const drawDamage = createDamageOverlay(replay, damage, world, camera, teamColor, requestDraw);
+
+  const useMap = () => {
+    wallDistance = stage.walls;
+    snow.material.uniforms.snowHeight.value = stage.snowHeight;
+    shots.setWalls(wallDistance);
+    troopers.setWalls(wallDistance);
+  };
+  useMap();
 
   const orbitScale = () => THREE.MathUtils.lerp(1 / HERO_SCALE, 1, THREE.MathUtils.smoothstep(controls.getDistance(), 600, FOLLOW_DISTANCE));
   const heroPosition = (index: number) => heroes[index].group.getWorldPosition(target).setY(target.y + 100 * orbitScale());
@@ -605,23 +508,7 @@ export function createView(container: HTMLElement, replay: Replay, fights: Fight
       });
       fightMaterial.opacity = 0.3 + 0.15 * Math.sin(seconds * 4);
 
-      // The shadow box follows what the camera looks at, sized to how much of the map is in view.
-      const focus = close ? eye : controls.target;
-      const half = THREE.MathUtils.clamp(camera.position.distanceTo(focus) * 0.8, SHADOW_NEAR, SHADOW_FAR);
-      const shadow = sun.shadow.camera;
-      if (shadow.right !== half) {
-        shadow.left = shadow.bottom = -half;
-        shadow.right = shadow.top = half;
-        shadow.near = 10;
-        shadow.far = 30000;
-        const texel = 2 * half / SHADOW_MAP;
-        sun.shadow.bias = -texel / (shadow.far - shadow.near);
-        sun.shadow.normalBias = texel;
-        shadow.updateProjectionMatrix();
-      }
-      sun.target.position.copy(focus);
-      sun.position.copy(sun.target.position).addScaledVector(sunDirection, 15000);
-
+      stage.aimSun(close ? eye : controls.target);
       renderer.shadowMap.needsUpdate = !playing || frame++ % 2 === 0;
       composer.render();
       labelRenderer.render(labels, camera);
@@ -659,56 +546,20 @@ export function createView(container: HTMLElement, replay: Replay, fights: Fight
       if (index >= 0) this.follow(index);
     },
 
-    /** Shows a map in replay coordinates in place of the placeholder ground, or the placeholder for null. */
-    setMap(map: THREE.Object3D | null) {
-      if (!disposed) requestDraw();
-      if (currentMap) world.remove(currentMap);
-      currentMap = map;
-      streetLamps.value = map?.userData.lamps ?? null;
-      snow.material.uniforms.snowHeight.value = map?.userData.snow ?? null;
-      sun.intensity = map?.userData.snow ? 0.53 : 1.45;
-      placeholder.visible = !map;
-      if (!map) {
-        wallDistance = null;
-        shots.setWalls(null);
-        troopers.setWalls(null);
-        return;
-      }
-      world.add(map);
-      // The map never moves, so its matrices are worked out once rather than every frame.
-      map.updateWorldMatrix(true, true);
-      map.matrixWorldAutoUpdate = false;
-      const cutaway = orbitCutaway(orbitFocus, undefined, map.userData.snow, map.userData.lamps, orbitDrop);
-      const propCutaway = orbitCutaway(orbitFocus, shoulderCut, undefined, map.userData.lamps, orbitDrop);
-      map.traverse((object) => {
-        if (!(object instanceof THREE.Mesh)) return;
-        object.castShadow = object.receiveShadow = object.material.depthWrite;
-        if (object.material instanceof THREE.MeshStandardMaterial) {
-          const shader = fadesNearCamera(object.material.name) ? propCutaway : cutaway;
-          object.material.onBeforeCompile = shader;
-          object.material.customProgramCacheKey = shader.cacheKey;
-        }
-      });
-      wallDistance = createWalls(map);
-      shots.setWalls(wallDistance);
-      troopers.setWalls(wallDistance);
+    /** Shows a map in replay coordinates in place of the placeholder ground, or again once it has gained a part. */
+    setMap(map: THREE.Object3D) {
+      stage.setMap(map);
+      useMap();
+      requestDraw();
     },
 
     dispose() {
       disposed = true;
-      this.setMap(null);
       resize.disconnect();
       labelResize.disconnect();
       controls.removeEventListener('change', requestDraw);
       controls.dispose();
-      composer.dispose();
-      skyTexture.dispose();
-      environment.dispose();
-      ao.dispose();
-      bloom.dispose();
-      renderer.dispose();
-      // Frees the GPU copy of the map now rather than whenever the browser collects the context.
-      renderer.forceContextLoss();
+      stage.dispose();
       container.replaceChildren();
     },
   };

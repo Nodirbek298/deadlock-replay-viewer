@@ -17,7 +17,10 @@ import { replayFrames } from './viewer/frames.ts';
 import { createHud } from './viewer/hud.ts';
 import { abilityImage } from './viewer/icons.ts';
 import { createMinimap, minimapHeroAt } from './viewer/minimap.ts';
-import { createView, teamColor } from './viewer/scene.ts';
+import { preloadHero } from './viewer/heroModel.ts';
+import { createView, preloadModels, teamColor } from './viewer/scene.ts';
+import { createStage } from './viewer/stage.ts';
+import type { Stage } from './viewer/stage.ts';
 
 const TEAM_NAMES = ['Amber', 'Sapphire'];
 const ARROW_SEEK_SECONDS = 5;
@@ -64,7 +67,8 @@ let events: ReturnType<typeof replayEvents> = [];
 let worker: Worker | undefined;
 let playback: Playback | undefined;
 let view: ReturnType<typeof createView> | undefined;
-let map: Object3D | null = null;
+let stage: Stage | undefined;
+let map: Object3D | undefined;
 let drawMinimap: ReturnType<typeof createMinimap> | undefined;
 let drawHud: ReturnType<typeof createHud> | undefined;
 let selected = -1;
@@ -78,12 +82,29 @@ function stopWorker() {
   worker = undefined;
 }
 
+/** The scene without the replay, set up while the worker is still parsing. */
+function openStage() {
+  if (stage) return stage;
+  stage = createStage(viewport);
+  if (map) {
+    stage.setMap(map);
+    stage.prepare();
+  }
+  return stage;
+}
+
+function closeStage() {
+  if (view) view.dispose();
+  else stage?.dispose();
+  view = stage = undefined;
+}
+
 function load(file: File) {
   linkRecording();
   stopWorker();
   setClean(false);
-  view?.dispose();
-  view = playback = drawHud = drawMinimap = undefined;
+  closeStage();
+  playback = drawHud = drawMinimap = undefined;
   hud.replaceChildren();
   hud.classList.remove('following');
   hud.style.removeProperty('--team');
@@ -94,11 +115,13 @@ function load(file: File) {
   worker = new Worker(new URL('./replay/worker.ts', import.meta.url), { type: 'module' });
   const fail = (message: string) => {
     stopWorker();
+    closeStage();
     document.body.dataset.state = 'empty';
     status.textContent = `Could not read ${file.name}: ${message}`;
   };
   worker.onmessage = ({ data }: MessageEvent<WorkerMessage>) => {
     if (data.type === 'progress') progress.value = data.percent;
+    else if (data.type === 'hero') preloadHero(data.heroId);
     else if (data.type === 'error') fail(data.message);
     else start(data.replay);
   };
@@ -107,6 +130,9 @@ function load(file: File) {
   status.textContent = `Parsing ${file.name}…`;
   document.body.dataset.state = 'loading';
   worker.postMessage(file);
+  preloadModels();
+  // Lets the page show that it is loading first.
+  setTimeout(() => { if (worker) openStage(); });
 }
 
 function start(replay: Replay) {
@@ -119,9 +145,8 @@ function start(replay: Replay) {
   document.body.dataset.state = 'ready';
   fights = findFights(replay);
   drawHud = createHud(hud, replay, select, spectate, requestDraw);
-  view = createView(viewport, replay, fights, select, requestDraw,
+  view = createView(viewport, openStage(), replay, fights, select, requestDraw,
     drawHud.upperPanels, [$('timeline'), minimap, ...drawHud.lowerPanels]);
-  view.setMap(map);
   view.setShoulder(shoulder);
   cameraButton.hidden = true;
   drawMinimap = createMinimap(minimap, replay, fights, requestDraw);
@@ -134,7 +159,11 @@ function start(replay: Replay) {
 
 loadMap((loaded) => {
   map = loaded;
-  view?.setMap(map);
+  if (view) view.setMap(map);
+  else if (stage) {
+    stage.setMap(map);
+    stage.prepare();
+  }
 });
 
 labelsReady.then(() => {

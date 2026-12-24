@@ -91,7 +91,7 @@ async function loadHero(url: string) {
 }
 
 /** Written by scripts/export-assets.mjs: meters, Y up, facing +Z. */
-function load(url: string) {
+export function load(url: string) {
   if (!loaded.has(url)) loaded.set(url, (url.startsWith('game/heroes/') ? loadHero(url) : loadModel(url)).catch(() => null));
   return loaded.get(url)!;
 }
@@ -105,6 +105,9 @@ function toSource(model: THREE.Object3D, scale: number) {
   object.scale.setScalar(scale / 0.0254);
   return object;
 }
+
+export const objectiveUrl = (name: string) => `game/objectives/${name}.glb`;
+export const trooperUrl = (team: Team) => `game/troopers/${team === 1 ? 'sapphire' : 'amber'}.glb`;
 
 export interface ObjectiveModel {
   object: THREE.Object3D;
@@ -131,7 +134,7 @@ export function patronMeshes(model: THREE.Object3D) {
 
 /** An objective's model, written by scripts/export-assets.mjs to game/objectives/, playing its idle clip if it has one. */
 export async function createObjectiveModel(name: string): Promise<ObjectiveModel | null> {
-  const gltf = await load(`game/objectives/${name}.glb`);
+  const gltf = await load(objectiveUrl(name));
   if (!gltf) return null;
   const model = clone(gltf.scene);
   shareSkeletons(model);
@@ -325,6 +328,14 @@ export interface HeroModel {
   animate(pose: HeroPose, view?: THREE.PerspectiveCamera): void;
 }
 
+const lacksClips = (gltf: GLTF) => needsFall(gltf.animations) || !gltf.animations.some((clip) => clip.name === 'shoot');
+
+/** Fetches a hero's model, and the one it borrows clips from, ahead of createHeroModel. */
+export async function preloadHero(heroId: number) {
+  const gltf = await load(`game/heroes/${heroId}.glb`);
+  if (gltf && lacksClips(gltf)) load(`game/heroes/${REFERENCE_RIG}.glb`);
+}
+
 /**
  * A hero's model in Source units, facing +X, with an x-ray copy in `xray` drawn over the map.
  * Null when there is no model for the hero.
@@ -360,8 +371,7 @@ export async function createHeroModel(hero: HeroTrack, sampleSeconds: number, sc
     object.add(ghost);
   }
 
-  const complete = !needsFall(gltf.animations) && gltf.animations.some((clip) => clip.name === 'shoot');
-  const reference = complete ? null : await load(`game/heroes/${REFERENCE_RIG}.glb`);
+  const reference = lacksClips(gltf) ? await load(`game/heroes/${REFERENCE_RIG}.glb`) : null;
   const clips = reference ? sharedClips(model, gltf.animations, reference) : gltf.animations;
   const animate = heroAnimator(model, clips, hero, sampleSeconds);
   const object = toSource(model, scale);
@@ -396,7 +406,7 @@ export interface TrooperModel {
 
 /** Makes lane troopers of this team, written by scripts/export-assets.mjs to game/troopers/. */
 export async function trooperFactory(team: Team): Promise<(() => TrooperModel) | null> {
-  const gltf = await load(`game/troopers/${team === 1 ? 'sapphire' : 'amber'}.glb`);
+  const gltf = await load(trooperUrl(team));
   return gltf && (() => createTrooperModel(gltf));
 }
 

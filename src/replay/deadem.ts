@@ -371,7 +371,7 @@ interface ProjectileBuilder {
 }
 
 export const deademParser: ReplayParser = {
-  async parse(file, onProgress) {
+  async parse(file, onProgress, onHero) {
     const configuration = new ParserConfiguration({
       messagePacketTypes: [
         MessagePacketType.SVC_PACKET_ENTITIES,
@@ -935,6 +935,7 @@ export const deademParser: ReplayParser = {
           };
           trackByController.set(controller.index, track);
           tracks.push(track);
+          onHero?.(heroId);
         }
         const pawn = demo.getEntityByHandle(controller.getField<number>('m_hHeroPawn')!);
         if (!pawn) {

@@ -273,7 +273,7 @@ function copyOf(material: THREE.MeshStandardMaterial) {
 }
 
 function prepareMaterial(material: THREE.MeshStandardMaterial) {
-  const { additive, solid, scroll, layers } = material.userData as Paint;
+  const { additive, solid, scroll, layers, cover, detail } = material.userData as Paint;
   if (additive) material.blending = THREE.AdditiveBlending;
   else if (material.transparent) {
     // Normal blending that keeps the mark of the character behind it.
@@ -281,8 +281,8 @@ function prepareMaterial(material: THREE.MeshStandardMaterial) {
     material.blendSrcAlpha = material.blendDstAlpha = THREE.OneFactor;
   }
   if (solid) material.depthWrite = true;
-  // three.js only hands a surface its texture coordinates along with a map.
-  if (layers) material.map ??= WHITE;
+  // three.js only hands a surface its texture coordinates along with a map, which may have failed to load.
+  if (layers || cover || detail) material.map ??= WHITE;
   if (material.map) {
     material.map.anisotropy = 8;
     if (scroll) {

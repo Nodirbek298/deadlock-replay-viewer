@@ -15,7 +15,8 @@ import { createRecording } from './viewer/recording.ts';
 import { effectLabel, killDescription, labelsReady, transactionLabel } from './viewer/labels.ts';
 import { replayFrames, write } from './viewer/frames.ts';
 import { forgetFigures } from './viewer/figureModel.ts';
-import { forgetModels, hasModel, renewTextures } from './viewer/heroModel.ts';
+import type { Opening } from './viewer/figures.ts';
+import { forgetModels, hasModel, hurryHero, isHere, renewTextures } from './viewer/heroModel.ts';
 import { createHud } from './viewer/hud.ts';
 import { abilityImage } from './viewer/icons.ts';
 import { createMinimap, MAP_INSET, minimapHeroAt } from './viewer/minimap.ts';
@@ -167,13 +168,22 @@ async function load(file: File) {
     stopWorker();
     status.textContent = 'Loading the map and heroes…';
     progress.removeAttribute('value');
-    const heroes = Promise.all(replay.heroes.map(({ heroId }) => hasModel(heroId)));
-    const models = Promise.all([heroes, mapShown]);
-    const late = await Promise.race([models.then(() => false), wait(MODELS_MS).then(() => true)]);
+    const opening = openingOf(replay), side = replay.heroes[opening.hero]?.team;
+    const first = replay.heroes.filter(({ team }) => team === (side ?? team));
+    // They were asked for as the other side's.
+    if (side) first.forEach(hurryHero);
+    const models = replay.heroes.map(({ heroId }) => hasModel(heroId));
+    const heroes = Promise.all(models);
+    // Of the other side, only those that have come down by then.
+    const shown = Promise.all([mapShown, ...models.filter((_, i) => first.includes(replay.heroes[i]))])
+      .then(() => Promise.all(models.filter((_, i) => isHere(replay.heroes[i].heroId))));
+    // Clips come after the map, but a match had better open without the map than with plain shapes.
+    wait(MODELS_MS * 2 / 3).then(() => { if (pick === opened) first.forEach(hurryHero); });
+    const late = await Promise.race([shown.then(() => false), wait(MODELS_MS).then(() => true)]);
     if (pick !== opened) return;
-    await start(replay, file);
+    await start(replay, file, opening);
     if (pick !== opened) return;
-    if (late) tell('Still loading the map and heroes…', models);
+    if (late) tell('Still loading the map and heroes…', Promise.all([heroes, mapShown]));
     if (mapMissing) tell(MAP_MISSING);
     if ((await heroes).includes(false) && pick === opened) {
       tell((mapMissing ? MAP_MISSING + ' ' : '') + 'Some heroes are plain shapes because their models could not be loaded.');
@@ -181,7 +191,7 @@ async function load(file: File) {
   };
   worker.onmessage = ({ data }: MessageEvent<WorkerMessage>) => {
     if (data.type === 'progress') progress.value = data.percent;
-    else if (data.type === 'hero') preloadModels(openStage(), data.heroId);
+    else if (data.type === 'hero') preloadModels(openStage(), data.heroId, data.team);
     else if (data.type === 'error') fail(data.message);
     else open(data.replay);
   };
@@ -209,13 +219,22 @@ async function isIncomplete(file: File) {
   return summary <= 0 || summary >= file.size;
 }
 
-async function start(replay: Replay, file: File) {
+function openingOf(replay: Replay): Opening {
+  const { heroes, clock, ticksPerSample } = replay;
+  // Nobody has spawned yet in the first ticks.
+  const spawned = clock.findIndex((_, i) => heroes.some(({ health }) => health[i]));
+  const sample = Math.max(spawned, Math.ceil(new Playback(replay).tick / ticksPerSample));
+  const hero = [0, 1].flatMap((team) => teamOrder(heroes, team)).find((i) => heroes[i].health[sample]) ?? -1;
+  return { tick: sample * ticksPerSample, hero };
+}
+
+async function start(replay: Replay, file: File, opening: Opening) {
   selected = -1;
   document.body.dataset.camera = 'orbit';
   fights = findFights(replay);
   drawHud = createHud(hud, replay, select, spectate, requestDraw);
   setZoom(0);
-  const opened = view = createView(viewport, openStage(), replay, fights, select, requestDraw, setZoom);
+  const opened = view = createView(viewport, openStage(), replay, fights, select, requestDraw, setZoom, opening);
   view.setShoulder(shoulder);
   await view.prepare();
   if (view !== opened) return;
@@ -230,12 +249,8 @@ async function start(replay: Replay, file: File) {
   isIncomplete(file).then((incomplete) => {
     if (incomplete && playback?.replay === replay) matchId.append(matchId.textContent && ' · ', 'Incomplete file');
   });
-  // Nobody has spawned yet in the first ticks.
-  const { heroes } = replay;
-  const spawned = replay.clock.findIndex((_, i) => heroes.some(({ health }) => health[i]));
-  const opening = Math.max(spawned, Math.ceil(playback.tick / replay.ticksPerSample));
-  playback.seek(opening * replay.ticksPerSample);
-  watch([0, 1].flatMap((team) => teamOrder(heroes, team)).find((i) => heroes[i].health[opening]) ?? -1);
+  playback.seek(opening.tick);
+  watch(opening.hero);
   updateReview(playback);
   playback.toggle();
   requestDraw();

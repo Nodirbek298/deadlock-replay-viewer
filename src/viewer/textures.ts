@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import type { GLTFLoaderPlugin, GLTFParser } from 'three/addons/loaders/GLTFLoader.js';
 
+import { loadAsset } from './assets.ts';
 import { decode, levelsOf } from './blocks.ts';
 import type { Job, Picture } from './blocks.ts';
 
@@ -121,7 +122,8 @@ export function pictures(colorsOf: (material: any) => ({ index: number } | undef
     const { json } = parser;
     const colors = new Set(json.materials?.flatMap(colorsOf).map((info?: { index: number }) => info?.index)), uses = usesOf(json.materials ?? []);
     const read = async (url: string, index: number) => {
-      const file = await (await fetch(url)).blob(), color = colors.has(index);
+      // Those that several models have in common are files of their own.
+      const file = url.startsWith('game/') ? new Blob([await loadAsset(url)]) : await (await fetch(url)).blob(), color = colors.has(index);
       const key = JSON.stringify([await fingerprint(file), json.samplers?.[json.textures[index].sampler], color, [...uses.get(index) ?? []].sort()]);
       const same = shared.get(key), texture = same ? same.texture.clone() : createTexture(color);
       const filled = same?.filled ?? fill(texture, file);

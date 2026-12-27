@@ -1,9 +1,10 @@
 import * as THREE from 'three';
 
-import { placeFigure, sampleUnit } from '../replay/sample.ts';
-import type { UnitState } from '../replay/sample.ts';
+import { placeFigure, sampleHero, sampleUnit } from '../replay/sample.ts';
+import type { HeroState, UnitState } from '../replay/sample.ts';
 import { firstAtOrAfter, lastAtOrBefore } from '../replay/timeline.ts';
 import type { Figure, Look, Replay, Team, UnitTarget } from '../replay/types.ts';
+import { RANK } from './assets.ts';
 import { createFigureModel, figureUrl, loadFigure, loadSkins, sizeOf, updateFigureClock } from './figureModel.ts';
 import type { Burst, FigureKit, FigureModel } from './figureModel.ts';
 import { load, toSource } from './heroModel.ts';
@@ -13,6 +14,8 @@ import { createTrooperBars } from './trooperBars.ts';
 import type { createWalls } from './walls.ts';
 
 type Rehearse = Stage['rehearse'];
+/** The tick a match opens at, and the hero it shows first, or -1. */
+export interface Opening { tick: number; hero: number }
 
 /** Draws one unseen, so that the first to be seen does not stop playback. */
 async function rehearsed(kit: FigureKit, rehearse: Rehearse) {
@@ -22,11 +25,10 @@ async function rehearsed(kit: FigureKit, rehearse: Rehearse) {
   return model;
 }
 
-/** Fetches the models that every match shows from its first minutes on, and readies the stage to draw them. */
+/** Fetches the models that are in sight where every match opens, in the Amber base, and readies the stage to draw them. */
 export async function preloadFigures({ rehearse }: Stage) {
-  const names = ['guardian', 'walker', ...['trooper', 'medic', 'melee', 'container', 'base_guardian', 'shrine', 'patron']
-    .flatMap((kind) => ['amber', 'sapphire'].map((team) => `${kind}_${team}`))];
-  for (const name of names) load(figureUrl(name));
+  const names = ['gargoyle', 'patron_amber', 'shrine_amber', 'base_guardian_amber', 'walker', 'guardian'];
+  for (const name of names) load(figureUrl(name), RANK.nearby);
   for (const name of names) for (const kit of await loadSkins(name)) if (kit) await rehearsed(kit, rehearse);
 }
 
@@ -57,6 +59,8 @@ const LOADED_AT_ONCE = 3;
 const REST = 3000;
 /** How far from where it stands a unit is looked for as long as its model, which tells its size, is not there. */
 const REACH = 500;
+/** How far from the hero shown first the opening waits for units, about half of the way to the other base. */
+const NEARBY = 10000;
 /** Seconds the longest pieces of any model lie around. */
 const REMAINS = 20;
 /** The game's attachment point for effects over the head of each kind of trooper, in the space of its head bone. */
@@ -72,10 +76,10 @@ const UP = new THREE.Vector3(0, 0, 1);
 const UPRIGHT = toSource(new THREE.Object3D(), 1).quaternion;
 
 /** A model in one of its skins, and the copies of it that are not in view. */
-interface Kind { name: string; skin: number; from: number; missed?: boolean; kit?: FigureKit; spare: FigureModel[] }
+interface Kind { name: string; skin: number; from: number; nearby?: boolean; missed?: boolean; kit?: FigureKit; spare: FigureModel[] }
 
 /** Draws every unit but the heroes, in the models, clips and sizes the replay records for them. */
-export function createFigures(replay: Replay, parent: THREE.Object3D, rehearse: Rehearse, requestDraw: () => void) {
+export function createFigures(replay: Replay, parent: THREE.Object3D, rehearse: Rehearse, requestDraw: () => void, opening: Opening = { tick: 0, hero: -1 }) {
   const { tickRate } = replay;
   const step = replay.unitStride * replay.ticksPerSample;
   const at = {} as UnitState;
@@ -139,34 +143,52 @@ export function createFigures(replay: Replay, parent: THREE.Object3D, rehearse: 
       kindOf.set(look, kind);
     }
   }
-  /** By their first appearance, except that those missed in the view come first. */
-  const waiting = [...kinds.values()].sort((a, b) => a.from - b.from);
+  const first = replay.heroes[opening.hero], around = first && sampleHero(replay, first, opening.tick, {} as HeroState);
+  for (const actor of spans[Math.floor(opening.tick / SPAN)] ?? []) {
+    // Some only come a few ticks later.
+    const tick = Math.max(opening.tick, actor.from);
+    if (tick > opening.tick + tickRate || !isThere(actor, tick)) continue;
+    const { looks } = actor.figure, kind = kindOf.get(looks[Math.max(0, firstAtOrAfter(looks, tick, false) - 1)]);
+    actor.place(tick);
+    if (kind && (!around || Math.hypot(at.x - around.x, at.y - around.y, at.z - around.z) < NEARBY)) kind.nearby = true;
+  }
+  /** Those near the opening, then by their first appearance, except that those missed in the view come first. */
+  const waiting = [...kinds.values()].sort((a, b) => Number(!!b.nearby) - Number(!!a.nearby) || a.from - b.from);
+  const ask = ({ name, nearby }: Kind) => load(figureUrl(name), nearby ? RANK.nearby : RANK.later);
+  let rushing = 0;
   const hurry = (kind: Kind) => {
     kind.missed = true;
+    load(figureUrl(kind.name), RANK.now);
     const i = waiting.indexOf(kind);
     if (i > 0) waiting.unshift(...waiting.splice(i, 1));
+    // Those that go by first appearance may all be held up by downloads that come last.
+    if (i < 0 || rushing === LOADED_AT_ONCE) return;
+    rushing++;
+    fetchKinds(true).finally(() => rushing--);
   };
   let settle = () => {};
-  /** Once all that is there from the start can be drawn. */
+  /** Once all that is in sight at the opening can be drawn. */
   const ready = new Promise<void>((resolve) => { settle = resolve; });
-  const opening = waiting[0]?.from;
-  let missing = waiting.filter(({ from }) => from === opening).length;
+  let missing = waiting.filter(({ nearby }) => nearby).length;
   let drawnTick = NaN, moved = -Infinity;
   const mayRest = () => !missing && waiting.length > 0 && !waiting[0].missed && performance.now() - moved < 250;
-  const fetchKinds = async () => {
-    for (let kind = waiting.shift(); kind; kind = waiting.shift()) {
+  const fetchKinds = async (missed = false) => {
+    while (waiting.length && (!missed || waiting[0].missed)) {
+      const kind = waiting.shift()!;
+      ask(kind);
       const kit = await loadFigure(kind.name, kind.skin);
-      if (waiting.length) load(figureUrl(waiting[0].name));
+      if (waiting.length) ask(waiting[0]);
       if (kit) {
         kind.spare.push(await rehearsed(kit, rehearse));
         kind.kit = kit;
         requestDraw();
       }
-      if (kind.from === opening && !--missing) settle();
+      if (kind.nearby && !--missing) settle();
       for (const since = performance.now(); mayRest() && performance.now() - since < REST;) await new Promise((resolve) => setTimeout(resolve, 100));
     }
   };
-  Promise.all(Array.from({ length: LOADED_AT_ONCE }, fetchKinds)).then(settle);
+  if (!missing) settle();
+  Promise.all(Array.from({ length: LOADED_AT_ONCE }, () => fetchKinds())).then(settle);
 
   const shown = new Map<Actor, { kind: Kind; model: FigureModel; held: { group: THREE.Object3D; model: FigureModel }; moved: number }>();
   const release = (actor: Actor) => {

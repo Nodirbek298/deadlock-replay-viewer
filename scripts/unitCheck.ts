@@ -1,6 +1,10 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { copyFileSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { MeshoptDecoder } from 'three/addons/libs/meshopt_decoder.module.js';
@@ -14,6 +18,7 @@ import unitModels from '../src/replay/unitModels.json' with { type: 'json' };
 import { createDebris, shapeOf } from '../src/viewer/debris.ts';
 import { createFigureModel, createKit, sizeOf } from '../src/viewer/figureModel.ts';
 import { createFigures } from '../src/viewer/figures.ts';
+import { readGlb } from './split-map.ts';
 
 const { DEG2RAD, RAD2DEG } = THREE.MathUtils;
 const file = (name: string) => new URL(`../public/game/units/${name}.glb`, import.meta.url);
@@ -115,6 +120,41 @@ function checkMaterials() {
   }
 }
 
+/** Pictures that several models have in common are files of their own. */
+async function checkPictures() {
+  const units = fileURLToPath(new URL('../public/game/units', import.meta.url)), users = new Map<string, number>();
+  for (const name of readdirSync(units).filter((name) => name.endsWith('.glb'))) {
+    const uris: string[] = (readGlb(readFileSync(join(units, name))).json.images ?? []).flatMap(({ uri }: { uri?: string }) => uri ?? []);
+    for (const uri of new Set(uris)) users.set(uri, (users.get(uri) ?? 0) + 1);
+  }
+  assert.deepEqual([...users.keys()].sort(), readdirSync(join(units, 'pictures')).map((name) => `pictures/${name}`).sort(), 'every picture is there and has a use');
+  assert.ok([...users.values()].every((count) => count > 1));
+
+  const { sharePictures } = await import('./pictures.mjs' as string);
+  const folder = mkdtempSync(join(tmpdir(), 'units-')), names = ['giftbox_1.glb', 'giftbox_2.glb'];
+  try {
+    mkdirSync(join(folder, 'pictures'));
+    for (const name of [...names, ...users.keys()]) copyFileSync(join(units, name), join(folder, name));
+    const stored = () => readdirSync(join(folder, 'pictures')), digests = () => names.map((name) => createHash('sha256').update(readFileSync(join(folder, name))).digest('hex'));
+    const before = digests();
+    sharePictures(folder);
+    assert.deepEqual(digests(), before, 'nothing changes a second time');
+    const shared = stored();
+    assert.ok(shared.length && shared.length < users.size, 'unused pictures go');
+    rmSync(join(folder, names[1]));
+    sharePictures(folder);
+    assert.equal(stored().length, 0, 'the last model that has a picture takes it back');
+    const { json, bytes } = readGlb(readFileSync(join(folder, names[0])));
+    assert.ok(json.images.every(({ bufferView }: { bufferView: number }) => bytes(bufferView).toString('latin1', 8, 12) === 'WEBP'));
+    copyFileSync(join(units, names[1]), join(folder, names[1]));
+    for (const name of shared) copyFileSync(join(units, 'pictures', name), join(folder, 'pictures', name));
+    sharePictures(folder);
+    assert.deepEqual(digests(), before, 'and shares it again with one that is added');
+  } finally {
+    rmSync(folder, { recursive: true });
+  }
+}
+
 /** Each program that is drawn with for the first time stops the picture. */
 async function checkPrograms() {
   const { kit } = await loadModel('trooper_amber');
@@ -140,14 +180,14 @@ async function checkLoading() {
   };
   try {
     const figures = ['start', ...Array.from({ length: 12 }, (_, i) => `behind${i}`), 'ahead'].map((model, i): Figure => ({
-      looks: [{ tick: i ? 1 : 0, model, skin: 0, scale: 1, mask: 1, invulnerable: false }], until: 9999, poses: new Uint32Array(), width: 1,
+      looks: [{ tick: i ? 100 : 0, model, skin: 0, scale: 1, mask: 1, invulnerable: false }], until: 9999, poses: new Uint32Array(), width: 1,
       path: Float32Array.of(0, model === 'ahead' ? 1000 : -5000, 0, 0, 0),
     }));
-    const replay = { units: [], objectives: [], figures, tickRate: 64, unitStride: 1, ticksPerSample: 1, sampleCount: 9999 } as unknown as Replay;
+    const replay = { heroes: [], units: [], objectives: [], figures, tickRate: 64, unitStride: 1, ticksPerSample: 1, sampleCount: 9999 } as unknown as Replay;
     const units = createFigures(replay, new THREE.Group(), async () => {}, () => {});
     const eye = new THREE.Vector3(), frustum = new THREE.Frustum().setFromProjectionMatrix(new THREE.Matrix4().makeOrthographic(0, 3000, 1000, -1000, -1000, 1000));
     const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
-    for (let tick = 2; tick < 20; tick++) {
+    for (let tick = 101; tick < 119; tick++) {
       units.update(tick, frustum, eye, null, () => true);
       await wait(16);
     }
@@ -276,6 +316,7 @@ export async function checkUnits() {
   checkRecipes();
   checkPlaces();
   checkMaterials();
+  await checkPictures();
   await checkPrograms();
   await checkLoading();
   await checkModels();

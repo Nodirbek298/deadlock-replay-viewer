@@ -9,11 +9,13 @@ import type { Fight } from '../replay/fights.ts';
 import { approach, verticalFov } from '../replay/zoom.ts';
 import { isStanding, TELEPORT_SPEED } from '../replay/sample.ts';
 import { heroTimeline, lastAtOrBefore, ultimateAt, ziplineTeams } from '../replay/timeline.ts';
-import { createHeroModel, grounded, HERO_ORDER, preloadHero, staysGrounded, XRAY_ORDER, xrayMaterial } from './heroModel.ts';
+import { RANK } from './assets.ts';
+import { createHeroModel, grounded, HERO_ORDER, hurryHero, isHere, preloadHero, staysGrounded, XRAY_ORDER, xrayMaterial } from './heroModel.ts';
 import { createHeroPasses } from './heroShading.ts';
 import type { HeroModel } from './heroModel.ts';
 import { createDamageOverlay } from './damage.ts';
 import { canWait, createFigures, preloadFigures } from './figures.ts';
+import type { Opening } from './figures.ts';
 import { createProps } from './props.ts';
 import { labelFor } from './labels.ts';
 import { mapSeconds, veilOpening } from './mapMaterials.ts';
@@ -33,7 +35,7 @@ import { MAX_PIXEL_RATIO, ORBIT_FOV, OVERVIEW, OVERVIEW_HAZE } from './stage.ts'
 import type { Stage } from './stage.ts';
 import { createSolid, orbitClearance } from './walls.ts';
 import type { createWalls } from './walls.ts';
-import type { Replay, Team } from '../replay/types.ts';
+import type { HeroTrack, Replay, Team } from '../replay/types.ts';
 
 const TEAM_COLORS = ['#d4860b', '#4d75c3'];
 export const teamColor = (team: Team) => TEAM_COLORS[team] ?? '#aab1bd';
@@ -63,16 +65,17 @@ const CLOTH_PIXELS = 30;
 const CABLE_STEPS = 16;
 const AT_SHOULDER = { out: 0, along: 0 };
 
-/** Fetches a hero that is in the match, or else the models that every match uses, and readies the stage to draw them. */
-export async function preloadModels(stage: Stage, heroId?: number) {
+/** Fetches a hero that is in the match, or else the models that every match opens on, and readies the stage to draw them. */
+export async function preloadModels(stage: Stage, heroId?: number, team?: Team) {
   if (heroId === undefined) return preloadFigures(stage);
-  const model = await preloadHero(heroId);
+  // Matches open on a hero of the Amber side, as long as it has one alive.
+  const model = await preloadHero(heroId, team === 0);
   if (model) await stage.rehearse(model);
 }
 
 /** Shows a replay on a stage, which it takes over and disposes of with itself. */
 export function createView(container: HTMLElement, stage: Stage, replay: Replay, fights: Fight[], onSelect: (hero: number) => void,
-  requestDraw: () => void, onZoom: (share: number) => void) {
+  requestDraw: () => void, onZoom: (share: number) => void, opening: Opening) {
   const { renderer, scene, camera, composer, bloom, fog, world, orbitFocus, orbitDrop, holeDepth } = stage;
   const labelRenderer = new CSS2DRenderer();
   labelRenderer.domElement.className = 'labels';
@@ -194,6 +197,7 @@ export function createView(container: HTMLElement, stage: Stage, replay: Replay,
   const heroPasses = createHeroPasses();
   scene.onBeforeRender = (renderer, _, camera) => heroPasses.render(renderer, camera);
   const arriving: Promise<void>[] = [];
+  const isFirst = ({ team }: HeroTrack) => team === (replay.heroes[opening.hero]?.team ?? team);
   const heroes = replay.heroes.map((hero, index) => {
     const group = new THREE.Group();
     const color = teamColor(hero.team);
@@ -230,8 +234,8 @@ export function createView(container: HTMLElement, stage: Stage, replay: Replay,
 
     const timeline = heroTimeline(replay, index);
     const hits = blowsTo(replay, index);
-    const entry = { hero, group, ring, fallen: null as { sample: number; on: typeof stage.collision; fall: HeroModel['fall'] } | null, ghost, label, element, plate, indicator, cast, timeline, hits, anchor: 0, anchoredAt: -Infinity, seenAt: -Infinity, seenBy: -1, shownCast: '', model: null as HeroModel | null, moved: NaN };
-    arriving.push(createHeroModel(hero, replay.topologies, replay.ticksPerSample / replay.tickRate, HERO_SCALE, ghost).then(async (model) => {
+    const entry = { hero, group, ring, fallen: null as { sample: number; on: typeof stage.collision; fall: HeroModel['fall'] } | null, ghost, label, element, plate, indicator, cast, timeline, hits, anchor: 0, anchoredAt: -Infinity, seenAt: -Infinity, seenBy: -1, shownCast: '', model: null as HeroModel | null, missed: false, moved: NaN };
+    arriving.push(createHeroModel(hero, replay.topologies, replay.ticksPerSample / replay.tickRate, HERO_SCALE, ghost, isFirst(hero) ? RANK.now : RANK.rest).then(async (model) => {
       if (!model || disposed) return;
       model.object.visible = false;
       group.add(model.object);
@@ -247,7 +251,7 @@ export function createView(container: HTMLElement, stage: Stage, replay: Replay,
 
   const updateUnitPlates = createUnitPlates(replay, labels, teamColor);
 
-  const figures = createFigures(replay, world, stage.rehearse, requestDraw);
+  const figures = createFigures(replay, world, stage.rehearse, requestDraw, opening);
   const props = createProps(replay, world, stage.rehearse, figures.ready, requestDraw);
   const frustum = new THREE.Frustum();
   const projection = new THREE.Matrix4();
@@ -478,8 +482,9 @@ export function createView(container: HTMLElement, stage: Stage, replay: Replay,
   return {
     /** Draws everything once unseen, so that playback does not stop for it. */
     async prepare() {
-      // Those that are still downloading by then join the match later.
-      await Promise.race([Promise.allSettled([figures.ready, ...arriving]), new Promise((resolve) => setTimeout(resolve, 2000))]);
+      // Those that are still downloading by then join the match later, and so do heroes of the other side that are only now.
+      const awaited = arriving.filter((_, i) => isFirst(replay.heroes[i]) || isHere(replay.heroes[i].heroId));
+      await Promise.race([Promise.allSettled([figures.ready, ...awaited]), new Promise((resolve) => setTimeout(resolve, 2000))]);
       await stage.warm(world);
       if (!disposed) useMap();
     },
@@ -571,6 +576,9 @@ export function createView(container: HTMLElement, stage: Stage, replay: Replay,
             model.solid.value = !close || !timeline.state.health ? 1 : index === followed ? solidity(depth, 50)
               : distance < 150 ? solidity(Math.abs(depth), 100) : 1;
           }
+        } else if (!entry.missed && (drawn || index === followed)) {
+          entry.missed = true;
+          hurryHero(hero);
         }
         if (close) label.visible &&= visible && index !== followed;
         if (!label.visible) return;

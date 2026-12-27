@@ -793,11 +793,11 @@ export interface Zipline {
 
 export interface ReplayParser {
   /** onProgress receives the fraction of the file consumed, 0..1, and onHero each hero as it first appears. */
-  parse(file: Blob, onProgress: (fraction: number) => void, onHero?: (heroId: number) => void): Promise<Replay>;
+  parse(file: Blob, onProgress: (fraction: number) => void, onHero?: (heroId: number, team: Team) => void): Promise<Replay>;
 }
 
 export type WorkerMessage =
   | { type: 'progress'; percent: number }
-  | { type: 'hero'; heroId: number }
+  | { type: 'hero'; heroId: number; team: Team }
   | { type: 'done'; replay: Replay }
   | { type: 'error'; message: string };

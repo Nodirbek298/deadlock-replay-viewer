@@ -1375,7 +1375,7 @@ export const deademParser: ReplayParser = {
           };
           trackByController.set(controller.index, track);
           tracks.push(track);
-          onHero?.(heroId);
+          onHero?.(heroId, team);
         }
         const pawn = demo.getEntityByHandle(pawnOf(controller)!);
         recordPlayer(track.state, controller, pawn, n, now, interval, playing);

@@ -5,7 +5,7 @@ import { placeFigure, sampleHero, sampleUnit } from '../replay/sample.ts';
 import type { HeroState, UnitState } from '../replay/sample.ts';
 import { lastAtOrBefore } from '../replay/timeline.ts';
 import type { EffectStream, Objective, Replay, Shot, Team, Unit } from '../replay/types.ts';
-import { loadAsset } from './assets.ts';
+import { loadAsset, moveUp, RANK } from './assets.ts';
 import { createStatuses, statusLook } from './bodyStatus.ts';
 import type { StatusUniforms } from './bodyStatus.ts';
 import { bulletEffects, createBullets } from './bullets.ts';
@@ -58,13 +58,17 @@ const group = (path: string) => path.split('/').slice(1, path.split('/').length 
 const asText = async (bytes: ArrayBuffer) => new Response(new Response(bytes).body!.pipeThrough(new DecompressionStream('gzip'))).text();
 
 function createTextures(sheets: Index['sheets'], materials: Index['materials'], loaded: () => void) {
-  const entries = new Map<string, { texture?: THREE.Texture; bytes: number; used: number }>();
+  interface Entry { texture?: THREE.Texture; bytes: number; used: number; waits?: boolean }
+  const entries = new Map<string, Entry>();
   let frame = 0;
   let total = 0;
   let closed = false;
 
-  async function fetchTexture(name: string, entry: { texture?: THREE.Texture; bytes: number }) {
-    const texture = await loadTexture(new Blob([await loadAsset(`game/fx/textures/${name}.webp`)]), !name.startsWith('status-'));
+  const urlOf = (name: string) => `game/fx/textures/${name}.webp`;
+
+  async function fetchTexture(name: string, entry: Entry) {
+    const bytes = await loadAsset(urlOf(name), undefined, entry.waits ? RANK.rest : RANK.now);
+    const texture = await loadTexture(new Blob([bytes]), !name.startsWith('status-'));
     if (closed || entries.get(name) !== entry) return texture.dispose();
     texture.anisotropy = 4;
     entry.texture = texture;
@@ -73,13 +77,24 @@ function createTextures(sheets: Index['sheets'], materials: Index['materials'], 
     loaded();
   }
 
+  const add = (name: string, waits: boolean) => {
+    const entry: Entry = { bytes: 0, used: 0, waits };
+    entries.set(name, entry);
+    fetchTexture(name, entry).catch(() => {});
+    return entry;
+  };
+
   return {
     sheets, materials,
+    /** Fetches one that can wait until it is first drawn. */
+    foresee(name: string) {
+      if (!entries.has(name)) add(name, true);
+    },
     get(name: string) {
-      let entry = entries.get(name);
-      if (!entry) {
-        entries.set(name, entry = { bytes: 0, used: 0 });
-        fetchTexture(name, entry).catch(() => {});
+      const entry = entries.get(name) ?? add(name, false);
+      if (entry.waits) {
+        entry.waits = false;
+        moveUp(urlOf(name));
       }
       entry.used = frame;
       return entry.texture;
@@ -239,7 +254,7 @@ export function createEffects(replay: Replay & { effects: EffectStream }, stage:
     stage.renderer.domElement.addEventListener('webglcontextrestored', textures.renew);
     statuses = createStatuses(textures.get, requestDraw);
     draw = createEffectDraw(world, textures, stage.fog, requestDraw);
-    for (const system of systems.values()) if (system) for (const each of systemsOf(system)) for (const name of draw.texturesOf(each)) textures.get(name);
+    for (const system of systems.values()) if (system) for (const each of systemsOf(system)) for (const name of draw.texturesOf(each)) textures.foresee(name);
     flashes = stream.ids.map((id) => /muzzle|weapon_firing/.test(known.effects[id] ?? ''));
     bullets = createBullets(replay, weapons, known.effects, (name) => systems.get(name), surroundings, barrelOf);
     bullets.setTrace(ray);

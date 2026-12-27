@@ -42,11 +42,27 @@ export function createPose(bones: number): BonePose {
   return pose;
 }
 
+const ORDERS = [[1, 2, 3, 0], [0, 2, 3, 1], [0, 1, 3, 2], [0, 1, 2, 3]];
+
+/** The order in which a file has the four parts of a rotation: the one that is largest in the first key comes last. */
+export function partOrder(first: ArrayLike<number>) {
+  let largest = 0;
+  for (let k = 1; k < 4; k++) if (Math.abs(first[k]) > Math.abs(first[largest])) largest = k;
+  return ORDERS[largest];
+}
+
+/** The last part of a rotation as the others have it, in 1/4096, with the sign it had a key before. A file has what this is off by. */
+export function lastPart(x: number, y: number, z: number, before: number) {
+  // No square root of a whole number is near a half, so this rounds alike everywhere.
+  const part = Math.floor(Math.sqrt(Math.max(0, 4096 * 4096 - x * x - y * y - z * z)) + 0.5);
+  return before < 0 ? -part : part;
+}
+
 export function readLibrary(buffer: ArrayBuffer): ClipLibrary {
   const length = new DataView(buffer).getUint32(0, true);
   const header = JSON.parse(new TextDecoder().decode(new Uint8Array(buffer, 4, length))) as {
     clips: ([string, number, number, number] | null)[]; bones: string[]; parents: number[];
-    masks: [string, Record<number, number>][]; tracks: number; times: number; values: number;
+    masks: [string, Record<number, number>][]; tracks: number; times: number; values: number; lists: number; steps: number; streams: number[];
   };
   let at = 4 + length;
   const { bones, parents } = header;
@@ -60,9 +76,22 @@ export function readLibrary(buffer: ArrayBuffer): ClipLibrary {
     for (let i = 0; i < count; i++) result[i] = low[i] | (high[i] << 8);
     return result;
   }
+  const count = header.tracks / 2;
   const layout = words(header.tracks);
-  const times = words(header.times);
-  const folded = words(header.values);
+  const uses = words(count);
+  const lengths = words(header.lists);
+  const steps = words(header.steps);
+  const bytes = new Uint8Array(buffer);
+  let wide = header.streams.reduce((sum, size) => sum + size, at);
+  const streams = header.streams.map((size) => {
+    const differences = new Int16Array(size);
+    for (let i = 0; i < size; i++) {
+      let folded = bytes[at++];
+      if (folded === 255) folded = bytes[wide++] | (bytes[wide++] << 8);
+      differences[i] = (folded >> 1) ^ -(folded & 1);
+    }
+    return differences;
+  });
 
   const rest = createPose(bones.length);
   for (let i = 0; i < bones.length; i++) {
@@ -71,36 +100,57 @@ export function readLibrary(buffer: ArrayBuffer): ClipLibrary {
     rest.scale.set(transforms.subarray(i * 10 + 7, i * 10 + 10), i * 3);
   }
 
-  const count = header.tracks / 2;
+  const lists = new Uint32Array(header.lists);
+  let step = 0;
+  lengths.forEach((keys, list) => {
+    lists[list] = step++;
+    for (let i = 1; i < keys; i++, step++) steps[step] += steps[step - 1];
+  });
+
   const tracks = { bone: new Uint16Array(count), path: new Uint8Array(count), keys: new Uint32Array(count + 1), values: new Uint32Array(count) };
+  const times = new Uint16Array(header.times);
   const values = new Float32Array(header.values);
   const moved = new Uint8Array(bones.length);
-  let read = 0;
+  const turns = { first: streams[0], later: streams.slice(2, 6), track: 0, key: 0 };
+  const others = { first: streams[1], later: streams.slice(6), track: 0, key: 0 };
+  let to = 0;
   for (let track = 0; track < count; track++) {
     const keys = layout[track * 2 + 1] >> 2;
     const path = layout[track * 2 + 1] & 3;
-    const size = path === ROTATION ? 4 : 3;
+    const time = tracks.keys[track], list = lists[uses[track]];
     moved[tracks.bone[track] = layout[track * 2]] = 1;
     tracks.path[track] = path;
-    tracks.keys[track + 1] = tracks.keys[track] + keys;
-    tracks.values[track] = read;
-    for (let k = 0; k < size; k++) {
-      let value = 0;
-      for (let i = 0; i < keys; i++) {
-        const difference = folded[read + k * keys + i];
-        value += (difference >> 1) ^ -(difference & 1);
-        values[read + i * size + k] = value / 4096;
-      }
+    tracks.keys[track + 1] = time + keys;
+    tracks.values[track] = to;
+    for (let i = 0; i < keys; i++) times[time + i] = steps[list + i];
+
+    const kind = path === ROTATION ? turns : others;
+    const size = path === ROTATION ? 4 : 3;
+    const first = kind.first.subarray(kind.track, kind.track += size);
+    const [x, y, z, w] = path === ROTATION ? partOrder(first) : ORDERS[3];
+    const [dx, dy, dz, dw] = kind.later;
+    let a = first[x], b = first[y], c = first[z], d = first[w];
+    for (let i = kind.key, end = kind.key += keys - 1; ; i++) {
+      values[to + x] = a / 4096;
+      values[to + y] = b / 4096;
+      values[to + z] = c / 4096;
+      if (size === 4) values[to + w] = d / 4096;
+      to += size;
+      if (i >= end) break;
+      // Sums wrap around at 16 bits.
+      a = ((a + dx[i]) << 16) >> 16;
+      b = ((b + dy[i]) << 16) >> 16;
+      c = ((c + dz[i]) << 16) >> 16;
+      if (size === 4) d = ((lastPart(a, b, c, d) + dw[i]) << 16) >> 16;
     }
-    read += keys * size;
   }
 
-  let first = 0;
+  let from = 0;
   const clips = header.clips.map((clip) => {
     if (!clip) return null;
     const [name, seconds, additive, tracks] = clip;
-    first += tracks;
-    return { name, seconds, additive: !!additive, first: first - tracks, last: first };
+    from += tracks;
+    return { name, seconds, additive: !!additive, first: from - tracks, last: from };
   });
   const masks = header.masks.map(([, weights]) => {
     const mask = new Float32Array(bones.length);

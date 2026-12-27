@@ -8,7 +8,7 @@ import { clone } from 'three/addons/utils/SkeletonUtils.js';
 import { bindCloth, createClothCollision, isGarment } from '../animation/cloth.ts';
 import { createFall } from '../animation/fall.ts';
 import type { RagdollData } from '../animation/ragdoll.ts';
-import { loadAsset } from './assets.ts';
+import { isComing, loadAsset, moveUp, RANK } from './assets.ts';
 import { floatNumbers, gatherBones } from './bones.ts';
 import { breathe } from './frames.ts';
 import { asShown } from './grade.ts';
@@ -146,23 +146,25 @@ const HERO_SLACK = 4;
 export const XRAY_ORDER = 1;
 export const HERO_ORDER = 2;
 
-async function loadGzip(url: string) {
-  const { body } = new Response(await loadAsset(url));
+async function loadGzip(url: string, rank: number) {
+  const { body } = new Response(await loadAsset(url, undefined, rank));
   return new Response(body!.pipeThrough(new DecompressionStream('gzip'))).arrayBuffer();
 }
 
 /** Movement clips, a gzipped GLB without meshes. Heroes that have none keep the clips of their model. */
-async function loadMoves(url: string) {
+async function loadMoves(url: string, rank: number) {
   try {
-    return (await loader.parseAsync(await loadGzip(url), '')).animations;
+    return (await loader.parseAsync(await loadGzip(url, rank), '')).animations;
   } catch {
     return [];
   }
 }
 
 /** Every clip the game animates a hero with. Without them a hero only moves around. */
-function loadLibrary(id: number | string) {
-  if (!libraries.has(id)) libraries.set(id, loadGzip(`game/clips/${id}.bin`).then(readLibrary).catch(() => null));
+function loadLibrary(id: number | string, rank: number) {
+  const url = `game/clips/${id}.bin`;
+  if (libraries.has(id)) moveUp(url, rank);
+  else libraries.set(id, loadGzip(url, rank).then(readLibrary).catch(() => null));
   return libraries.get(id)!;
 }
 
@@ -170,7 +172,7 @@ const loadRagdoll = (heroId: number): Promise<RagdollData | null> =>
   loadAsset(`game/ragdolls/${heroId}.json`).then((bytes) => JSON.parse(new TextDecoder().decode(bytes))).catch(() => null);
 
 async function loadModel(url: string) {
-  const gltf = await loader.parseAsync(await loadAsset(url), '');
+  const gltf = await loader.parseAsync(await loadAsset(url), THREE.LoaderUtils.extractUrlBase(url));
   const { json, cache, extensions } = gltf.parser as unknown as {
     json: { extensions?: object }; cache: { removeAll(): void }; extensions: Record<string, { body?: ArrayBuffer | null }>;
   };
@@ -190,8 +192,8 @@ function dropStillShapes({ scene, animations }: GLTF) {
   });
 }
 
-async function loadHero(url: string) {
-  const [gltf, moves] = await Promise.all([loadModel(url), loadMoves(url.replace('/heroes/', '/moves/').replace('.glb', '.bin')), loadReflection()]);
+async function loadHero(url: string, rank: number) {
+  const [gltf, moves] = await Promise.all([loadModel(url), loadMoves(url.replace('/heroes/', '/moves/').replace('.glb', '.bin'), rank), loadReflection()]);
   mergeMoves(gltf, moves);
   dropStillShapes(gltf);
   bindCloth(gltf);
@@ -214,9 +216,12 @@ function floatBones(gltf: GLTF) {
 }
 
 /** Written by scripts/export-assets.mjs: meters, Y up, facing +Z. */
-export function load(url: string) {
-  if (!loaded.has(url)) {
-    loaded.set(url, (url.startsWith('game/heroes/') ? loadHero(url) : loadModel(url)).then(floatBones).catch(() => {
+export function load(url: string, rank = RANK.rest) {
+  if (loaded.has(url)) moveUp(url, rank);
+  else {
+    // What reads the model joins this download.
+    loadAsset(url, undefined, rank).catch(() => {});
+    loaded.set(url, (url.startsWith('game/heroes/') ? loadHero(url, rank) : loadModel(url)).then(floatBones).catch(() => {
       loaded.delete(url);
       return null;
     }));
@@ -228,6 +233,16 @@ const heroUrl = (id: number | string) => `game/heroes/${id}.glb`;
 
 /** The hero's own model, then those of the other bodies that the replay has the hero in. */
 const bodiesOf = (hero: HeroTrack) => [...new Set([undefined, ...hero.bodies?.map(({ body }) => body) ?? []])];
+
+const filesOf = (id: number | string) => [heroUrl(id), `game/moves/${id}.bin`, `game/clips/${id}.bin`];
+
+/** Has what a hero is drawn with come before all that can wait. */
+export function hurryHero(hero: HeroTrack) {
+  for (const name of bodiesOf(hero)) for (const url of filesOf(name ?? hero.heroId)) moveUp(url);
+}
+
+/** Whether a hero's model has come down, along with its clips. */
+export const isHere = (heroId: number) => !filesOf(heroId).some(isComing);
 
 /** Lets go of all models. Only the graphics card has their textures, and it loses them along with the stage. */
 export function forgetModels() {
@@ -409,13 +424,13 @@ function dressHero(meshes: THREE.SkinnedMesh[], uniforms: ShadedHero['uniforms']
   return { solids, outlines };
 }
 
-/** Whether a hero's model can be read. */
-export const hasModel = async (heroId: number) => !!await load(heroUrl(heroId));
+/** Whether a hero's model can be read, once its clips are there too, which it is not drawn without. */
+export const hasModel = async (heroId: number) => !!(await Promise.all([load(heroUrl(heroId)), loadLibrary(heroId, RANK.rest)]))[0];
 
 /** Fetches a hero's model ahead of createHeroModel. Returns what the hero looks like. */
-export async function preloadHero(heroId: number) {
-  loadLibrary(heroId);
-  const gltf = await load(heroUrl(heroId));
+export async function preloadHero(heroId: number, isFirst: boolean) {
+  loadLibrary(heroId, isFirst ? RANK.opening : RANK.rest);
+  const gltf = await load(heroUrl(heroId), isFirst ? RANK.now : RANK.rest);
   if (!gltf) return null;
   const model = clone(gltf.scene);
   dressHero(skinnedMeshes(model), heroUniforms(), xrayMaterial('#fff'));
@@ -423,9 +438,9 @@ export async function preloadHero(heroId: number) {
 }
 
 async function createBody(
-  id: number | string, hero: HeroTrack, topologies: Replay['topologies'], sampleSeconds: number, uniforms: ShadedHero['uniforms'], xray: THREE.Material,
+  id: number | string, rank: number, hero: HeroTrack, topologies: Replay['topologies'], sampleSeconds: number, uniforms: ShadedHero['uniforms'], xray: THREE.Material,
 ) {
-  const [gltf, library, ragdoll] = await Promise.all([load(heroUrl(id)), loadLibrary(id), typeof id === 'number' ? loadRagdoll(id) : null]);
+  const [gltf, library, ragdoll] = await Promise.all([load(heroUrl(id), rank), loadLibrary(id, rank), typeof id === 'number' ? loadRagdoll(id) : null]);
   if (!gltf) return;
   await breathe();
 
@@ -469,12 +484,12 @@ async function createBody(
  * Null when there is no model for the hero.
  */
 export async function createHeroModel(
-  hero: HeroTrack, topologies: Replay['topologies'], sampleSeconds: number, scale: number, xray: THREE.Material,
+  hero: HeroTrack, topologies: Replay['topologies'], sampleSeconds: number, scale: number, xray: THREE.Material, rank: number,
 ): Promise<HeroModel | null> {
   const uniforms = heroUniforms();
   const bodies = new Map(await Promise.all(bodiesOf(hero).map(async (name) => {
     const track = name ? { ...hero, recipes: hero.bodyRecipes?.[name] } : hero;
-    return [name, await createBody(name ?? hero.heroId, track, topologies, sampleSeconds, uniforms, xray)] as const;
+    return [name, await createBody(name ?? hero.heroId, rank, track, topologies, sampleSeconds, uniforms, xray)] as const;
   })));
   const own = bodies.get(undefined);
   if (!own) return null;

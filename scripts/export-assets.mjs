@@ -16,7 +16,7 @@ import { gzipSync } from 'node:zlib';
 
 import { Document, NodeIO } from '@gltf-transform/core';
 import { ALL_EXTENSIONS, EXTTextureWebP, KHRDracoMeshCompression, KHRMaterialsEmissiveStrength, KHRMaterialsVariants } from '@gltf-transform/extensions';
-import { dedup, draco, mergeDocuments, meshopt, prune, quantize, resample, simplifyPrimitive, weld } from '@gltf-transform/functions';
+import { dedup, draco, listTextureSlots, mergeDocuments, meshopt, prune, quantize, resample, simplifyPrimitive, weld } from '@gltf-transform/functions';
 import draco3d from 'draco3dgltf';
 import { MeshoptDecoder, MeshoptEncoder, MeshoptSimplifier } from 'meshoptimizer';
 import sharp from 'sharp';
@@ -28,7 +28,9 @@ import { HERO_NAMES } from '../src/replay/heroNames.ts';
 import { bakeHeroMaterials, toLinear, toSrgb } from './heroMaterials.mjs';
 import { overlayLight, packAir, packLightmap, packReflection, packSky } from './light.mjs';
 import { exportParticleModels } from './model-export.mjs';
+import { packLibrary, packSight } from './pack.mjs';
 import { compactSystem, controlPointSetups, damageFlashes, parseKv3, particleTexture, pickupParticles, weaponInfos, writeStatusTextures } from './particle-export.mjs';
+import { packAlpha, sharePictures } from './pictures.mjs';
 import { splitMap } from './split-map.ts';
 import { clipTable, listOf, modelInfo, modelSequences, paint, PROP_MODELS, resourceId, saturate, UNIT_MODELS } from './units.mjs';
 
@@ -175,7 +177,7 @@ async function webp(input, size, keepAlpha, quality = 90, grade) {
   image = image.resize(size, size, { fit: 'inside', withoutEnlargement: true });
   if (grade) image = await graded(image, grade);
   if (!keepAlpha && !grade?.keepMask) image = image.removeAlpha();
-  return new Uint8Array(await image.webp({ quality, alphaQuality: quality, exact: !!grade?.keepMask }).toBuffer());
+  return new Uint8Array(await packAlpha(await image.webp({ quality, alphaQuality: quality, exact: !!grade?.keepMask }).toBuffer()));
 }
 
 const LINEAR = Float32Array.from({ length: 256 }, (_, i) => toLinear(i / 255));
@@ -457,11 +459,10 @@ function exportSight(temp) {
     clusterOf[i] = data.readUInt32LE(regions.offset + i * 8);
     maskOf[i] = data.readUInt32LE(regions.offset + i * 8 + 4) >>> 8;
   }
-  const header = Int32Array.of(nodes.count, regions.count, masks.count, clusters, ...low, high[0] - low[0]);
-  const packed = gzipSync(Buffer.concat([
-    Buffer.from(header.buffer), data.subarray(masks.offset, masks.offset + masks.count * 8), Buffer.from(clusterOf.buffer), Buffer.from(maskOf.buffer),
-    data.subarray(rows.offset, rows.offset + clusters * rowBytes), kinds,
-  ]), { level: 9 });
+  const packed = packSight({
+    box: [...low, high[0] - low[0]], kinds, masks: data.subarray(masks.offset, masks.offset + masks.count * 8), clusterOf, maskOf,
+    clusters, rows: data.subarray(rows.offset, rows.offset + clusters * rowBytes),
+  });
   writeFileSync(join(output, 'sight.bin'), packed);
   console.log(`Wrote sight.bin (${(packed.length / 2 ** 20).toFixed(1)} MiB)`);
 }
@@ -1156,10 +1157,7 @@ function addHelpers(document, { bones, parents, rig, clips, data }) {
   });
 }
 
-/**
- * A hero's clips for src/animation/library.ts, gzipped: a JSON header, the rest pose, then the tracks, their key times
- * as fractions of the clip, and their values in 1/4096 as differences between keys, with the low and high bytes apart.
- */
+/** A hero's clips for src/animation/library.ts, with key times as fractions of the clip and values in 1/4096. */
 function packClips(document, { clips, bones, parents, masks }) {
   const nodes = new Map(document.getRoot().listNodes().map((node) => [node.getName(), node]));
   const rest = new Float32Array(bones.flatMap((bone) => {
@@ -1175,28 +1173,13 @@ function packClips(document, { clips, bones, parents, masks }) {
     for (const channel of channels) {
       const path = ['translation', 'rotation', 'scale'].indexOf(channel.getTargetPath());
       const input = channel.getSampler().getInput().getArray(), output = channel.getSampler().getOutput().getArray();
-      const size = path === 1 ? 4 : 3;
       tracks.push(bones.indexOf(channel.getTargetNode().getName()), input.length * 4 + path);
-      for (const time of input) times.push(Math.round(65535 * Math.min(1, time / seconds)));
-      for (let k = 0; k < size; k++) {
-        let previous = 0;
-        for (let i = k; i < output.length; i += size) {
-          const value = Math.max(-32767, Math.min(32767, Math.round(output[i] * 4096)));
-          values.push(value - previous);
-          previous = value;
-        }
-      }
+      for (const time of input) times.push(Math.round(65535 * Math.min(1, time / seconds || 0)));
+      for (const value of output) values.push(Math.max(-32767, Math.min(32767, Math.round(value * 4096))));
     }
     return [name, seconds, additive, channels.length];
   });
-  const json = Buffer.from(JSON.stringify({ clips: table, bones, parents, masks, tracks: tracks.length, times: times.length, values: values.length }));
-  const header = Buffer.alloc(4 + Math.ceil(json.length / 4) * 4, ' ');
-  header.writeUInt32LE(header.length - 4);
-  json.copy(header, 4);
-  // Small differences of either sign become small numbers.
-  const folded = values.map((value) => { const wrapped = (value << 16) >> 16; return (wrapped << 1) ^ (wrapped >> 31); });
-  const split = (list) => Buffer.concat([Buffer.from(list), Buffer.from(list.map((value) => value >> 8))]);
-  return gzipSync(Buffer.concat([header, Buffer.from(rest.buffer), split(tracks), split(times), split(folded)]), { level: 9 });
+  return packLibrary({ clips: table, bones, parents, masks }, rest, tracks, times, values);
 }
 
 /**
@@ -1652,6 +1635,7 @@ async function exportUnits(temp) {
     };
     await exportModel(temp, path, join(unitOutput, `${name}.glb`), name, { prepare, extra: pieces.map((piece) => piece.path), bones: /./, triangles: unitTriangles(name) });
   }
+  sharePictures(unitOutput);
 
   const skins = {};
   for (const body of units) {
@@ -1912,7 +1896,8 @@ async function slimModel(document, { clips, bones, upper = {}, triangles, hero }
   // Last, because prune() misreads WebP when it looks for single-color textures.
   document.createExtension(EXTTextureWebP).setRequired(true);
   for (const texture of root.listTextures()) {
-    const opaque = texture.listParents().every((parent) => parent.propertyType !== 'Material' || parent.getAlphaMode() === 'OPAQUE');
+    const opaque = texture.listParents().every((parent) => parent.propertyType !== 'Material' || parent.getAlphaMode() === 'OPAQUE')
+      || listTextureSlots(texture).every((slot) => slot === 'normalTexture');
     const source = Buffer.from(texture.getImage());
     // Alpha that says how much of a tint to take has nothing to do with the color under it.
     const tinted = opaque && root.listMaterials().some((material) => material.getBaseColorTexture() === texture && material.getExtras().wash);
@@ -1923,7 +1908,7 @@ async function slimModel(document, { clips, bones, upper = {}, triangles, hero }
         return sharp(data, { raw: info }).resize(HERO_TEXTURE, HERO_TEXTURE, { fit: 'inside', withoutEnlargement: true }).raw().toBuffer({ resolveWithObject: true });
       }));
       const joined = sharp(color.data, { raw: color.info }).joinChannel(mask.data, { raw: mask.info });
-      image = new Uint8Array(await joined.webp({ quality: 90, alphaQuality: 90, exact: true }).toBuffer());
+      image = new Uint8Array(await packAlpha(await joined.webp({ quality: 90, alphaQuality: 90, exact: true }).toBuffer()));
     } else image = await webp(source, HERO_TEXTURE, !opaque);
     texture.setImage(image).setMimeType('image/webp');
   }

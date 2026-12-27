@@ -9,13 +9,34 @@ import { bodyAt } from '../src/replay/timeline.ts';
 import type { Replay } from '../src/replay/types.ts';
 import { readLibrary } from '../src/animation/library.ts';
 import { recordedPose } from '../src/animation/recorded.ts';
+import { packLibrary } from './pack.mjs';
 
 function pack(...fields: [value: number, bits: number][]) {
   const bits = fields.flatMap(([value, count]) => Array.from({ length: count }, (_, i) => (value >> i) & 1));
   return Uint8Array.from({ length: Math.ceil(bits.length / 8) }, (_, i) => bits.slice(i * 8, i * 8 + 8).reduce((sum, bit, k) => sum | (bit << k), 0));
 }
 
+/** Clips are read as they were packed, whatever becomes of the part of a rotation that is worked out from the others. */
+function checkLayout() {
+  const turn = [[-4096, 0, 0, 0], [-2896, 2896, 0, 0], [100, 4095, 0, 0], [-3000, 2000, -1900, 10], [3000, -2000, 1900, 0], [0, 0, 0, -4096], [32767, -32767, 32767, -32767], [-32767, 32767, -32767, 32767], [1, 0, -1, 2]];
+  const move = [[0, 1, -1], [127, -127, 127], [-1, 1, 256], [32767, -32767, 0], [-32767, 32767, 0], [-32768, 32767, -32768]];
+  const tracks: [bone: number, path: number, times: number[], keys: number[][]][] = [
+    [1, 1, [0, 1, 2, 300, 301, 40000, 65000, 65534, 65535], turn], [1, 0, [0, 100, 200, 300, 400, 65535], move], [0, 1, [0], [[2048, -2048, 2048, -2048]]],
+    [0, 2, [0, 100, 200, 300, 400, 65535], move.toReversed()], [2, 1, [0, 1, 2, 300, 301, 40000, 65000, 65534, 65535], turn.toReversed()], [2, 0, [0], [[5, 6, 7]]],
+  ];
+  const rest = Float32Array.from({ length: 30 }, (_, i) => i / 7), times = tracks.flatMap(([, , at]) => at), values = tracks.flatMap(([, , , keys]) => keys.flat());
+  const packed = gunzipSync(packLibrary({ clips: [['a', 1.5, 0, 2], null, ['b', 0, 1, 4]], bones: ['x', 'y', 'z'], parents: [-1, 0, 1], masks: [['m', { 1: 0.25 }]] },
+    rest, tracks.flatMap(([bone, path, at]) => [bone, at.length * 4 + path]), times, values));
+  const library = readLibrary(new Uint8Array(packed).buffer);
+  assert.deepEqual([...library.values], values.map((value) => value / 4096));
+  assert.deepEqual([[...library.times], [...library.tracks.bone], [...library.tracks.path]], [times, tracks.map(([bone]) => bone), tracks.map(([, path]) => path)]);
+  assert.deepEqual([[...library.tracks.keys], [...library.tracks.values]], [[0, 9, 15, 16, 22, 31, 32], [0, 36, 54, 58, 76, 112]]);
+  assert.deepEqual(library.clips, [{ name: 'a', seconds: 1.5, additive: false, first: 0, last: 2 }, null, { name: 'b', seconds: 0, additive: true, first: 2, last: 6 }]);
+  assert.deepEqual([library.rest.scale[8], library.masks[0][1]], [rest[29], 0.25]);
+}
+
 export function checkRecipes() {
+  checkLayout();
   // Two clips blended under a mask made of two others, then a hand put in place of another bone.
   const topology = readTopology(pack([3, 4], [4, 3], [SAMPLE, 4], [SAMPLE, 4], [MODEL_SPACE, 4], [0, 3], [1, 3], [TWO_BONE_IK, 4], [2, 3]))!;
   assert.deepEqual([...topology], [SAMPLE, 0, 0, SAMPLE, 0, 0, MODEL_SPACE, 0, 1, TWO_BONE_IK, 2, 0]);

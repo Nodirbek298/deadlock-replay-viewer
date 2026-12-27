@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import { DRACOLoader } from 'three/addons/loaders/DRACOLoader.js';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 
-import { assetNames, loadAsset } from './assets.ts';
+import { assetNames, loadAsset, RANK } from './assets.ts';
 import { breathe } from './frames.ts';
 import { applyLight, coverage, loadLight } from './lighting.ts';
 import { createMapCells } from './mapCells.ts';
@@ -228,8 +228,7 @@ export async function loadMap(show: (map: THREE.Object3D) => void, signal: Abort
     for (let i = 0; next; i++) {
       const bytes: ArrayBuffer = await next;
       signal.throwIfAborted();
-      // Behind the heroes of a replay opened meanwhile.
-      next = parts[i + 1] ? loadAsset(parts[i + 1], undefined, 'low') : undefined;
+      next = parts[i + 1] ? loadAsset(parts[i + 1], undefined, RANK.rest) : undefined;
       // Awaited after this part is on screen.
       next?.catch(() => {});
       const [{ scene }] = await Promise.all([loader.parseAsync(bytes, ''), light]);

@@ -7,7 +7,7 @@ export default defineConfig(({ command }) => {
   const hashes: Record<string, string> = {};
   for (const file of readdirSync('public/game', { recursive: true, encoding: 'utf8' })) {
     const url = `game/${file.replaceAll('\\', '/')}`;
-    if (!/\.(glb|bin)$|^game\/(light|fx\/(index|models\.))/.test(url)) continue;
+    if (!/\.(glb|bin)$|^game\/(light|units\/pictures\/|fx\/(index|models\.))/.test(url)) continue;
     hashes[url] = command === 'build' ? createHash('sha256').update(readFileSync(`public/${url}`)).digest('hex') : '';
   }
   return {

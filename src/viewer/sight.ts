@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 
-import { loadAsset } from './assets.ts';
+import { loadAsset, RANK } from './assets.ts';
 
 const SPLIT = 255;
 
@@ -12,8 +12,8 @@ export type Sight = ReturnType<typeof readSight>;
  * split into eight or a leaf with its regions, and which 4 x 4 x 4th of the leaf belongs to each region.
  */
 export function readSight(file: ArrayBuffer) {
-  const [nodeCount, regionCount, maskCount, clusterCount, x, y, z, size] = new Int32Array(file, 0, 8);
-  let at = 32;
+  const [nodeCount, regionCount, maskCount, clusterCount, x, y, z, size, oddCount] = new Int32Array(file, 0, 9);
+  let at = 36;
   const part = <T>(Type: new (file: ArrayBuffer, at: number, length: number) => T, length: number, bytes: number) => {
     const from = at;
     at += length * bytes;
@@ -21,9 +21,22 @@ export function readSight(file: ArrayBuffer) {
   };
   const masks = part(Uint32Array, maskCount * 2, 4);
   const clusterOf = part(Uint16Array, regionCount, 2), maskOf = part(Uint16Array, regionCount, 2);
+  const odd = part(Uint16Array, oddCount, 2);
   const rowBytes = clusterCount / 8;
-  const rows = part(Uint8Array, clusterCount * rowBytes, 1);
+  const rows = new Uint8Array(clusterCount * rowBytes), back = part(Uint8Array, clusterCount, 1);
+  // Each row up to its own cluster is as an earlier one but for some bits. The rows before it take their bit for that cluster from it.
+  for (let i = 0; i < clusterCount; i++) {
+    const changes = part(Uint8Array, (i >> 3) + 1, 1), row = i * rowBytes, like = row - back[i] * rowBytes;
+    for (let k = 0; k < changes.length; k++) rows[row + k] = rows[like + k] ^ changes[k];
+    for (let k = 0; k < changes.length; k++) {
+      for (let left = rows[row + k]; left; left &= left - 1) rows[(k * 8 + 31 - Math.clz32(left & -left)) * rowBytes + (i >> 3)] |= 1 << (i & 7);
+    }
+  }
+  // Which of two sees the other, where only one does.
+  for (let i = 0; i < oddCount; i += 2) rows[odd[i] * rowBytes + (odd[i + 1] >> 3)] ^= 1 << (odd[i + 1] & 7);
   const kinds = part(Uint8Array, nodeCount, 1);
+  // Just after a deploy the file can still be the one before it.
+  if (at !== file.byteLength) throw new Error('sight.bin is laid out differently.');
   // The first of the eight cubes in each cube that is split, or the first region of each leaf.
   const first = new Uint32Array(nodeCount);
   for (let i = 0, cube = 1, region = 0; i < nodeCount; i++) {
@@ -121,7 +134,7 @@ export function readSight(file: ArrayBuffer) {
 /** Null where the file cannot be read, and then nothing is taken to be hidden. */
 export async function loadSight() {
   try {
-    const { body } = new Response(await loadAsset('game/sight.bin', undefined, 'low'));
+    const { body } = new Response(await loadAsset('game/sight.bin', undefined, RANK.opening));
     return readSight(await new Response(body!.pipeThrough(new DecompressionStream('gzip'))).arrayBuffer());
   } catch {
     return null;

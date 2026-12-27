@@ -5,6 +5,7 @@ import * as THREE from 'three';
 
 import { createMapCells } from '../src/viewer/mapCells.ts';
 import { readSight } from '../src/viewer/sight.ts';
+import { packSight } from './pack.mjs';
 
 /** A camera at a point in Source coordinates, level and facing along `yaw`. */
 function cameraAt(world: THREE.Object3D, at: THREE.Vector3, yaw: number) {
@@ -15,8 +16,36 @@ function cameraAt(world: THREE.Object3D, at: THREE.Vector3, yaw: number) {
   return camera;
 }
 
+/** Every cluster sees what it was packed to see, also where the other does not see it. */
+function checkTable() {
+  // Eight cubes of 64 cells, each a cluster of its own.
+  const clusters = 512, rows = Buffer.alloc(clusters * clusters / 8);
+  let seed = 3;
+  const random = () => (seed = seed * 16807 % 2147483647) / 2147483647;
+  const sees = Array.from({ length: clusters }, () => new Array<boolean>(clusters).fill(false));
+  for (let i = 0; i < clusters; i++) {
+    const like = i > 300 ? i - 255 : i % 5 ? i - 1 : i;
+    for (let j = 0; j <= i; j++) sees[i][j] = sees[j][i] = random() < 0.03 ? random() < 0.5 : like === i ? random() < 0.4 : sees[like][j];
+  }
+  for (const [i, j] of [[0, 1], [511, 0], [300, 299], [7, 8]]) sees[i][j] = !sees[j][i];
+  sees.forEach((row, i) => row.forEach((seen, j) => { if (seen) rows[i * clusters / 8 + (j >> 3)] |= 1 << (j & 7); }));
+  const masks = Buffer.alloc(64 * 8);
+  for (let i = 0; i < 64; i++) masks[i * 8 + (i >> 3)] = 1 << (i & 7);
+  const file = gunzipSync(packSight({
+    box: [0, 0, 0, 8], kinds: Buffer.from([255, ...new Array(8).fill(64)]), masks, clusters, rows,
+    clusterOf: Uint16Array.from({ length: clusters }, (_, i) => i), maskOf: Uint16Array.from({ length: clusters }, (_, i) => i % 64),
+  }));
+  const sight = readSight(new Uint8Array(file).buffer);
+  const spots = sees.map((_, i) => new THREE.Vector3(...[0, 1, 2].map((k) => (i >> 6 + k & 1) * 4 + (i >> 2 * k & 3) + 0.5)));
+  spots.forEach((from, i) => {
+    sight.lookFrom([from], 0.1);
+    assert.deepEqual(spots.map((to) => sight.reaches(to, 0.1)), sees[i], `what cluster ${i} sees`);
+  });
+}
+
 /** What is left out of the map is out of sight, and what is in sight is all drawn. */
 export async function checkSight() {
+  checkTable();
   const world = new THREE.Group();
   world.rotation.x = -Math.PI / 2;
   world.updateMatrixWorld(true);

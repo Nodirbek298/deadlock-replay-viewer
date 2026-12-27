@@ -56,9 +56,56 @@ export async function checkAssets() {
     serve(404);
     await assert.rejects(read({}));
     assert.equal(downloads, 1, 'a missing file is not asked for again');
+
+    const started: string[] = [], ends = new Map<string, (reply?: string) => void>();
+    globalThis.fetch = ((file: string) => new Promise((resolve, reject) => {
+      started.push(file);
+      ends.set(file, (reply) => reply ? resolve(new Response(reply)) : reject(new TypeError('Failed to fetch')));
+    })) as typeof fetch;
+    let now = 0;
+    performance.now = () => now;
+    const settle = () => new Promise((done) => setTimeout(done, 20));
+    const ask = (file: string, rank?: number) => loadAsset(file, {}, rank).catch(() => null);
+    const seen = async () => (await settle(), started.splice(0).join(' '));
+    const sight = ask('sight', 4), heroes = ask('hero', 3), clips = ask('clips', 1), map = ask('map', 0);
+    assert.equal(await seen(), 'map', 'what is needed later waits, whichever was asked for first');
+    ask('hero');
+    assert.equal(await seen(), '', 'one that is asked for again without a rank stays where it is');
+    ends.get('map')!('bytes');
+    await map;
+    assert.equal(await seen(), 'clips', 'then the next rank goes');
+    const again = ask('sight', 0);
+    assert.equal(await seen(), 'sight', 'one that is needed now after all does not wait any longer');
+    ends.get('sight')!('bytes');
+    assert.equal(await sight, await again, 'and is downloaded once');
+    for (const _ of [1, 2, 3]) {
+      ends.get('clips')!();
+      await settle();
+    }
+    assert.equal(await clips, null);
+    assert.equal(await seen(), 'clips clips hero', 'one that fails lets the next go');
+    const late = ask('map-2', 4);
+    now = 4000;
+    assert.equal(await seen(), '');
+    now = 6000;
+    assert.equal(await seen(), 'map-2', 'one that falls silent holds up nothing');
+    ends.get('hero')!('bytes');
+    ends.get('map-2')!('bytes');
+    await Promise.all([heroes, late]);
+    ask('texture', 0);
+    const gun = ask('gun', 4);
+    assert.equal(await seen(), 'texture');
+    now += 11000;
+    ask('another', 0);
+    ends.get('texture')!('bytes');
+    assert.equal(await seen(), 'another gun', 'what is asked for much later is not waited for');
+    ends.get('another')!('bytes');
+    ends.get('gun')!('bytes');
+    await gun;
   } finally {
     replace(caches);
     Object.assign(globalThis, { fetch, setTimeout });
+    delete (performance as Partial<Performance>).now;
   }
 
   const contents = (glb: Buffer) => {

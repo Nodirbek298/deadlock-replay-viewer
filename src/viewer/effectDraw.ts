@@ -4,7 +4,7 @@ import type { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPas
 
 import { BEHIND, createEffectLights, lightMaterial } from './effectLights.ts';
 import type { Lamp } from './effectLights.ts';
-import { createEffectModels } from './effectModels.ts';
+import { createEffectModels, modelMaterial } from './effectModels.ts';
 import type { Placing } from './effectModels.ts';
 import { AT, axesOf, POINT_SIZE, ROW, sampleGradient, size3, STEP, textureName } from './effectSim.ts';
 import type { CompiledSystem, Fields, Num, Operator, System } from './effectSim.ts';
@@ -474,12 +474,13 @@ const quadMaterial = (uniforms: Record<string, THREE.IUniform> = {}) => new THRE
 });
 
 /**
- * To compile the shaders of all effects but the solid ones ahead of time. Three.js compiles again for a mesh with other
- * attributes, so these have the ones of the meshes that are drawn: none, and a position.
+ * To compile the shaders of effects ahead of time. Unless a shader is raw, three.js compiles it again for a mesh with
+ * other attributes, so the first two have the ones of the meshes that are drawn: none, and a position.
  */
 export const effectShaders = () => new THREE.Group().add(
   new THREE.Mesh(new THREE.BufferGeometry(), quadMaterial()),
   new THREE.Mesh(new THREE.BufferGeometry().setFromPoints([]), lightMaterial()),
+  new THREE.Mesh(new THREE.BufferGeometry(), modelMaterial()),
 );
 
 export function createEffectDraw(world: THREE.Object3D, textures: Textures, fog: THREE.Fog, requestDraw: () => void) {

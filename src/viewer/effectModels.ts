@@ -215,6 +215,8 @@ const fragmentShader = `${PRECISION}
     seen = additive ? vec4(c.rgb * (1.0 - far) * alpha, 0.0) : vec4(mix(c.rgb, haze, far) * alpha, alpha);
   }`;
 
+export const modelMaterial = (parameters: THREE.ShaderMaterialParameters = {}) => new THREE.RawShaderMaterial({ glslVersion: THREE.GLSL3, vertexShader, fragmentShader, ...parameters });
+
 interface Batch {
   mesh: THREE.Mesh<THREE.InstancedBufferGeometry, THREE.RawShaderMaterial>;
   front?: THREE.Mesh;
@@ -296,7 +298,7 @@ export function createEffectModels(world: THREE.Object3D, textures: Textures, sh
       posed, clear, hasColor: !!made.color, hasMask: !!made.mask, hasVeil: !!made.veil, hasGlow: !!made.glow, painted: !!(made.painted && model.parts[part].paint),
       cuts: !!made.cuts, unlit: !!made.unlit, additive: !!made.additive, glows: !!made.glows, toon: !!made.toon,
     };
-    const shader = new THREE.RawShaderMaterial({
+    const shader = modelMaterial({
       uniforms: {
         ...shared, color: { value: blank }, mask: { value: blank }, glow: { value: blank }, veil: { value: blank },
         poses: { value: posed ? model.poses![clip].texture : null },
@@ -305,7 +307,7 @@ export function createEffectModels(world: THREE.Object3D, textures: Textures, sh
         amounts: { value: [value('vertex', [1])[0], value('albedo', [0])[0], value('boost', [1])[0], 0] },
         layered: { value: made.layered ? made.mix ?? 0 : -1 }, ...Object.fromEntries(Object.entries(traits).map(([name, value]) => [name, { value }])),
       },
-      glslVersion: THREE.GLSL3, vertexShader, fragmentShader, side: made.both ? THREE.DoubleSide : THREE.FrontSide,
+      side: made.both ? THREE.DoubleSide : THREE.FrontSide,
       transparent: clear, depthWrite: !clear, toneMapped: false,
       blending: clear ? THREE.CustomBlending : THREE.NoBlending, blendSrc: THREE.OneFactor, blendDst: THREE.OneMinusSrcAlphaFactor,
     });
@@ -318,7 +320,7 @@ export function createEffectModels(world: THREE.Object3D, textures: Textures, sh
     batch = { mesh, buffer: undefined!, data: new Float32Array(0), count: 0, made, images };
     if (made.solid && clear) {
       // Only what is nearest shows, as its depth is written first.
-      const front = new THREE.RawShaderMaterial({ uniforms: shader.uniforms, glslVersion: THREE.GLSL3, vertexShader, fragmentShader, side: shader.side, colorWrite: false, transparent: true });
+      const front = modelMaterial({ uniforms: shader.uniforms, side: shader.side, colorWrite: false, transparent: true });
       batch.front = new THREE.Mesh(geometry, front);
       batch.front.frustumCulled = false;
       batch.front.renderOrder = -1;

@@ -7,6 +7,7 @@ import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
 import type { Pass } from 'three/addons/postprocessing/Pass.js';
 import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
 
+import { effectShaders } from './effectDraw.ts';
 import { breathe } from './frames.ts';
 import { GRADE } from './grade.ts';
 import { thin } from './lighting.ts';
@@ -284,8 +285,10 @@ export function createStage(container: HTMLElement) {
       tint.value.set(r, g, b, color ? TINT : 0);
     },
 
-    /** Draws a pass onto the shaded scene. */
-    addEffects(pass: Pass & { bloom?: UnrealBloomPass }) {
+    /** Draws a pass onto the shaded scene, once its shaders are there. */
+    async addEffects(pass: Pass & { bloom?: UnrealBloomPass }) {
+      await effectsCompiled;
+      if (disposed) return;
       pass.bloom = bloom;
       composer.insertPass(pass, composer.passes.indexOf(ao) + 1);
     },
@@ -382,7 +385,7 @@ export function createStage(container: HTMLElement) {
       bloom.dispose();
       renderer.domElement.remove();
       // Compiling polls the renderer, which must outlive it.
-      warming.then(() => {
+      Promise.all([warming, effectsCompiled]).then(() => {
         renderer.dispose();
         // Frees the GPU copy of the map now rather than whenever the browser collects the context.
         renderer.forceContextLoss();
@@ -397,6 +400,8 @@ export function createStage(container: HTMLElement) {
   }
   renderer.setRenderTarget(composer.readBuffer);
   const compiled = renderer.compileAsync(passes, camera);
+  // The first time, a driver can take five seconds for these. Nothing but the effects waits for them.
+  const effectsCompiled = renderer.compileAsync(effectShaders(), camera);
   renderer.setRenderTarget(null);
   stage.warm(scene);
   warming = Promise.all([compiled, warming]).then(() => {

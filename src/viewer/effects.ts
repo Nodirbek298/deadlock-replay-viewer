@@ -258,7 +258,7 @@ export function createEffects(replay: Replay & { effects: EffectStream }, stage:
     flashes = stream.ids.map((id) => /muzzle|weapon_firing/.test(known.effects[id] ?? ''));
     bullets = createBullets(replay, weapons, known.effects, (name) => systems.get(name), surroundings, barrelOf);
     bullets.setTrace(ray);
-    stage.addEffects(draw.pass);
+    stage.addEffects(draw.pass).then(requestDraw);
     ready = true;
     requestDraw();
   }

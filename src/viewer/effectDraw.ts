@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import { Pass } from 'three/addons/postprocessing/Pass.js';
 import type { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
 
-import { BEHIND, createEffectLights } from './effectLights.ts';
+import { BEHIND, createEffectLights, lightMaterial } from './effectLights.ts';
 import type { Lamp } from './effectLights.ts';
 import { createEffectModels } from './effectModels.ts';
 import type { Placing } from './effectModels.ts';
@@ -467,6 +467,21 @@ const NO_LOOK: Omit<Look, 'o'> = {
 
 export type EffectDraw = ReturnType<typeof createEffectDraw>;
 
+const quadMaterial = (uniforms: Record<string, THREE.IUniform> = {}) => new THREE.ShaderMaterial({
+  uniforms, vertexShader, fragmentShader,
+  transparent: true, depthTest: false, depthWrite: false, side: THREE.DoubleSide, toneMapped: false,
+  blending: THREE.CustomBlending, blendSrc: THREE.OneFactor, blendDst: THREE.OneMinusSrcAlphaFactor,
+});
+
+/**
+ * To compile the shaders of all effects but the solid ones ahead of time. Three.js compiles again for a mesh with other
+ * attributes, so these have the ones of the meshes that are drawn: none, and a position.
+ */
+export const effectShaders = () => new THREE.Group().add(
+  new THREE.Mesh(new THREE.BufferGeometry(), quadMaterial()),
+  new THREE.Mesh(new THREE.BufferGeometry().setFromPoints([]), lightMaterial()),
+);
+
 export function createEffectDraw(world: THREE.Object3D, textures: Textures, fog: THREE.Fog, requestDraw: () => void) {
   const data = new Float32Array(MAX_QUADS * QUAD);
   // Read by the vertex shader, which needs a third of the numbers that four vertices with all of it would take.
@@ -502,11 +517,7 @@ export function createEffectDraw(world: THREE.Object3D, textures: Textures, fog:
   const lights = createEffectLights(world, shared, toLinear, unseen);
   const models = createEffectModels(world, textures, shared, blank, requestDraw);
   const materials: THREE.ShaderMaterial[] = [];
-  const makeMaterial = () => new THREE.ShaderMaterial({
-    uniforms: { ...shared, grain: { value: 1 }, maps: { value: Array(SLOTS).fill(blank) } }, vertexShader, fragmentShader,
-    transparent: true, depthTest: false, depthWrite: false, side: THREE.DoubleSide, toneMapped: false,
-    blending: THREE.CustomBlending, blendSrc: THREE.OneFactor, blendDst: THREE.OneMinusSrcAlphaFactor,
-  });
+  const makeMaterial = () => quadMaterial({ ...shared, grain: { value: 1 }, maps: { value: Array(SLOTS).fill(blank) } });
   materials.push(makeMaterial());
   const mesh = new THREE.Mesh(geometry, materials);
   mesh.frustumCulled = mesh.matrixAutoUpdate = false;
@@ -1186,7 +1197,6 @@ export function createEffectDraw(world: THREE.Object3D, textures: Textures, fog:
     for (const child of s.children) collect(child, part);
   }
 
-  let warm = false;
   const cleared = new THREE.Color();
   const pass = new class extends Pass {
     bloom?: UnrealBloomPass;
@@ -1200,13 +1210,6 @@ export function createEffectDraw(world: THREE.Object3D, textures: Textures, fog:
     render(renderer: THREE.WebGLRenderer, { texture, depthTexture }: THREE.WebGLRenderTarget, read: THREE.WebGLRenderTarget) {
       const { camera } = draw;
       if (!camera) return;
-      if (!warm) {
-        // Building the shader takes long enough to stall the first effect.
-        warm = true;
-        renderer.setRenderTarget(read);
-        renderer.compile(scene, camera);
-        renderer.compile(lights.scene, camera);
-      }
       const { bloom } = this, glowing = !!bloom?.enabled && glowGeometry.groups.length > 0;
       if (bloom) bloom.materialHighPassFilter.uniforms.effects.value = glowing ? glowTarget.texture : null;
       if (!quads && !lights.count) return;

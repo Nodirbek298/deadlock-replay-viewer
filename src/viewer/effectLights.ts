@@ -94,15 +94,17 @@ export interface Lamp {
   scale: (s: System, i: number, out: number[]) => void;
 }
 
+export const lightMaterial = (uniforms: Record<string, THREE.IUniform> = {}) => new THREE.ShaderMaterial({
+  uniforms, vertexShader, fragmentShader,
+  transparent: true, depthTest: false, depthWrite: false, toneMapped: false, side: THREE.DoubleSide,
+  blending: THREE.CustomBlending, blendSrc: THREE.OneFactor, blendDst: THREE.OneFactor,
+});
+
 /** Lights the picture around particles as the game's deferred lighting does, without the shine. */
 export function createEffectLights(world: THREE.Object3D, shared: Record<string, THREE.IUniform>, toLinear: (x: number) => number, unseen: (x: number, y: number, z: number, reach: number) => boolean) {
   const lights = new Float32Array(MAX_LIGHTS * 8), scaled = [1, 1, 1], color = [0, 0, 0];
   const count = { value: 0 }, frame = { value: new THREE.Vector4() };
-  const material = new THREE.ShaderMaterial({
-    uniforms: { ...shared, lights: { value: lights }, count, frame }, vertexShader, fragmentShader,
-    transparent: true, depthTest: false, depthWrite: false, toneMapped: false, side: THREE.DoubleSide,
-    blending: THREE.CustomBlending, blendSrc: THREE.OneFactor, blendDst: THREE.OneFactor,
-  });
+  const material = lightMaterial({ ...shared, lights: { value: lights }, count, frame });
   const geometry = new THREE.BufferGeometry().setAttribute('position', new THREE.BufferAttribute(new Float32Array([0, 0, 0, 1, 0, 0, 0, 1, 0, 1, 1, 0]), 3));
   geometry.setIndex([0, 1, 2, 2, 1, 3]);
   const mesh = new THREE.Mesh(geometry, material);

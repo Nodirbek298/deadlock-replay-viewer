@@ -2,21 +2,52 @@ import * as THREE from 'three';
 import { MeshoptDecoder } from 'three/addons/libs/meshopt_decoder.module.js';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import type { GLTF } from 'three/addons/loaders/GLTFLoader.js';
+import { deinterleaveAttribute, mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { clone } from 'three/addons/utils/SkeletonUtils.js';
 
-import { bindCloth, createClothCollision } from '../animation/cloth.ts';
+import { bindCloth, createClothCollision, isGarment } from '../animation/cloth.ts';
+import { createFall } from '../animation/fall.ts';
+import type { RagdollData } from '../animation/ragdoll.ts';
 import { loadAsset } from './assets.ts';
-import { applyLight } from './lighting.ts';
+import { floatNumbers, gatherBones } from './bones.ts';
+import { breathe } from './frames.ts';
+import { asShown } from './grade.ts';
 import { createEquipment } from './equipment.ts';
-import { heroAnimator, OVERLAY_WEIGHT } from '../animation/animator.ts';
-import { mergeMoves, needsFall, prepareClip, REFERENCE_RIG, sharedClips } from '../animation/clips.ts';
-import { createTrooperMotion } from '../animation/trooper.ts';
-import type { HeroPose, TrooperAttack } from '../replay/timeline.ts';
+import { heroLayers, heroUniforms, loadReflection, setHeroSeconds, SOLID_LAYER } from './heroShading.ts';
+import type { ShadedHero } from './heroShading.ts';
+import { thin } from './lighting.ts';
+import { heroCamera } from './shoulderCamera.ts';
+import { pictures } from './textures.ts';
+import { heroAnimator } from '../animation/animator.ts';
+import { mergeMoves } from '../animation/clips.ts';
+import { readLibrary } from '../animation/library.ts';
+import type { ClipLibrary } from '../animation/library.ts';
+import type { HeroPose } from '../replay/timeline.ts';
 import { MANTLE, ON_GROUND, ZIPLINE } from '../replay/types.ts';
-import type { HeroTrack, Team } from '../replay/types.ts';
+import type { HeroTrack, Replay } from '../replay/types.ts';
 
-const loader = new GLTFLoader().setMeshoptDecoder(MeshoptDecoder);
+const TRANSMISSION = 'KHR_materials_diffuse_transmission';
+const textures = pictures(({ pbrMetallicRoughness, extensions, extras }) => {
+  const { diffuseTransmissionColorTexture: through, diffuseTransmissionTexture: layers } = extensions?.[TRANSMISSION] ?? {};
+  // The second layers of units are not blended in but hold masks.
+  return [pbrMetallicRoughness?.baseColorTexture, through, extras?.detail?.blend ? layers : undefined];
+});
+export const renewTextures = textures.renew;
+const loader = new GLTFLoader().setMeshoptDecoder(MeshoptDecoder).register(textures.plugin).register((parser) => ({
+  name: TRANSMISSION,
+  // three.js has no slots for these textures: what light through a hero's cloth takes on, and the second layers of heroes and units.
+  async afterRoot() {
+    await Promise.all([...parser.associations].map(async ([material, { materials: index }]) => {
+      const extension = parser.json.materials?.[index ?? -1]?.extensions?.[TRANSMISSION];
+      if (!extension || !(material instanceof THREE.Material)) return;
+      const { diffuseTransmissionColorTexture: through, diffuseTransmissionTexture: layers } = extension;
+      if (through) await parser.assignTexture(material.userData, 'through', through, THREE.SRGBColorSpace);
+      if (layers) await parser.assignTexture(material.userData, 'layers', layers);
+    }));
+  },
+}));
 const loaded = new Map<string, Promise<GLTF | null>>();
+const libraries = new Map<number | string, Promise<ClipLibrary | null>>();
 
 /**
  * Skinned meshes are culled by fixed bounds, since three.js does not follow the animation. All parts
@@ -24,7 +55,7 @@ const loaded = new Map<string, Promise<GLTF | null>>();
  * such as hair or props wander far from their own rest bounds, and the raw geometry's are no use at
  * all, as its vertices are not in the space the skeleton puts them in.
  */
-function fitBounds(model: THREE.Object3D, slack: number) {
+export function fitBounds(model: THREE.Object3D, slack: number) {
   model.updateMatrixWorld(true);
   const meshes = skinnedMeshes(model);
   const box = new THREE.Box3();
@@ -45,138 +76,177 @@ function skinnedMeshes(model: THREE.Object3D) {
   return meshes;
 }
 
+const isNear = (a: THREE.Matrix4, b: THREE.Matrix4) => {
+  const size = Math.max(...b.elements.map(Math.abs));
+  return a.elements.every((value, i) => Math.abs(value - b.elements[i]) < 1e-4 * size);
+};
+
 /**
  * Each part of a loaded model has a skeleton of its own over the same bones, and three.js works out
- * and uploads every skeleton's bone matrices each frame; parts that bind the bones alike share one.
+ * and uploads every skeleton's bone matrices each frame. The parts bind the bones alike but for the box
+ * that each has its vertices packed into, so they can share one skeleton if they unpack them first.
  */
-function shareSkeletons(model: THREE.Object3D) {
+export function shareSkeletons(model: THREE.Object3D) {
   const shared: THREE.Skeleton[] = [];
+  const unpack = new THREE.Matrix4(), bound = new THREE.Matrix4();
   for (const mesh of skinnedMeshes(model)) {
     const { bones, boneInverses } = mesh.skeleton;
-    const same = shared.find((skeleton) => skeleton.bones.length === bones.length
-      && skeleton.bones.every((bone, i) => bone === bones[i] && skeleton.boneInverses[i].equals(boneInverses[i])));
-    if (same) mesh.skeleton = same;
-    else shared.push(mesh.skeleton);
+    const same = shared.find((skeleton) => {
+      if (skeleton === mesh.skeleton || skeleton.bones.length !== bones.length || skeleton.bones.some((bone, i) => bone !== bones[i])) return false;
+      unpack.copy(skeleton.boneInverses[0]).invert().multiply(boneInverses[0]);
+      return skeleton.boneInverses.every((inverse, i) => isNear(bound.multiplyMatrices(inverse, unpack), boneInverses[i]));
+    });
+    if (same) mesh.bind(same, unpack.multiply(mesh.bindMatrix));
+    else if (!shared.includes(mesh.skeleton)) shared.push(mesh.skeleton);
   }
 }
 
-// Some hero clips carry the whole body well away from the rest pose; troopers and objectives stay close to it.
+// Its types have it take a geometry and return nothing.
+const deinterleave = deinterleaveAttribute as unknown as (attribute: THREE.InterleavedBufferAttribute) => THREE.BufferAttribute;
+
+// Below this, one part instead of several is not worth the copy.
+const MANY = 3;
+
+/** Makes one part of those that look and show alike, such as the pieces of a chess set. */
+export function mergeParts(model: THREE.Object3D) {
+  shareSkeletons(model);
+  const alike = new Map<string, THREE.SkinnedMesh[]>();
+  for (const mesh of skinnedMeshes(model)) {
+    if (isGarment(mesh.geometry)) continue;
+    const { geometry: { attributes }, material, skeleton, userData: { groups } } = mesh;
+    const layout = Object.keys(attributes).sort().map((name) => `${name}${attributes[name].array.constructor.name}${attributes[name].normalized}`);
+    const key = [(material as THREE.Material).uuid, skeleton.uuid, groups, ...layout].join();
+    alike.set(key, [...alike.get(key) ?? [], mesh]);
+  }
+  for (const [first, ...others] of alike.values()) {
+    if (others.length + 1 < MANY) continue;
+    const parts = [first, ...others].map(({ geometry, bindMatrix }) => {
+      const part = new THREE.BufferGeometry().setIndex(geometry.index);
+      for (const [name, attribute] of Object.entries(geometry.attributes)) {
+        part.setAttribute(name, attribute instanceof THREE.InterleavedBufferAttribute ? deinterleave(attribute) : attribute);
+      }
+      const { position } = geometry.attributes, point = new THREE.Vector3();
+      const unpacked = new THREE.BufferAttribute(new Float32Array(position.count * 3), 3);
+      for (let i = 0; i < position.count; i++) unpacked.setXYZ(i, ...point.fromBufferAttribute(position, i).applyMatrix4(bindMatrix).toArray());
+      return part.setAttribute('position', unpacked);
+    });
+    const geometry = mergeGeometries(parts);
+    if (!geometry) continue;
+    first.geometry = geometry;
+    first.bind(first.skeleton, new THREE.Matrix4());
+    for (const mesh of others) mesh.removeFromParent();
+  }
+}
+
+// Some hero clips carry the whole body well away from the rest pose.
 const HERO_SLACK = 4;
-const TROOPER_SLACK = 1.5;
-const OBJECTIVE_SLACK = 1.5;
 
 // Heroes draw after the map and after their x-ray, in the transparent pass at full opacity, so the
 // x-ray is depth-tested against the map alone and never against the hero's own body.
 export const XRAY_ORDER = 1;
 export const HERO_ORDER = 2;
 
+async function loadGzip(url: string) {
+  const { body } = new Response(await loadAsset(url));
+  return new Response(body!.pipeThrough(new DecompressionStream('gzip'))).arrayBuffer();
+}
+
 /** Movement clips, a gzipped GLB without meshes. Heroes that have none keep the clips of their model. */
 async function loadMoves(url: string) {
   try {
-    const { body } = new Response(await loadAsset(url));
-    const bytes = await new Response(body!.pipeThrough(new DecompressionStream('gzip'))).arrayBuffer();
-    return (await loader.parseAsync(bytes, '')).animations;
+    return (await loader.parseAsync(await loadGzip(url), '')).animations;
   } catch {
     return [];
   }
 }
 
-const loadModel = async (url: string) => loader.parseAsync(await loadAsset(url), '');
+/** Every clip the game animates a hero with. Without them a hero only moves around. */
+function loadLibrary(id: number | string) {
+  if (!libraries.has(id)) libraries.set(id, loadGzip(`game/clips/${id}.bin`).then(readLibrary).catch(() => null));
+  return libraries.get(id)!;
+}
+
+const loadRagdoll = (heroId: number): Promise<RagdollData | null> =>
+  loadAsset(`game/ragdolls/${heroId}.json`).then((bytes) => JSON.parse(new TextDecoder().decode(bytes))).catch(() => null);
+
+async function loadModel(url: string) {
+  const gltf = await loader.parseAsync(await loadAsset(url), '');
+  const { json, cache, extensions } = gltf.parser as unknown as {
+    json: { extensions?: object }; cache: { removeAll(): void }; extensions: Record<string, { body?: ArrayBuffer | null }>;
+  };
+  // Only the other skins of a model are read from its file later on.
+  cache.removeAll();
+  if (!json.extensions || !('KHR_materials_variants' in json.extensions)) extensions.KHR_binary_glTF.body = null;
+  return gltf;
+}
+
+/** Leaves out the face shapes that no clip sets. The graphics card would go over each of them, up to 245, for every vertex. */
+function dropStillShapes({ scene, animations }: GLTF) {
+  if (animations.some(({ tracks }) => tracks.some(({ name }) => name.endsWith('.morphTargetInfluences')))) return;
+  scene.traverse((object) => {
+    if (!(object instanceof THREE.Mesh) || object.morphTargetInfluences?.some(Boolean)) return;
+    object.geometry.morphAttributes = {};
+    object.morphTargetInfluences = object.morphTargetDictionary = undefined;
+  });
+}
 
 async function loadHero(url: string) {
-  const [gltf, moves] = await Promise.all([loadModel(url), loadMoves(url.replace('/heroes/', '/moves/').replace('.glb', '.bin'))]);
+  const [gltf, moves] = await Promise.all([loadModel(url), loadMoves(url.replace('/heroes/', '/moves/').replace('.glb', '.bin')), loadReflection()]);
   mergeMoves(gltf, moves);
+  dropStillShapes(gltf);
   bindCloth(gltf);
+  mergeParts(gltf.scene);
+  return gltf;
+}
+
+/** Passes on a model once the numbers of its bones are floats. */
+function floatBones(gltf: GLTF) {
+  const floats = new Map<object, THREE.BufferAttribute>();
+  gltf.scene.traverse((mesh) => {
+    if (!(mesh instanceof THREE.SkinnedMesh)) return;
+    const { attributes } = mesh.geometry, { skinIndex } = attributes;
+    // Parts share some, and may share all of their geometry.
+    if (skinIndex instanceof THREE.Float16BufferAttribute) return;
+    if (!floats.has(skinIndex)) floats.set(skinIndex, floatNumbers(skinIndex.array));
+    attributes.skinIndex = floats.get(skinIndex)!;
+  });
   return gltf;
 }
 
 /** Written by scripts/export-assets.mjs: meters, Y up, facing +Z. */
 export function load(url: string) {
-  if (!loaded.has(url)) loaded.set(url, (url.startsWith('game/heroes/') ? loadHero(url) : loadModel(url)).catch(() => null));
+  if (!loaded.has(url)) {
+    loaded.set(url, (url.startsWith('game/heroes/') ? loadHero(url) : loadModel(url)).then(floatBones).catch(() => {
+      loaded.delete(url);
+      return null;
+    }));
+  }
   return loaded.get(url)!;
 }
 
+const heroUrl = (id: number | string) => `game/heroes/${id}.glb`;
+
+/** The hero's own model, then those of the other bodies that the replay has the hero in. */
+const bodiesOf = (hero: HeroTrack) => [...new Set([undefined, ...hero.bodies?.map(({ body }) => body) ?? []])];
+
+/** Lets go of all models. Only the graphics card has their textures, and it loses them along with the stage. */
+export function forgetModels() {
+  loaded.clear();
+  textures.forget();
+}
+
 /** Wraps a glTF model, which is in meters with Y up, so it stands in Source units facing +X. */
-function toSource(model: THREE.Object3D, scale: number) {
+export function toSource(model: THREE.Object3D, scale: number) {
   // glTF (x, y, z) is Source (y, z, x) in meters.
   const object = new THREE.Group().add(model);
   // Attachments need the current parent transform before the renderer traverses the scene.
   object.quaternion.set(0.5, 0.5, 0.5, 0.5);
   object.scale.setScalar(scale / 0.0254);
+  // Hundreds of bones each, which three.js would walk every frame for hidden models too.
+  object.updateMatrixWorld = (force) => {
+    if (object.visible && object.matrixWorldAutoUpdate) THREE.Object3D.prototype.updateMatrixWorld.call(object, force);
+  };
   return object;
-}
-
-export const objectiveUrl = (name: string) => `game/objectives/${name}.glb`;
-export const trooperUrl = (team: Team) => `game/troopers/${team === 1 ? 'sapphire' : 'amber'}.glb`;
-
-export interface ObjectiveModel {
-  object: THREE.Object3D;
-  animate(seconds: number, mask?: number): void;
-}
-
-export function patronMeshes(model: THREE.Object3D) {
-  const beams: { mesh: THREE.Mesh; bit: number }[] = [];
-  const standard: THREE.Mesh[] = [], alternate: THREE.Mesh[] = [];
-  model.traverse(object => {
-    if (!(object instanceof THREE.Mesh)) return;
-    const beam = /^patron_amberpatron_amber_beam([1-4])_model/.exec(object.name);
-    if (beam) beams.push({ mesh: object, bit: 1 << Number(beam[1]) });
-    if (object.name.startsWith('patron_sapphirebase_model')) standard.push(object);
-    if (object.name.startsWith('patron_sapphirephase3_model')) alternate.push(object);
-  });
-  return (mask = 1) => {
-    for (const { mesh, bit } of beams) mesh.visible = !!(mask & bit);
-    const switched = alternate.length > 0 && mask === 2;
-    for (const mesh of standard) mesh.visible = !switched;
-    for (const mesh of alternate) mesh.visible = switched;
-  };
-}
-
-/** An objective's model, written by scripts/export-assets.mjs to game/objectives/, playing its idle clip if it has one. */
-export async function createObjectiveModel(name: string): Promise<ObjectiveModel | null> {
-  const gltf = await load(objectiveUrl(name));
-  if (!gltf) return null;
-  const model = clone(gltf.scene);
-  shareSkeletons(model);
-  fitBounds(model, OBJECTIVE_SLACK);
-  const parts = name.startsWith('patron_') ? patronMeshes(model) : undefined;
-  parts?.();
-  model.traverse((object) => {
-    if (!(object instanceof THREE.Mesh)) return;
-    const cloak = object.material.name === 'patron_amber_coat';
-    if (cloak) {
-      const material = object.material = (object.material as THREE.MeshStandardMaterial).clone();
-      material.alphaTest = 0;
-      material.transparent = true;
-      material.depthWrite = false;
-      // The coat uses grain as an opacity mask. Average it before it shimmers into isolated pixels.
-      material.onBeforeCompile = (shader) => {
-        applyLight(shader);
-        shader.vertexShader = 'varying float cloakFade;\n' + shader.vertexShader.replace('#include <begin_vertex>', `
-          #include <begin_vertex>
-          cloakFade = smoothstep(-1.0, 0.6, position.y);
-        `);
-        shader.fragmentShader = 'varying float cloakFade;\n' + shader.fragmentShader.replace('#include <map_fragment>', `
-          #ifdef USE_MAP
-            diffuseColor *= texture2D(map, vMapUv, 2.25);
-          #endif
-          diffuseColor.a *= cloakFade;
-        `);
-      };
-    }
-    if (!cloak) object.material.onBeforeCompile = applyLight;
-    object.castShadow = object.receiveShadow = !cloak;
-  });
-  const mixer = new THREE.AnimationMixer(model);
-  const idle = gltf.animations.find((clip) => clip.name === 'idle');
-  if (idle) mixer.clipAction(idle).play();
-  return {
-    object: toSource(model, 1),
-    animate(seconds, mask) {
-      parts?.(mask);
-      mixer.setTime(seconds);
-    },
-  };
 }
 
 const contact = new THREE.PlaneGeometry(2, 2, 12, 12);
@@ -191,6 +261,19 @@ contact.rotateX(-Math.PI / 2);
 
 export function grounded(flags: number) {
   return !!(flags & ON_GROUND) && !(flags & (ZIPLINE | MANTLE));
+}
+
+const SETTLED = 5;
+
+/** Whether a hero stays on the ground, leaving aside steps and hops of a few samples. */
+export function staysGrounded(moves: ArrayLike<number>, sample: number) {
+  let on = grounded(moves[sample]);
+  for (let i = sample, run = 0; i >= 0 && run < SETTLED; i--) {
+    const now = grounded(moves[i]);
+    run = now === on ? run + 1 : 1;
+    on = now;
+  }
+  return on;
 }
 
 export function footContacts(model: THREE.Object3D, hero: HeroTrack) {
@@ -211,7 +294,7 @@ export function footContacts(model: THREE.Object3D, hero: HeroTrack) {
     const flags = hero.moves[i];
     for (const { ankle, toe, shadow } of feet) {
       shadow.visible = false;
-      if (Number.isFinite(sinceDeath) || !hero.health[i] || !grounded(flags) || model.rotation.x) continue;
+      if (Number.isFinite(sinceDeath) || !hero.health[i] || !grounded(flags)) continue;
       model.worldToLocal(ankle.getWorldPosition(heel));
       model.worldToLocal(toe.getWorldPosition(tip));
       const height = Math.min(heel.y, tip.y) + model.position.y;
@@ -225,52 +308,30 @@ export function footContacts(model: THREE.Object3D, hero: HeroTrack) {
   };
 }
 
-// Approximate missing vertex paint from the bundled portraits.
-const TINTS: Record<string, string> = {
-  mcginnisbody_3: '#9c3926',
-  miragehand: '#80b69f',
-  pocket_hair: '#2a2326',
-  doorman_hair: '#a5442e',
-  doorman_door: '#883c2d',
-  geist_hair: '#ebe3cf',
-  ratking_vc: '#5a4842',
-  ratking_vc_fur: '#82705e',
-  ratking_ult_diorama: '#7c5b36',
-  chessmaster_vc_hair: '#e5dace',
-  unicorn_vc: '#aca1e3',
-  vindicta_head: '#93aff5',
-  wraith_head: '#895d53',
-};
-
-export function prepareHeroMaterial(material: THREE.MeshStandardMaterial, part: string) {
-  // Render after the silhouette without interpreting unused glTF alpha as translucency.
-  if (!material.transparent) {
-    if (!material.alphaTest) material.opacity = 1;
-    material.blending = THREE.NoBlending;
-    material.transparent = true;
-    material.forceSinglePass = true;
-  }
-  if (!material.map && !material.vertexColors && material.color.getHex() === 0xffffff) {
-    const tint = TINTS[part] ?? TINTS[material.name];
-    if (tint) material.color.set(tint);
-  }
-  if (material.map) material.map.anisotropy = 8;
-  if (material.normalMap) material.normalMap.anisotropy = 4;
-}
+/** Drawn only where the map is in front, so heroes behind buildings and under bridges stay visible. */
+export const xrayMaterial = (color: string) => new THREE.MeshBasicMaterial({
+  color: asShown(color), transparent: true, opacity: 0.45, depthWrite: false, depthFunc: THREE.GreaterDepth,
+});
 
 // These rigs have a zero-length weaponTip at the grip. Offsets are in local meters.
 const emitters: Record<number, [string, number, number, number]> = {
+  11: ['gun_main_end', 0.182, 0.164, 0],
+  14: ['weapon_bone_R', 0, 0.06, 0.468],
   67: ['weapon', 0, 0.25, 0.18],
+  77: ['blade_3', 0, 0, 0],
   79: ['weapon', 0, 0.217, 0.2],
   81: ['attachHand_L', 0, 0, 0],
   85: ['weapon', 0, 0.24, 0.12],
   86: ['brush_chain_4', 0.1, 0, 0],
+  87: ['weaponTip', 0, 0, 0],
+  88: ['weapon', 0, 0, 0],
 };
 
-export function weaponMuzzle(model: THREE.Object3D, id: number) {
+export function weaponMuzzle(model: THREE.Object3D, id: number | string) {
   const socket = model.getObjectByName('muzzle_flash') ?? model.getObjectByName('muzzle_fx') ?? model.getObjectByName('muzzle_fx_attach');
-  if (socket || !emitters[id]) return socket;
-  const [name, x, y, z] = emitters[id];
+  const emitter = emitters[Number(id)];
+  if (socket || !emitter) return socket;
+  const [name, x, y, z] = emitter;
   const bone = model.getObjectByName(name);
   if (!bone || !(x || y || z)) return bone;
   const point = new THREE.Object3D();
@@ -279,204 +340,161 @@ export function weaponMuzzle(model: THREE.Object3D, id: number) {
   return point;
 }
 
-// The spectator renders the followed hero with a narrower lens than the street.
-export function heroLens() {
-  const lens = new THREE.Vector3(1, 0, 0);
-  let camera: THREE.PerspectiveCamera | undefined;
-  return {
-    update(view?: THREE.PerspectiveCamera, anchor?: THREE.Vector3, weight = 0) {
-      camera = view;
-      const scale = view ? 1 + 0.44 * THREE.MathUtils.smoothstep(view.fov, 55, 84) : 1;
-      lens.set(scale, 0, 0);
-      if (view && anchor && weight) {
-        anchor.project(view);
-        const shift = (1 - scale) * weight;
-        lens.set(scale, anchor.x * shift, anchor.y * shift);
-      }
-    },
-    project(point: THREE.Vector3) {
-      if (!camera) return point;
-      point.applyMatrix4(camera.matrixWorldInverse);
-      point.z /= lens.x;
-      point.applyMatrix4(camera.projectionMatrix);
-      point.x += lens.y;
-      point.y += lens.z;
-      return point.unproject(camera);
-    },
-    compile(shader: THREE.WebGLProgramParametersWithUniforms) {
-      applyLight(shader);
-      shader.uniforms.heroLens = { value: lens };
-      shader.vertexShader = 'uniform vec3 heroLens;\n' + shader.vertexShader.replace('#include <project_vertex>', `
-        #include <project_vertex>
-        gl_Position = projectionMatrix * vec4(mvPosition.xy, mvPosition.z / heroLens.x, 1.0);
-        gl_Position.xy += gl_Position.w * heroLens.yz;
-      `);
-      shader.fragmentShader = shader.fragmentShader.replace('#include <opaque_fragment>', `
-        float rim = pow(1.0 - clamp(dot(normal, normalize(vViewPosition)), 0.0, 1.0), 3.0);
-        outgoingLight += diffuseColor.rgb * 0.25 + rim * vec3(0.22, 0.17, 0.12);
-        #include <opaque_fragment>
-      `);
-    },
-  };
+/** The point on a hero's body that the camera watches after a death. */
+function bodyPoint(model: THREE.Object3D, id: number | string) {
+  const { body } = heroCamera(id);
+  const bone = body && model.getObjectByName(String(body[0]));
+  if (!bone) return undefined;
+  const point = new THREE.Object3D();
+  point.position.set(Number(body[1]), Number(body[2]), Number(body[3])).multiplyScalar(0.0254);
+  bone.add(point);
+  return point;
 }
 
-export interface HeroModel {
-  lens?: ReturnType<typeof heroLens>;
+/** What is on screen of a hero, who can change bodies. */
+interface Body {
+  /** The hero, or the name of the model in the hero's place. */
+  id: number | string;
+  shaded: ShadedHero;
   head?: THREE.Object3D;
   hand?: THREE.Object3D;
   muzzle?: THREE.Object3D;
-  rearExtent: number;
-  object: THREE.Object3D;
-  animate(pose: HeroPose, view?: THREE.PerspectiveCamera): void;
+  body?: THREE.Object3D;
+  /** Drops the hero dead, after which `animate` leaves its bones alone. */
+  fall?: ReturnType<typeof createFall>;
 }
 
-const lacksClips = (gltf: GLTF) => needsFall(gltf.animations) || !gltf.animations.some((clip) => clip.name === 'shoot');
+export interface HeroModel extends Body {
+  /** 1 to draw the hero solid, less to see through it. */
+  solid?: { value: number };
+  /** What makes its body flash. */
+  flash(): ShadedHero['uniforms'];
+  status(): ShadedHero['uniforms'];
+  object: THREE.Object3D;
+  animate(pose: HeroPose, distant?: boolean): void;
+}
 
-/** Fetches a hero's model, and the one it borrows clips from, ahead of createHeroModel. */
+/** Gives a hero's parts their materials, and draws them over again for outlines and the x-ray. Returns what the hero's passes need. */
+function dressHero(meshes: THREE.SkinnedMesh[], uniforms: ShadedHero['uniforms'], xray: THREE.Material) {
+  const solids: THREE.Object3D[] = [], outlines: THREE.Object3D[] = [];
+  /** Draws a mesh over again with another material. It is shown along with the part of the hero it repeats. */
+  const over = (object: THREE.SkinnedMesh, material: THREE.Material, order: number) => {
+    const mesh = new THREE.SkinnedMesh(object.geometry, material);
+    mesh.bind(object.skeleton, object.bindMatrix);
+    mesh.boundingSphere = object.boundingSphere;
+    mesh.renderOrder = order;
+    object.add(mesh);
+    return mesh;
+  };
+  const isThinned = () => uniforms.solid.value < 1;
+  for (const object of meshes) {
+    const source = object.material as THREE.MeshStandardMaterial;
+    const solid = !source.transparent && !source.userData.glass;
+    const [material, ...layers] = heroLayers(source, object.geometry, uniforms,
+      new THREE.Matrix4().multiplyMatrices(object.skeleton.bones[0].matrixWorld, object.skeleton.boneInverses[0]));
+    object.material = material;
+    if (solid && !source.alphaTest) {
+      object.layers.enable(SOLID_LAYER);
+      solids.push(object);
+    }
+    // Glass and glows go over all that is solid.
+    object.renderOrder = HERO_ORDER + (solid ? 0 : 0.5);
+    const drawn = [object, ...layers.map((layer, i) => over(object, layer, object.renderOrder + (i + 1) / 10))];
+    if (solid) {
+      outlines.push(...drawn.slice(1));
+      for (const mesh of drawn) if ((mesh.material as THREE.Material).blending === THREE.NoBlending) thin(mesh, isThinned);
+    }
+    if (solid) over(object, xray, XRAY_ORDER);
+  }
+  return { solids, outlines };
+}
+
+/** Whether a hero's model can be read. */
+export const hasModel = async (heroId: number) => !!await load(heroUrl(heroId));
+
+/** Fetches a hero's model ahead of createHeroModel. Returns what the hero looks like. */
 export async function preloadHero(heroId: number) {
-  const gltf = await load(`game/heroes/${heroId}.glb`);
-  if (gltf && lacksClips(gltf)) load(`game/heroes/${REFERENCE_RIG}.glb`);
+  loadLibrary(heroId);
+  const gltf = await load(heroUrl(heroId));
+  if (!gltf) return null;
+  const model = clone(gltf.scene);
+  dressHero(skinnedMeshes(model), heroUniforms(), xrayMaterial('#fff'));
+  return model;
+}
+
+async function createBody(
+  id: number | string, hero: HeroTrack, topologies: Replay['topologies'], sampleSeconds: number, uniforms: ShadedHero['uniforms'], xray: THREE.Material,
+) {
+  const [gltf, library, ragdoll] = await Promise.all([load(heroUrl(id)), loadLibrary(id), typeof id === 'number' ? loadRagdoll(id) : null]);
+  if (!gltf) return;
+  await breathe();
+
+  const model = clone(gltf.scene);
+  const meshes = skinnedMeshes(model);
+  if (!meshes.length) return;
+  shareSkeletons(model);
+  const bounds = fitBounds(model, HERO_SLACK);
+  const equipment = createEquipment(model);
+  const collide = createClothCollision(model);
+  const { solids, outlines } = dressHero(meshes, uniforms, xray);
+  gatherBones(model);
+
+  const animate = heroAnimator(model, gltf.animations, hero, sampleSeconds, library, topologies);
+  const contacts = footContacts(model, hero);
+  const muzzle = weaponMuzzle(model, id);
+  const bow = model.getObjectByName('crossbow_muzzle_fx');
+  const fall = ragdoll ? createFall(model, ragdoll) : undefined;
+  const parts: Body = {
+    id, fall,
+    shaded: { object: model, uniforms, solids, outlines, bounds: bounds.getBoundingSphere(new THREE.Sphere()) },
+    head: model.getObjectByName('head'), hand: model.getObjectByName('hand_R'), muzzle, body: bodyPoint(model, id),
+  };
+  return {
+    model, parts,
+    animate(pose: HeroPose, scale: number, distant?: boolean) {
+      parts.muzzle = pose.alternateForm ? bow : muzzle;
+      model.visible = !pose.hidden;
+      equipment(pose);
+      const dead = Number.isFinite(pose.sinceDeath);
+      if (!dead) fall?.rise();
+      const slide = dead ? 0 : animate(pose, scale).slide;
+      collide?.(slide, distant);
+      contacts(pose);
+    },
+  };
 }
 
 /**
  * A hero's model in Source units, facing +X, with an x-ray copy in `xray` drawn over the map.
  * Null when there is no model for the hero.
  */
-export async function createHeroModel(hero: HeroTrack, sampleSeconds: number, scale: number, xray: THREE.Material): Promise<HeroModel | null> {
-  const gltf = await load(`game/heroes/${hero.heroId}.glb`);
-  if (!gltf) return null;
-
-  const model = clone(gltf.scene);
-  const meshes = skinnedMeshes(model);
-  if (!meshes.length) return null;
-  shareSkeletons(model);
-  const bounds = fitBounds(model, HERO_SLACK);
-  const equipment = createEquipment(model);
-  const collide = createClothCollision(model);
-  const lens = heroLens();
-  const grip = hero.ziplineOffset && new THREE.Vector3(...hero.ziplineOffset);
-  const support = new THREE.Vector3();
-  for (const object of meshes) {
-    if (!object.visible) continue;
-    object.castShadow = object.receiveShadow = true;
-    const material = (object.material as THREE.MeshStandardMaterial).clone();
-    prepareHeroMaterial(material, object.name);
-    material.onBeforeCompile = lens.compile;
-    object.material = material;
-    object.renderOrder = HERO_ORDER;
-    const ghost = new THREE.SkinnedMesh(object.geometry, xray);
-    ghost.bind(object.skeleton, object.bindMatrix);
-    ghost.boundingSphere = object.boundingSphere;
-    ghost.renderOrder = XRAY_ORDER;
-    // The silhouette inherits the same visibility as the equipped part.
-    object.add(ghost);
-  }
-
-  const reference = lacksClips(gltf) ? await load(`game/heroes/${REFERENCE_RIG}.glb`) : null;
-  const clips = reference ? sharedClips(model, gltf.animations, reference) : gltf.animations;
-  const animate = heroAnimator(model, clips, hero, sampleSeconds);
-  const object = toSource(model, scale);
-  const contacts = footContacts(model, hero);
-  const muzzle = weaponMuzzle(model, hero.heroId);
-  const bow = model.getObjectByName('crossbow_muzzle_fx');
+export async function createHeroModel(
+  hero: HeroTrack, topologies: Replay['topologies'], sampleSeconds: number, scale: number, xray: THREE.Material,
+): Promise<HeroModel | null> {
+  const uniforms = heroUniforms();
+  const bodies = new Map(await Promise.all(bodiesOf(hero).map(async (name) => {
+    const track = name ? { ...hero, recipes: hero.bodyRecipes?.[name] } : hero;
+    return [name, await createBody(name ?? hero.heroId, track, topologies, sampleSeconds, uniforms, xray)] as const;
+  })));
+  const own = bodies.get(undefined);
+  if (!own) return null;
+  // All of them at first, for the shaders to be readied.
+  const models = [...bodies.values()].flatMap((body) => body?.model ?? []);
+  const object = toSource(new THREE.Group().add(...models), scale);
+  let shown: typeof own | undefined;
   const heroModel: HeroModel = {
-    object, lens, head: model.getObjectByName('head'), hand: model.getObjectByName('hand_R'), rearExtent: -bounds.min.z / 0.0254,
-    muzzle,
-    animate(pose, view) {
-      heroModel.muzzle = pose.alternateForm ? bow : muzzle;
-      equipment(pose);
-      const group = object.parent;
-      const { slide, riding } = animate(pose, scale * (group?.scale.x ?? 1));
-      if (view && group) {
-        if (grip && riding) group.localToWorld(support.copy(grip).divideScalar(group.scale.x));
-        else if (slide) group.getWorldPosition(support);
+    ...own.parts, object, solid: uniforms.solid, flash: () => uniforms, status: () => uniforms,
+    animate(pose, distant) {
+      const body = bodies.get(pose.body) ?? own;
+      if (body !== shown) {
+        // A model out of the scene costs nothing.
+        shown = body;
+        object.children[0].clear().add(body.model);
       }
-      lens.update(view, group ? support : undefined, grip && riding ? riding : slide);
-      collide?.(slide);
-      contacts(pose);
+      setHeroSeconds(pose.sample * sampleSeconds);
+      body.animate(pose, scale * (object.parent?.scale.x ?? 1), distant);
+      Object.assign(heroModel, body.parts);
     },
   };
   return heroModel;
-}
-
-export interface TrooperModel {
-  object: THREE.Object3D;
-  muzzle?: THREE.Object3D;
-  animate(speed: number, attack: TrooperAttack, seconds: number, stride: number, death: number): void;
-}
-
-/** Makes lane troopers of this team, written by scripts/export-assets.mjs to game/troopers/. */
-export async function trooperFactory(team: Team): Promise<(() => TrooperModel) | null> {
-  const gltf = await load(trooperUrl(team));
-  return gltf && (() => createTrooperModel(gltf));
-}
-
-export function createTrooperModel(gltf: GLTF): TrooperModel {
-  const model = clone(gltf.scene);
-  shareSkeletons(model);
-  fitBounds(model, TROOPER_SLACK);
-  // Dozens of troopers would each be drawn again into the shadow map, for shadows too small to matter.
-  const materials = skinnedMeshes(model).map((mesh) => {
-    mesh.receiveShadow = true;
-    const material = (mesh.material as THREE.Material).clone();
-    material.opacity = 1;
-    material.alphaHash = true;
-    material.onBeforeCompile = applyLight;
-    mesh.material = material;
-    return material;
-  });
-  const spine = model.getObjectByName('spine_0');
-  const upright = new THREE.Quaternion();
-  let bent = false;
-  const mixer = new THREE.AnimationMixer(model);
-  const action = (name: string) => {
-    const clip = gltf.animations.find((c) => c.name === name);
-    return clip ? mixer.clipAction(name === 'shoot' ? prepareClip(clip) : clip) : undefined;
-  };
-  const idle = action('idle')?.play();
-  const run = action('run')?.play();
-  const shoot = action('shoot')?.play();
-  const recoil = shoot?.blendMode === THREE.AdditiveAnimationBlendMode ? 1 : OVERLAY_WEIGHT;
-  const motion = createTrooperMotion(model);
-  return {
-    object: toSource(model, 1.1),
-    muzzle: motion?.muzzle,
-    animate(speed, attack, seconds, stride, death) {
-      motion?.restore();
-      const { sinceShot } = attack;
-      if (bent) {
-        spine?.quaternion.copy(upright);
-        model.rotation.x = model.position.y = 0;
-      }
-      const alive = 1 - THREE.MathUtils.smoothstep(death, 0, 0.2);
-      const running = THREE.MathUtils.smoothstep(speed, 30, 100) * alive;
-      if (idle) {
-        idle.weight = 1 - running;
-        idle.time = seconds % (idle.getClip().duration || 1);
-      }
-      if (run) {
-        run.weight = running;
-        run.time = stride % (run.getClip().duration || 1);
-      }
-      if (shoot) {
-        shoot.enabled = alive > 0 && sinceShot < shoot.getClip().duration;
-        shoot.weight = alive * recoil * 0.3 * attack.aim;
-        shoot.time = Math.min(sinceShot, shoot.getClip().duration);
-      }
-      mixer.update(0);
-      if (!death) motion?.apply(attack);
-      if (!death && !bent) return;
-      bent = death > 0;
-      const fall = THREE.MathUtils.smoothstep(death, 0, 0.66);
-      model.rotation.x = -1.6 * fall;
-      // Both bundled rigs pivot around the rear heel, 30 cm behind the root.
-      model.position.y = -0.3 * Math.sin(model.rotation.x);
-      if (spine && bent) {
-        upright.copy(spine.quaternion);
-        spine.rotateZ(0.24 * Math.sin(fall * Math.PI));
-      }
-      const opacity = 1 - THREE.MathUtils.smoothstep(death, 0.65, 1);
-      for (const material of materials) material.opacity = opacity;
-    },
-  };
 }

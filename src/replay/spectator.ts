@@ -1,6 +1,6 @@
 import type { HeroTrack } from './types.ts';
 
-export type SpectatorAction = 'next' | 'previous' | 'team' | 'camera' | 'hide';
+export type SpectatorAction = 'next' | 'previous' | 'team' | 'camera' | 'out' | 'in' | 'hide';
 
 export function teamOrder(heroes: HeroTrack[], team: number) {
   return heroes.map((_, i) => i).filter((i) => heroes[i].team === team)

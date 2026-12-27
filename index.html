@@ -27,6 +27,8 @@
     <canvas id="minimap" aria-label="Minimap. Select a hero to follow."></canvas>
     <button id="map-view" aria-controls="minimap" title="Map view (M)" aria-keyshortcuts="M" aria-expanded="false">Map View</button>
 
+    <p id="notice" role="status"></p>
+
     <footer id="timeline" aria-label="Replay controls">
       <div class="speed-controls">
         <button id="slower" title="Decrease speed" aria-label="Decrease speed"><i></i></button>
@@ -34,18 +36,20 @@
           <option value="0.25">0.25x</option>
           <option value="0.5">0.5x</option>
           <option value="1" selected>1x</option>
+          <option value="1.5">1.5x</option>
           <option value="2">2x</option>
           <option value="4">4x</option>
           <option value="8">8x</option>
+          <option value="16">16x</option>
         </select>
         <button id="faster" title="Increase speed" aria-label="Increase speed"><i></i></button>
       </div>
       <div class="play-controls">
-        <button id="rewind" aria-label="Back five seconds" title="Back five seconds (←)"><i></i></button>
-        <button id="step-back" aria-label="Previous tick" title="Previous tick (,)"><i></i></button>
-        <button id="play" aria-label="Play or pause" aria-keyshortcuts="Space" title="Play or pause (Space)"></button>
-        <button id="step-ahead" aria-label="Next tick" title="Next tick (.)"><i></i></button>
-        <button id="forward" aria-label="Forward five seconds" title="Forward five seconds (→)"><i></i></button>
+        <button data-skip="-60" aria-label="Back 60 seconds"><i></i></button>
+        <button data-skip="-10" aria-label="Back 10 seconds"><i></i></button>
+        <button id="play" aria-label="Play" aria-keyshortcuts="Space" title="Play or pause (Space)"></button>
+        <button data-skip="+10" aria-label="Forward 10 seconds"><i></i></button>
+        <button data-skip="+60" aria-label="Forward 60 seconds"><i></i></button>
       </div>
       <div class="event-controls">
         <button id="prev-event" aria-label="Previous event" title="Previous event"><i></i></button>
@@ -71,6 +75,7 @@
       <div id="track">
         <input id="scrub" type="range" min="0" step="1" value="0" aria-label="Seek" />
         <div id="markers"><div id="loop" hidden></div></div>
+        <span id="hover-time" aria-hidden="true"></span>
       </div>
       <div class="replay-time">
         <output id="clock" aria-live="off"></output>

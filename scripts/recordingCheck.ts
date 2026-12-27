@@ -3,7 +3,7 @@ import { Playback } from '../src/replay/playback.ts';
 import type { Replay } from '../src/replay/types.ts';
 import { createRecording } from '../src/viewer/recording.ts';
 
-export function checkRecording() {
+export async function checkRecording() {
   const player = new Playback({ tickRate: 64, sampleCount: 1000, ticksPerSample: 2 } as Replay);
   player.toggle();
   let starts = 0;
@@ -65,6 +65,16 @@ export function checkRecording() {
     doc.hidden = false;
     at(130);
     assert.ok(!media.paused);
+    media.pause();
+    const { play } = media;
+    media.play = async () => { throw new DOMException('', 'NotAllowedError'); };
+    at(131);
+    await null;
+    await null;
+    assert.ok(media.paused);
+    media.play = play;
+    at(132);
+    assert.ok(!media.paused, 'sound refused before the first click starts after it');
     track.dispose();
     assert.ok(media.paused);
   } finally {

@@ -74,34 +74,58 @@ export function checkTransport() {
   for (const filter of ['kill', 'fight', 'objective']) {
     const event = events(filter).at(-1)!;
     marker.seekMarker(event);
-    assert.equal(marker.tick, event.tick - 30, filter + ' retains its lead-in');
+    assert.equal(marker.tick, Math.max(0, event.tick - 50), filter + ' retains its lead-in');
   }
   marker.toggle();
   marker.seekMarker(events('effect')[1]);
-  assert.equal(marker.tick, 68, 'playing effects keep their lead-in');
+  assert.equal(marker.tick, 48, 'playing effects keep their lead-in');
   assert.ok(marker.playing);
 
-  const player = new Playback(replay);
+  const player = new Playback({ ...replay, tickRate: 10 });
+  const press = (list: ReturnType<typeof events>, direction: -1 | 1, speed = 1) => {
+    player.seekEvent(list, direction, speed);
+    return player.tick;
+  };
   const all = events('all');
-  player.seekEvent(all, -1);
-  assert.equal(player.tick, 0);
+  assert.equal(press(all, -1), 0);
   player.seek(39.5);
-  player.seekEvent(all, 1);
-  assert.equal(player.tick, 40);
-  player.seekEvent(all, 1);
-  assert.equal(player.tick, 52, 'skip simultaneous markers');
-  player.seekEvent(all, -1);
-  assert.equal(player.tick, 40);
-  player.seekEvent(events('effect', 1), 1);
-  assert.equal(player.tick, 98);
-  player.seekEvent(events('effect', 0), -1);
-  assert.equal(player.tick, 52);
+  assert.equal(press(all, 1), 40, 'a paused list with effects lands on each event');
+  assert.equal(press(all, 1), 52, 'skip simultaneous markers');
+  assert.equal(press(all, 1), 80, 'kills keep their place among effects');
+  assert.equal(press(all, -1), 52);
+  assert.equal(press(all, -1), 40);
+  assert.equal(press(events('effect', 1), 1), 98);
+  assert.equal(press(events('effect', 0), -1), 52);
   assert.ok(!player.playing);
+  const kills = events('kill');
+  player.seek(0);
+  assert.equal(press(kills, 1), 30, 'kills land five seconds ahead');
+  assert.equal(press(kills, 1), 80);
+  assert.equal(player.adjacentEvent(kills, 1, 1), undefined);
+  assert.equal(press(kills, -1), 30);
   player.toggle();
-  player.seekEvent(events('kill', 0), 1);
-  assert.equal(player.tick, 130);
+  player.seek(150);
+  assert.equal(press(kills, -1), 80);
+  player.tick += 15;
+  assert.equal(press(kills, -1), 30, 'pressing again soon after goes one further back');
+  player.seek(150);
+  press(kills, -1);
+  player.tick += 25;
+  assert.equal(press(kills, -1), 80, 'later it returns to the start of the same event');
+  player.seek(150);
+  assert.equal(press(kills, -1, 4), 30);
+  player.tick += 60;
+  assert.equal(press(kills, -1, 4), 0, 'fast playback does not outrun the presses');
+  assert.equal(press(kills, 1, 4), 30);
   assert.ok(player.playing);
-  player.seekEvent(all, 1);
-  player.seekEvent([], -1);
-  assert.equal(player.tick, 130);
+  assert.equal(press([], -1), 30);
+
+  const cut = new Playback({ ...replay, firstTick: 50, startTick: 90 });
+  assert.equal(cut.tick, 90, 'open a cut replay where its cut begins');
+  cut.seek(0);
+  assert.equal(cut.tick, 50, 'nothing is recorded before the first tick');
+  assert.deepEqual([50, 125, 200].map(tick => cut.progress(tick)), [0, 0.5, 1]);
+  cut.seek(cut.lastTick);
+  cut.toggle();
+  assert.equal(cut.tick, 90, 'play again from the start');
 }

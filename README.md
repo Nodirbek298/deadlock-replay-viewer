@@ -11,9 +11,9 @@ Replays you download in game are in `<Steam>/steamapps/common/Deadlock/game/cita
 - Follow any hero over the shoulder as recorded, or fly around with a free camera
 - The game's map, heroes and movement animations, with shots, abilities, souls and damage
 - Items, cooldowns, kill feed, damage breakdown and minimap
-- Timeline with event markers, loops and 0.25× to 8× speed
+- Timeline with event markers, loops and 0.25× to 16× speed
 
-Demos contain no playable audio, so sound is synthesized unless you attach your own recording under Review. Melee, parry, reload and ability effects are approximations.
+Demos contain no playable audio, so sound is synthesized unless you attach your own recording under Review. Effects are the game's own particle systems, played without their refraction, spot lights and light beams.
 
 ## Controls
 
@@ -21,8 +21,10 @@ Demos contain no playable audio, so sound is synthesized unless you attach your 
 | --- | --- |
 | Click a portrait | Follow that hero |
 | `[` / `]`, `T` | Previous / next teammate, switch team |
-| `C` | Shoulder or orbit camera |
-| Drag, scroll, right-drag | Orbit, zoom, pan |
+| `C`, `Esc` | Shoulder or orbit camera, whole map |
+| Drag | Orbit |
+| Scroll | Zoom, in either camera |
+| Right-drag | Pan while no hero is followed |
 | `Space`, `←` / `→`, `,` / `.` | Play or pause, seek 5 seconds, step one tick |
 | `I` / `O`, `L` | Set loop start / end, clear the loop |
 | `M`, `H` | Expand the map, hide the HUD |
@@ -42,13 +44,22 @@ npm run check                      # add -- path/to/match.dem to check a replay 
 
 ### Updating game assets
 
-`public/game/` is exported from the game. After a game update, get the CLI from the [Source2Viewer releases](https://github.com/ValveResourceFormat/ValveResourceFormat/releases), disable any mods, and run:
+`public/game/` is exported from the game, along with `iconAssets.json`, `shopRules.json` and `effectColors.json` in `src/viewer/` and `unitIcons.json` in `src/replay/`. After a game update, get the CLI from the [Source2Viewer releases](https://github.com/ValveResourceFormat/ValveResourceFormat/releases), disable any mods, and run:
 
 ```sh
 npm run export-assets -- --game path/to/Deadlock --cli path/to/Source2Viewer-CLI.exe
 ```
 
-Add `--only map|light|heroes|moves|objectives|troopers|icons|abilities|fonts|effects` or `--hero <hero id>` to export part of it. The full export takes about an hour and needs 5 GiB of disk space and 8 GiB of memory.
+Add `--only map|solid|light|sight|heroes|moves|clips|ragdolls|cameras|units|icons|status|abilities|fonts|effects|particles`, `--hero <hero id>` or `--unit <name>` to export part of it. The full export takes about an hour and needs 5 GiB of disk space and 8 GiB of memory.
+
+### Particle effects
+
+`src/replay/effects.ts` records every effect a demo names with its control points, `src/viewer/effectSim.ts` runs the exported particle systems on a fixed clock, `src/viewer/effectDraw.ts` turns them into one batch of quads, `src/viewer/effectLights.ts` lights the picture around them, and `src/viewer/effects.ts` decides which play where at a tick. To support more of the game's particle features:
+
+- An operator, initializer, emitter, force or constraint: add a function under its class name to `OP`, `INIT`, `EMIT`, `FORCE` or `CONSTRAIN` in `effectSim.ts`. It gets the operator's fields and returns what to run for a particle or a step.
+- A renderer: add a function under its class name to `SHAPES` in `effectDraw.ts` that writes quads. A field of an existing one is read in `compileLook`, written in `writeRow` and used in the shader.
+
+What a system uses that is not supported yet is collected in its `unsupported` set.
 
 ## License
 

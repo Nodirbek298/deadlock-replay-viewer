@@ -31,7 +31,10 @@ export function createRecording(file: File, failed: (message: string) => void) {
     }
     if (media.paused) {
       media.play().catch((error) => {
-        if (!closed && error.name !== 'AbortError') failed('Playback blocked. Try another audio file.');
+        // Browsers refuse sound until the first click on the page, which dropping a file is not. The next frame tries again.
+        if (!closed && error.name !== 'AbortError' && error.name !== 'NotAllowedError') {
+          failed('Playback blocked. Try another audio file.');
+        }
       });
     }
   }

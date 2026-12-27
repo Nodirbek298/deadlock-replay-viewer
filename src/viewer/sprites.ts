@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { LineMaterial } from 'three/addons/lines/LineMaterial.js';
 
-import { abilityId } from '../replay/ability.ts';
+import { SPRITE_LIGHT } from './grade.ts';
 import { HERO_ORDER } from './heroModel.ts';
 import effectColors from './effectColors.json' with { type: 'json' };
 
@@ -16,12 +16,6 @@ export const particles = typeof document === 'undefined' ? new THREE.Texture() :
 const palette = effectColors as unknown as Record<string, [string, string | null, string | null]>;
 const color = (hex: string | null | undefined) => (hex ? new THREE.Color(hex) : undefined);
 export const abilityColor = (ability: string) => color(palette[ability]?.[0]);
-
-/** Tracer and muzzle flash of each weapon, by the subclass ID that shots carry. */
-const weapons = new Map(Object.entries(palette).filter(([, [, shot, flash]]) => shot || flash).map(([name, [, shot, flash]]) =>
-  [abilityId(name), { shot: color(shot ?? flash)!, flash: color(flash ?? shot)! }]));
-const fallback = weapons.get(abilityId('weapon_base'))!;
-export const weaponColors = (weapon?: number) => weapons.get(weapon ?? 0) ?? fallback;
 
 /** Sample of a cell: the shader declares `particles` and passes the cell and a position from -1 to 1. */
 export const SPRITE_GLSL = `
@@ -72,7 +66,7 @@ export function createSprites(max: number) {
       varying float cell;
       ${SPRITE_GLSL}
       void main() {
-        gl_FragColor = vec4(tint * particle(cell, at), 1.0);
+        gl_FragColor = vec4(${SPRITE_LIGHT} * tint * particle(cell, at), 1.0);
       }`,
   }), max);
   mesh.frustumCulled = false;
@@ -83,6 +77,8 @@ export function createSprites(max: number) {
   const size = new THREE.Vector3();
   const tint = new THREE.Color();
   let count = 0;
+  // The shader differs with and without colors, and is made before there is a sprite.
+  mesh.setColorAt(0, tint);
 
   function add(color: THREE.Color, brightness: number, cell: number, mode: number, spin = 0) {
     mesh.setMatrixAt(count, matrix);
@@ -137,6 +133,6 @@ export function createBeamLines(linewidth: number) {
   material.uniforms.particles = { value: particles };
   material.fragmentShader = material.fragmentShader
     .replace('void main() {', `${SPRITE_GLSL}\nvoid main() {`)
-    .replace('gl_FragColor = vec4( diffuseColor.rgb, alpha );', `gl_FragColor = vec4( diffuseColor.rgb, alpha * particle(${SPRITE.beam}.0, vec2(vUv.x, 0.0)) );`);
+    .replace('gl_FragColor = vec4( diffuseColor.rgb, alpha );', `gl_FragColor = vec4( ${SPRITE_LIGHT} * diffuseColor.rgb, alpha * particle(${SPRITE.beam}.0, vec2(vUv.x, 0.0)) );`);
   return material;
 }

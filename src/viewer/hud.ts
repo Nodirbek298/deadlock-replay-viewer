@@ -1,19 +1,21 @@
 import { abilityId, isGun } from '../replay/ability.ts';
 import { formatClock, sampleHero } from '../replay/sample.ts';
 import type { HeroState } from '../replay/sample.ts';
-import { campRemaining, chargeAt, firstAtOrAfter, lastAtOrBefore, reloadProgress, replayEffects, ultimateAt } from '../replay/timeline.ts';
+import { campRemaining, chargeAt, firstAtOrAfter, lastAtOrBefore, reloadProgress, replayEffects, ultimateAt, ultimateReadyAt } from '../replay/timeline.ts';
 import { staminaAt } from '../replay/stamina.ts';
 import { teamOrder } from '../replay/spectator.ts';
 import type { SpectatorAction } from '../replay/spectator.ts';
 import { RELOAD, ZIPLINE } from '../replay/types.ts';
-import type { ActiveEffect, Cooldown, HeroTrack, ItemTransaction, Replay } from '../replay/types.ts';
-import { damageTaken, reduction } from './damage.ts';
-import type { DamagePeriod, DamageSource } from './damage.ts';
-import { abilityImage, damageImage, heroImage, itemPath, mapImage } from './icons.ts';
-import { effectLabel, killDescription, labelFor, labelsReady, transactionLabel } from './labels.ts';
+import type { ActiveEffect, BossKill, Cooldown, HeroStats, HeroTrack, IncomingDamage, ItemTransaction, Kill, Replay, SoulBag, Team } from '../replay/types.ts';
+import gameRules from '../replay/gameRules.json' with { type: 'json' };
+import { damageCounters, damageReport, reduction, sumShares } from './damage.ts';
+import type { DamageShares, DamageSource } from './damage.ts';
+import { write } from './frames.ts';
+import { abilityImage, damageImage, hasPicture, heroImage, hudImage, mapImage } from './icons.ts';
+import { effectLabel, killDescription, labelFor, labelsReady, sourceLabel, transactionLabel } from './labels.ts';
 import { teamColor } from './scene.ts';
-import rules from './shopRules.json' with { type: 'json' };
-import { formatSouls } from './vitals.ts';
+import { heroPower, investmentFill, levelProgress, quickbuyStatus, shopItem } from './shop.ts';
+import { blowsTo, formatSouls, hurtFor, isLowHealth, recentLoss, soulCounts, soulsShown } from './vitals.ts';
 
 interface HeroInfo {
   /** Signature abilities, in slot order. */
@@ -34,6 +36,19 @@ const TEAM_NAMES = ['Hidden King', 'Archmother'];
 const FEED_SECONDS = 8;
 const FEED_ROWS = 5;
 const LONGEST_RESPAWN = 300;
+/** citadel_kill_streak_min. */
+const KILL_STREAK = 3;
+const STREAK_SECONDS = 5;
+const REJUVENATOR_SECONDS = 180;
+const FLIP_SECONDS = 0.3;
+const RECHARGED_SECONDS = 0.3;
+const BOSSES: Record<BossKill['kind'], [name: string, icon: string]> = {
+  Guardian: ['Guardian', 'guardian'], Walker: ['Walker', 'walker'], 'Base Guardian': ['Base Guardians', 'guardian'],
+  Shrine: ['Shrine', 'shrine'], Patron: ['Patron', 'patron'], 'Mid Boss': ['MidBoss', 'neutral'],
+};
+const LANES: Record<number, string> = { 1: 'yellow', 3: 'green', 4: 'blue', 6: 'green' };
+/** Unsecured souls from which the game warns more strongly. */
+const UNSECURED = [500, 1000, 2000];
 
 const el = <K extends keyof HTMLElementTagNameMap>(tag: K, className = '', text = '') =>
   Object.assign(document.createElement(tag), { className, textContent: text });
@@ -46,6 +61,33 @@ function abilityAt(hero: HeroTrack, i: number, tick: number, catalog?: HeroInfo)
   return { id, primary, ability: current?.name || primary };
 }
 
+const shareLength = ({ damage, before }: DamageShares['weapon']) => Math.max(damage, before || 0);
+const damageLength = ({ weapon, spirit }: DamageShares) => shareLength(weapon) + shareLength(spirit);
+
+/** A bar `track` Panorama pixels long. Without a track it leaves out what was taken off. */
+function damageBar({ weapon, spirit, pure }: DamageShares, longest: number, track = 0) {
+  const bar = el('span', 'damage-bar');
+  for (const [type, share] of [['weapon', weapon], [pure && pure === spirit.damage ? 'pure' : 'spirit', spirit]] as const) {
+    const part = bar.appendChild(el('i', type));
+    const length = track ? shareLength(share) : share.damage;
+    part.style.setProperty('--size', 100 * length / Math.max(1, longest) + '%');
+    if (!track || !reduction(share.damage, share.before)) continue;
+    const adjusted = Math.abs(share.before - share.damage) / length;
+    const cut = part.appendChild(el('i'));
+    cut.style.setProperty('--size', 100 * adjusted + '%');
+    // Panorama starts and ends an edge on a dash and shares the rest out between the gaps.
+    cut.style.setProperty('--gaps', String(Math.max(1, Math.ceil((track * adjusted * length / longest + 24) / 48) - 1)));
+  }
+  return bar;
+}
+
+/** Plays an animation of the stylesheet by the time since it began, so that it follows the replay's seeks, stops and speed. */
+function play(element: HTMLElement, name: string, age: number, seconds: number) {
+  const on = age >= 0 && age < seconds;
+  element.classList.toggle(name, on);
+  if (on) element.style.setProperty('--age', String(age));
+}
+
 /** Writes souls with the game's smaller thousands suffix. */
 function writeSouls(output: HTMLElement, text: string) {
   if (output.textContent === text) return;
@@ -53,29 +95,28 @@ function writeSouls(output: HTMLElement, text: string) {
   if (text.endsWith('k')) output.append(el('small', '', 'k'));
 }
 
-const STARTING_SOULS = 800;
-const CATEGORIES = ['weapon', 'spirit', 'vitality'];
-const itemCategory = (item: string) => itemPath(item)?.split('/')[1] ?? '';
-const itemTier = (item: string) => (rules.tiers as Record<string, number>)[item] ?? 0;
-/** Souls an item of each tier costs, from the shop. */
-const TIER_COST = [0, 800, 1600, 3200, 6400];
+/** The scoreboard stops when a player leaves, and shows that moment until they return. */
+function scoreboardTick({ connection = [] }: HeroTrack, tick: number) {
+  let i = firstAtOrAfter(connection, tick, false) - 1;
+  if (i < 0 || connection[i].value === 'connected') return tick;
+  while (i > 0 && connection[i - 1].value !== 'connected') i--;
+  return connection[i].tick;
+}
+
+const ROMAN = ['', 'I', 'II', 'III', 'IV', 'V'];
+
+function itemTile(tile: HTMLElement, item: string) {
+  const { kind = '', tier = 0 } = shopItem(item) ?? {};
+  tile.className = 'item ' + kind;
+  tile.append(abilityImage(item, ''));
+  if (tier) tile.append(el('small', '', ROMAN[tier]));
+}
 
 /** The top bar, kill feed and followed hero's panel, drawn into `root`. */
 export function createHud(root: HTMLElement, replay: Replay, onSelect: (hero: number) => void,
   onSpectate: (action: SpectatorAction) => void, requestDraw: () => void) {
   const state = {} as HeroState;
   const { heroes, tickRate, ticksPerSample, sampleCount } = replay;
-
-  // For each sample a hero is dead, the sample they are back; -1 while alive or if they never return.
-  const respawns = heroes.map(({ health }) => {
-    const back = new Int32Array(sampleCount).fill(-1);
-    let next = -1;
-    for (let s = sampleCount - 1; s >= 0; s--) {
-      if (health[s] > 0) next = s;
-      else back[s] = next;
-    }
-    return back;
-  });
 
   const portraits = heroes.map((hero, index) => {
     const button = el('button', 'portrait');
@@ -88,11 +129,21 @@ export function createHud(root: HTMLElement, replay: Replay, onSelect: (hero: nu
     const fill = hp.appendChild(el('i'));
     const timer = el('span', 'respawn');
     const worth = el('span', 'net-worth');
+    const network = el('span', 'network-status');
     const face = el('span', 'portrait-face');
-    face.append(heroImage(hero.heroId, hero.hero, 'top'), hp, timer);
-    button.append(face, worth, badge);
+    const art = heroImage(hero.heroId, hero.hero, 'top');
+    face.style.setProperty('--art', `url('${art.src}')`);
+    face.append(art, hp, timer, network);
+    const streak = el('span', 'kill-streak');
+    const streakCount = el('b');
+    const streakLabel = el('span');
+    streak.append(streakCount, streakLabel);
+    streak.hidden = true;
+    button.append(face, worth, badge, el('span', 'critical', 'Critical'), streak);
+    button.addEventListener('mousedown', (event) => event.preventDefault());
     button.addEventListener('click', () => onSelect(index));
-    return { button, title, fill, timer, worth, badge };
+    const firstBlood = replay.kills.find((kill) => kill.firstBlood && kill.killer === index)?.tick ?? -Infinity;
+    return { button, title, fill, timer, worth, badge, streak, streakCount, streakLabel, firstBlood };
   });
   const teamSouls = [0, 1].map(() => el('output', 'team-souls'));
   const clock = el('output', 'match-clock');
@@ -116,6 +167,20 @@ export function createHud(root: HTMLElement, replay: Replay, onSelect: (hero: nu
     side.append(row);
     return side;
   });
+  const rejuvenators = el('div', 'rejuvenators');
+  const dial = el('div', 'rejuvenator-dial');
+  const dialTime = el('output');
+  dial.append(el('i', 'ring'), hudImage('rejuvenator'), dialTime);
+  const charges = [0, 1].map((team) => {
+    const side = el('div');
+    const time = el('output');
+    side.title = TEAM_NAMES[team] + ' rejuvenators';
+    side.append(time);
+    return { side, time, count: 0 };
+  });
+  rejuvenators.append(charges[0].side, dial, charges[1].side);
+  score.append(rejuvenators);
+  const midBoss = replay.camps?.find((camp) => camp.boss);
   const top = el('header', 'topbar');
   const effects = el('ul', 'active-effects');
   effects.setAttribute('aria-label', 'Active effects and recent purchases for the followed hero');
@@ -124,40 +189,147 @@ export function createHud(root: HTMLElement, replay: Replay, onSelect: (hero: nu
   type Interval = Pick<ActiveEffect, 'tick' | 'end' | 'to' | 'stacks' | 'armor'>;
   const indicators = new Map<string, { hits: Interval[]; row: HTMLElement; timer?: HTMLElement }>();
 
-  const incoming = el('details', 'incoming');
-  const summary = el('summary');
-  const avatar = el('span', 'damage-hero');
-  summary.append(avatar, el('strong', '', 'Incoming Damage'), el('span', 'disclosure'));
+  const incoming = el('section', 'incoming');
+  incoming.setAttribute('aria-label', 'Damage report');
+  const header = incoming.appendChild(el('div', 'damage-header'));
+  const avatar = el('button', 'damage-hero');
+  avatar.setAttribute('aria-label', 'Open the damage report');
+  const title = el('button', 'damage-title');
   const scope = el('select');
   scope.setAttribute('aria-label', 'Damage period');
-  for (const [value, label] of [['life', 'Current Life'], ['previous', 'Previous Life'], ['recent', 'Last 30 Seconds'], ['match', 'Match']]) {
-    scope.add(new Option(label, value));
+  for (const [seconds, label] of [[0, 'Current Life'], [600, '10 minutes'], [300, '5 minutes'], [180, '3 minutes'], [60, '1 minute'], [30, '30s']]) {
+    scope.add(new Option(String(label), String(seconds)));
   }
+  const heading = el('div', 'damage-heading');
+  heading.append(title, el('span', 'last-death', '(Last Death)'), scope);
+  const close = el('button', 'damage-close');
+  close.setAttribute('aria-label', 'Close the damage report');
+  header.append(avatar, heading, close);
+  let mode: 'tab' | 'compact' | 'outgoing' | 'full';
+  function setMode(next: typeof mode) {
+    incoming.dataset.mode = mode = next;
+    title.textContent = next === 'outgoing' ? 'Outgoing Damage' : 'Incoming Damage';
+    avatar.tabIndex = next === 'tab' ? 0 : -1;
+    previousRows = undefined;
+    lastTick = -1;
+  }
+  header.onclick = (event) => {
+    // Firefox sends the click that picks a period from the option.
+    if (scope.contains(event.target as Node)) return;
+    setMode(event.target === close ? 'tab' : mode === 'compact' ? 'outgoing' : 'compact');
+    // A click from the keyboard would leave the focus on a hidden button.
+    if (!event.detail && mode === 'tab') avatar.focus();
+  };
+  // Playback keys stay with the page after a mouse click here.
+  incoming.onmousedown = (event) => { if (!scope.contains(event.target as Node)) event.preventDefault(); };
+  const split = incoming.appendChild(el('div', 'damage-split'));
+  const columns = el('div', 'damage-columns');
+  const columnToggle = el('button', '', 'Damage By Hero');
+  columnToggle.setAttribute('aria-expanded', 'true');
+  columnToggle.onclick = () => {
+    columnToggle.setAttribute('aria-expanded', String(!incoming.classList.toggle('no-columns')));
+    previousRows = undefined;
+    lastTick = -1;
+  };
+  const byHero = incoming.appendChild(el('div', 'damage-by-hero'));
+  byHero.append(columnToggle, columns);
   const sources = el('ol');
   sources.setAttribute('aria-label', 'Damage by source');
   const totals = el('div', 'damage-total');
   const total = el('b');
   const more = el('button', '', 'Show More');
-  more.setAttribute('aria-expanded', 'false');
-  more.onclick = () => {
-    const expanded = incoming.classList.toggle('expanded');
-    more.setAttribute('aria-expanded', String(expanded));
-    more.textContent = expanded ? 'Show Less' : 'Show More';
-  };
-  const summaryValues = el('div');
-  const absorbed = el('div', 'absorbed-total');
-  summaryValues.append('Total Damage: ', total, absorbed);
-  totals.append(summaryValues, more);
-  incoming.append(summary, scope, sources, totals);
+  more.onclick = () => setMode('full');
+  const sum = el('div');
+  sum.append('Total Damage: ', total);
+  totals.append(sum, more);
+  incoming.append(sources, totals);
   const spacious = matchMedia('(min-width: 900px) and (min-height: 520px)');
-  let wide = incoming.open = spacious.matches;
+  let wide = spacious.matches;
   incoming.hidden = true;
-  let damageAt: ReturnType<typeof damageTaken> | undefined;
+  let damageAt: ReturnType<typeof damageReport> | undefined;
   let previousRows: DamageSource[] | undefined;
+  let lastTick = -1;
+  setMode(wide ? 'compact' : 'tab');
+  const sourceImage = ({ attacker, kind, ability, npc }: IncomingDamage) => {
+    const source = heroes[attacker];
+    return source ? heroImage(source.heroId, source.hero) : hasPicture(kind) ? damageImage(kind, npc ?? ability) : undefined;
+  };
 
   const feed = el('ol', 'feed');
   feed.setAttribute('aria-label', 'Kill feed');
   let feedKey = '';
+  type FeedEvent = Kill | BossKill | SoulBag;
+  const news = ([] as FeedEvent[]).concat(replay.kills, replay.bossKills ?? [], replay.soulBags ?? [])
+    .sort((a, b) => a.tick - b.tick);
+
+  function plate(side: string, team: Team, image: HTMLElement, label: string) {
+    const panel = el('span', side + ' team-' + team);
+    if (team >= 0) panel.style.setProperty('--team', teamColor(team));
+    panel.append(image, el('b', '', label));
+    return panel;
+  }
+  function heroPlate(side: string, index: number) {
+    const { heroId, hero, team, player } = heroes[index];
+    return plate(side, team, heroImage(heroId, hero), player || hero);
+  }
+  function feedRow(event: FeedEvent) {
+    const row = el('li');
+    if ('hero' in event) {
+      const { hero, victim, gold } = event;
+      row.className = 'soul-bag';
+      const bag = plate('victim', heroes[hero].team, el('span', 'reward', String(gold)), 'Soul Bag');
+      const owner = el('span', 'owner');
+      owner.style.setProperty('--team', teamColor(heroes[victim].team));
+      const stolen = heroes[hero].team !== heroes[victim].team;
+      if (stolen) owner.append(el('strong', '', 'Stolen!'));
+      if (hero !== victim) owner.append(heroImage(heroes[victim].heroId, heroes[victim].hero, true));
+      bag.append(owner);
+      row.append(heroPlate('killer', hero), bag);
+      row.title = `${heroes[hero].hero} ${stolen ? 'steals' : 'recovers'} a Soul Bag from ${heroes[victim].hero}`;
+      row.setAttribute('aria-label', row.title);
+      return row;
+    }
+    const { killer, gold, ability } = event;
+    const boss = 'kind' in event ? event : undefined;
+    const kill = 'kind' in event ? undefined : event;
+    const source = heroes[killer] ? heroPlate('killer', killer)
+      : boss?.trooper !== undefined ? plate('killer', boss.killerTeam, hudImage('trooper'), 'Trooper #' + boss.trooper) : undefined;
+    if (source) {
+      const extra = el('span', 'extra');
+      for (const i of kill?.assisters ?? []) extra.append(heroImage(heroes[i].heroId, heroes[i].hero, true));
+      if (gold) extra.append(el('span', 'reward', String(gold)));
+      if (extra.childElementCount) {
+        source.append(extra);
+        row.className = 'detailed';
+      }
+      row.append(source);
+    }
+    const cause = el('span', 'cause');
+    if (ability) {
+      const icon = damageImage(isGun(ability) ? 'Gun damage' : 'Ability', ability);
+      icon.alt = labelFor(ability);
+      if (!ability.startsWith('upgrade_')) icon.className = 'washed';
+      cause.append(icon);
+    }
+    cause.append(el('i', 'cross'), el('i', 'arrow'));
+    row.append(cause);
+    const hero = (i: number) => heroes[i]?.hero ?? 'The map';
+    if (boss) {
+      const [name, icon] = BOSSES[boss.kind];
+      const victim = plate('victim', boss.team, hudImage(icon), name);
+      const lane = LANES[boss.lane ?? 0];
+      if (lane && boss.kind !== 'Mid Boss') victim.querySelector('b')!.before(hudImage('lane_' + lane));
+      row.classList.add('boss');
+      row.classList.toggle('neutral', boss.team < 0);
+      row.append(victim);
+      row.title = (boss.trooper === undefined ? hero(killer) : 'A trooper') + ' destroyed ' + name + (ability ? ' with ' + labelFor(ability) : '');
+    } else {
+      row.append(heroPlate('victim', kill!.victim));
+      row.title = killDescription(kill!, hero);
+    }
+    row.setAttribute('aria-label', row.title);
+    return row;
+  }
 
   const panel = el('section', 'hero-panel');
   panel.setAttribute('aria-label', 'Followed hero');
@@ -169,13 +341,30 @@ export function createHud(root: HTMLElement, replay: Replay, onSelect: (hero: nu
   bar.setAttribute('role', 'img');
   const meter = bar.appendChild(el('div', 'health-meter'));
   const barFill = meter.appendChild(el('i'));
+  const barLost = meter.appendChild(el('i', 'lost'));
+  const barShield = meter.appendChild(el('i', 'shield'));
   const regen = bar.appendChild(el('em', 'regen'));
   const barText = bar.appendChild(el('span'));
   const health = barText.appendChild(el('b'));
   const maximum = barText.appendChild(el('small'));
-  const loss = barText.appendChild(el('output', 'recent-loss'));
-  loss.title = 'Damage taken in the last second';
+  const losses = [0, 1, 2, 3].map((i) => {
+    const row = barText.appendChild(el('output', 'recent-loss'));
+    row.title = 'Recent damage from one source';
+    row.style.setProperty('--row', String(i));
+    return { row, source: row.appendChild(el('i')), amount: row.appendChild(document.createTextNode('')) };
+  });
+  let lossesAt: ReturnType<typeof damageCounters> | undefined;
+  const lossIcons = new Map<number | string, HTMLImageElement | undefined>();
+  const wallet = el('div', 'wallet');
   const souls = el('output', 'souls');
+  const soulCount = souls.appendChild(el('span'));
+  let counts: ReturnType<typeof soulCounts> = [];
+  let blows: ReturnType<typeof blowsTo> = [];
+  const unsecured = el('output', 'unsecured');
+  unsecured.title = 'Souls lost on death';
+  const unsecuredAmount = el('b');
+  unsecured.append(unsecuredAmount, el('span', '', 'Haunted Souls'));
+  wallet.append(souls, unsecured);
   const stamina = el('meter', 'stamina');
   stamina.setAttribute('aria-label', 'Stamina');
   const ammo = el('output', 'ammo');
@@ -207,7 +396,17 @@ export function createHud(root: HTMLElement, replay: Replay, onSelect: (hero: nu
     gauge.title = title;
     gauge.setAttribute('aria-label', title);
   }
-  resources.append(level, souls, stamina, ammo, boost);
+  resources.append(level, wallet, stamina, ammo, boost);
+  const queue = el('div', 'queue');
+  const queueCount = el('small', 'queue-size');
+  let queued: string[] | undefined;
+  let priced: HeroStats | undefined;
+  let wealth = 0;
+  const district = el('div', 'district');
+  const districtName = el('span');
+  const building = el('span');
+  district.append(districtName, building);
+  let lastDistrict = 0;
   let orders: ItemTransaction[] = [];
   let lastSlots: number | undefined;
   let lastItems: string[] | undefined;
@@ -234,25 +433,28 @@ export function createHud(root: HTMLElement, replay: Replay, onSelect: (hero: nu
   controls.setAttribute('aria-label', 'Spectator controls');
   for (const [action, label, key] of [
     ['next', 'Next Player', ']'], ['previous', 'Previous Player', '['], ['camera', 'Change Camera', 'C'],
+    ['out', 'Zoom Out', ''], ['in', 'Zoom In', ''],
     ['team', 'Change Team', 'T'], ['hide', 'Hide HUD', 'H'],
   ] as const) {
     const button = el('button');
     const hint = el('kbd', '', key);
-    if (action === 'next' || action === 'previous') hint.className = action;
+    if (action === 'next' || action === 'previous' || action === 'out' || action === 'in') hint.className = action;
     button.append(hint, label);
-    button.setAttribute('aria-keyshortcuts', key);
+    if (key) button.setAttribute('aria-keyshortcuts', key);
     if (action === 'next') button.title = 'Left click in shoulder view or press ]';
     if (action === 'previous') button.title = 'Right click in shoulder view or press [';
+    if (action === 'out') button.title = 'Scroll down in shoulder view';
+    if (action === 'in') button.title = 'Scroll up in shoulder view';
     button.onclick = () => onSpectate(action);
     controls.append(button);
   }
   const timers = el('div', 'timers');
-  const opening = replay.mapSpawns ?? { snacks: 180, crates: 180, bridge: 300, tunnelCrates: 300 };
+  const opening = { crates: 180, bridge: 300, tunnelCrates: 300, ...replay.mapSpawns };
   const bridges = replay.pickups?.filter(p => p.kind === 'bridge') ?? [];
-  const firstSnack = replay.pickups?.find(p => p.kind === 'snack' && p.states.length)?.states[0].tick;
   const spawns = [
     [replay.camps?.length ? 'camp' : 120, 'Small Camps', 'camp_small'], [opening.crates, 'Crates & Statues', 'crate'],
-    ['snacks', 'Healing Snacks', 'health'], ['bridge', 'Bridge Buffs', 'bridge'],
+    // The game counts to the crates here too, though the first snacks appear 30 seconds sooner.
+    [opening.crates, 'Healing Snacks', 'health'], ['bridge', 'Bridge Buffs', 'bridge'],
     [opening.tunnelCrates, 'Tunnel Crates', 'crate'], ['boss', 'Mid Boss', 'midboss'],
   ] as const;
   const countdowns = spawns.map(([at, label, icon]) => {
@@ -262,13 +464,12 @@ export function createHud(root: HTMLElement, replay: Replay, onSelect: (hero: nu
     timers.append(row);
     return { at, row, time };
   });
-  stats.append(readouts, bar, resources, inventory);
-  panel.append(watching, controls, stats, abilities, timers);
+  stats.append(readouts, bar, resources, inventory, queue);
+  panel.append(watching, controls, stats, abilities, timers, district);
   root.replaceChildren(top, feed, panel, incoming);
 
   let info: Record<string, HeroInfo> = {};
   let shown = -1;
-  let lastTick = -1;
   let lastPeriod = '';
   const showHero = (index: number) => {
     shown = index;
@@ -276,16 +477,20 @@ export function createHud(root: HTMLElement, replay: Replay, onSelect: (hero: nu
     panel.hidden = index < 0;
     root.classList.toggle('following', index >= 0);
     lastItems = undefined;
+    queued = undefined;
     effects.replaceChildren();
     indicators.clear();
     incoming.hidden = index < 0 || !replay.incoming;
-    damageAt = incoming.hidden ? undefined : damageTaken(replay, index);
+    damageAt = incoming.hidden ? undefined : damageReport(replay, index);
     previousRows = undefined;
     if (index < 0) return;
     const hero = heroes[index];
     root.style.setProperty('--team', teamColor(hero.team));
     root.classList.toggle('enemy-team', hero.team === 1);
     avatar.replaceChildren(heroImage(hero.heroId));
+    counts = hero.balance ? soulCounts(hero.balance, ticksPerSample, tickRate) : [];
+    blows = blowsTo(replay, index);
+    lossesAt = damageCounters(replay.incoming?.filter((hit) => hit.victim === index && hit.damage > 0) ?? [], tickRate);
     souls.title = hero.balance ? 'Spendable souls' : 'Net worth';
     card.replaceChildren(heroImage(hero.heroId, hero.hero));
     name.textContent = hero.hero;
@@ -341,28 +546,52 @@ export function createHud(root: HTMLElement, replay: Replay, onSelect: (hero: nu
   });
 
   return {
-    upperPanels: [top, effects, watching, controls, incoming],
-    lowerPanels: [stats, abilities, timers, barText, bar, ammo, boost],
     update(tick: number, selected: number) {
       tick = Math.floor(tick);
       if (tick === lastTick && selected === shown && scope.value === lastPeriod && spacious.matches === wide) return;
       lastTick = tick;
       lastPeriod = scope.value;
       const sample = Math.min(Math.floor(tick / ticksPerSample), sampleCount - 1);
-      clock.textContent = formatClock(replay.clock[sample]);
+      write(clock, formatClock(replay.clock[sample]));
       const totals = [0, 0];
       heroes.forEach((hero, index) => {
-        sampleHero(replay, hero, tick, state);
+        const shownTick = scoreboardTick(hero, tick);
+        sampleHero(replay, hero, shownTick, state);
         if (hero.team === 0 || hero.team === 1) totals[hero.team] += state.souls;
-        const { button, title, fill, timer, worth, badge } = portraits[index];
+        const { button, title, fill, timer, worth, badge, streak, streakCount, streakLabel, firstBlood } = portraits[index];
         const net = formatSouls(state.souls);
         writeSouls(worth, net);
         const dead = !state.health;
         button.classList.toggle('dead', dead);
+        let fell = Math.floor(shownTick / ticksPerSample);
+        const flipped = fell - Math.ceil(FLIP_SECONDS * tickRate / ticksPerSample);
+        while (fell > flipped && !hero.health[fell]) fell--;
+        play(button, 'fallen', dead && fell > flipped ? (tick - (fell + 1) * ticksPerSample) / tickRate : -1, FLIP_SECONDS);
+        const connection = lastAtOrBefore(hero.connection ?? [], tick)?.value ?? 'connected';
+        button.classList.toggle('disconnected', connection !== 'connected');
+        button.classList.toggle('abandoned', connection === 'abandoned');
+        button.classList.toggle('rejuvenated', !!lastAtOrBefore(hero.rejuvenated ?? [], shownTick)?.value);
+        const kills = lastAtOrBefore(hero.streaks ?? [], tick);
+        const spree = !!kills && kills.value >= KILL_STREAK;
+        button.classList.toggle('on-streak', spree);
+        const first = tick >= firstBlood && tick < firstBlood + STREAK_SECONDS * tickRate;
+        const age = first ? tick - firstBlood : spree ? tick - kills.tick : Infinity;
+        const cheer = age < STREAK_SECONDS * tickRate;
+        streak.hidden = !cheer;
+        button.classList.toggle('cheered', cheer);
+        if (cheer) {
+          streak.style.setProperty('--age', String(age / tickRate));
+          write(streakCount, first ? '' : String(kills!.value));
+          write(streakLabel, first ? 'First\nBlood!' : 'Kill\nStreak!');
+        }
+        const low = isLowHealth(state);
+        button.classList.toggle('low', low);
+        if (low) button.style.setProperty('--now', String(tick / tickRate));
         button.classList.toggle('selected', index === selected);
         if (button.ariaPressed !== String(index === selected)) button.ariaPressed = String(index === selected);
         fill.style.height = `${(100 * state.health) / Math.max(state.maxHealth, state.health, 1)}%`;
-        const ult = ultimateAt(hero, tick);
+        const ult = ultimateAt(hero, shownTick);
+        play(badge, 'recharged', (tick - (ultimateReadyAt(hero, shownTick) ?? Infinity)) / tickRate, RECHARGED_SECONDS);
         const seconds = ult ? Math.ceil(ult.remaining / tickRate) : 0;
         const status = !ult ? '' : !ult.trained ? 'Locked' : seconds ? seconds + 's' : 'Ready';
         const description = status && (ult?.trigger ? 'Follow-up ' : 'Ultimate ') + status;
@@ -373,57 +602,42 @@ export function createHud(root: HTMLElement, replay: Replay, onSelect: (hero: nu
           badge.classList.toggle('cooling', seconds > 0);
           badge.classList.toggle('trigger', !!ult?.trigger);
         }
-        const back = respawns[index][sample];
-        timer.textContent = dead && back >= 0 ? String(Math.ceil((back * ticksPerSample - tick) / tickRate)) : '';
+        const back = lastAtOrBefore(hero.respawns ?? [], tick);
+        write(timer, dead && back && back.value >= tick ? String(Math.ceil((back.value - tick) / tickRate)) : '');
       });
+      let buffLeft = 0;
+      for (const [team, charge] of charges.entries()) {
+        const { count = 0, until = 0 } = lastAtOrBefore(replay.rejuvenators?.[team] ?? [], tick)?.value ?? {};
+        if (count !== charge.count) {
+          charge.count = count;
+          charge.side.querySelector('img')?.remove();
+          if (count) charge.side.prepend(hudImage('rejuv_' + Math.min(count, 4)));
+        }
+        const left = count ? Math.max(0, until - tick) / tickRate : 0;
+        charge.side.style.visibility = left ? '' : 'hidden';
+        if (left) write(charge.time, formatClock(Math.ceil(left)));
+        buffLeft = Math.max(buffLeft, left);
+      }
+      const bossLeft = midBoss ? campRemaining(midBoss, tick, replay.clock[sample]) : 0;
+      rejuvenators.hidden = !buffLeft && !bossLeft;
+      if (!rejuvenators.hidden) {
+        dial.classList.toggle('waiting', !buffLeft);
+        dial.style.setProperty('--left', String(buffLeft ? Math.min(1, buffLeft / REJUVENATOR_SECONDS) : 1));
+        write(dialTime, buffLeft ? '' : formatClock(bossLeft));
+      }
       teamSouls.forEach((output, team) => {
         const value = totals[team];
         writeSouls(output, value < 1000 ? String(value) : Math.floor(value / 1000) + 'k');
         output.title = TEAM_NAMES[team] + ' · ' + value + ' souls';
       });
 
-      const first = firstAtOrAfter(replay.kills, tick, false);
-      let from = first;
-      while (from > 0 && first - from < FEED_ROWS && replay.kills[from - 1].tick > tick - FEED_SECONDS * tickRate) from--;
-      const key = `${from}:${first}`;
+      const to = firstAtOrAfter(news, tick, false);
+      let from = to;
+      while (from > 0 && to - from < FEED_ROWS && news[from - 1].tick > tick - FEED_SECONDS * tickRate) from--;
+      const key = `${from}:${to}`;
       if (key !== feedKey) {
         feedKey = key;
-        feed.replaceChildren(
-          ...replay.kills.slice(from, first).map(kill => {
-            const { killer, victim, assisters, gold, firstBlood, ability } = kill;
-            const row = el('li');
-            const unit = (name: string, hero: HeroTrack) => {
-              const panel = el('span', name + ' team-' + hero.team);
-              panel.style.setProperty('--team', teamColor(hero.team));
-              panel.append(heroImage(hero.heroId, hero.hero), el('b', '', hero.player || hero.hero));
-              return panel;
-            };
-            const killerHero = heroes[killer];
-            if (killerHero) {
-              const panel = unit('killer', killerHero);
-              const extra = el('span', 'extra');
-              for (const i of assisters ?? []) extra.append(heroImage(heroes[i].heroId, heroes[i].hero, true));
-              if (gold) extra.append(el('span', 'reward', String(gold)));
-              if (firstBlood) extra.append(el('strong', '', 'First Blood'));
-              if (extra.childElementCount) {
-                panel.append(extra);
-                row.className = 'detailed';
-              }
-              row.append(panel);
-            }
-            const cause = el('span', 'cause');
-            if (ability) {
-              const icon = damageImage(isGun(ability) ? 'Gun damage' : 'Ability', ability);
-              icon.alt = labelFor(ability);
-              cause.append(icon);
-            }
-            cause.append(el('i', 'cross'), el('i', 'arrow'));
-            row.append(cause, unit('victim', heroes[victim]));
-            row.title = killDescription(kill, i => heroes[i]?.hero ?? 'The map');
-            row.setAttribute('aria-label', row.title);
-            return row;
-          }),
-        );
+        feed.replaceChildren(...news.slice(from, to).map(feedRow));
       }
 
       if (selected !== shown) showHero(selected);
@@ -443,9 +657,9 @@ export function createHud(root: HTMLElement, replay: Replay, onSelect: (hero: nu
         const left = (Math.ceil(10 * (end - tick) / tickRate) / 10).toFixed(1);
         const protection = armor ? Math.ceil(armor.remaining) + '/' + Math.ceil(armor.max) + ' Armor \u00b7 ' : '';
         const time = protection + (count > 1 ? '×' + count + ' · ' : '') + left + 's';
-        if (timer.textContent !== time) timer.textContent = time;
+        write(timer, time);
       }
-      if (spacious.matches !== wide) wide = incoming.open = spacious.matches;
+      if (spacious.matches !== wide) setMode((wide = spacious.matches) ? 'compact' : 'tab');
       const now = replay.clock[sample];
       let next = 0;
       let boss = 0;
@@ -460,10 +674,7 @@ export function createHud(root: HTMLElement, replay: Replay, onSelect: (hero: nu
         if (drop?.next && (bridge <= now || drop.next < bridge)) bridge = drop.next;
       }
       const seconds = Math.floor(now);
-      const leftByType = {
-        boss, camp: next, bridge: bridge - seconds,
-        snacks: firstSnack !== undefined && tick >= firstSnack ? 0 : (opening.snacks ?? 0) - seconds,
-      };
+      const leftByType = { boss, camp: next, bridge: bridge - seconds };
       let nextRow: HTMLElement | undefined;
       let soonest = Infinity;
       for (const { at, row, time } of countdowns) {
@@ -477,70 +688,125 @@ export function createHud(root: HTMLElement, replay: Replay, onSelect: (hero: nu
         }
         row.style.setProperty('--left', 100 * left / Math.min(left + now, LONGEST_RESPAWN) + '%');
         const text = formatClock(left);
-        if (time.textContent !== text) time.textContent = text;
+        write(time, text);
       }
       for (const { row } of countdowns) row.classList.toggle('next', row === nextRow);
       if (timers.hidden === !!nextRow) timers.hidden = !nextRow;
-      const report = damageAt?.(tick, scope.value as DamagePeriod);
+      const report = damageAt?.(tick, Number(scope.value), mode === 'outgoing', mode === 'full');
+      incoming.classList.toggle('ended', !!report?.ended);
       const rows = report?.rows;
-      const blocked = report?.absorbed ?? 0;
-      const amount = blocked ? 'Absorbed ' + (blocked < 0.5 ? '<1' : Math.round(blocked)) : '';
-      if (absorbed.textContent !== amount) absorbed.textContent = amount;
-      if (rows && rows !== previousRows) {
+      if (rows && rows !== previousRows && mode !== 'tab') {
         previousRows = rows;
-        const sum = rows.reduce((amount, row) => amount + row.damage, 0);
-        const longest = Math.max(...rows.map((row) => Math.max(row.damage, row.preDamage ?? 0)));
-        total.textContent = String(sum);
-        more.disabled = !rows.length;
-        sources.replaceChildren(...rows.map((sourceRow) => {
-          const { attacker, damage, count, kind, ability, npc } = sourceRow;
+        total.textContent = String(rows.reduce((amount, row) => amount + row.damage, 0));
+        sum.title = report.absorbed ? 'Shields absorbed another ' + (report.absorbed < 0.5 ? '<1' : Math.round(report.absorbed)) : '';
+        const byColumn = mode === 'full' && !incoming.classList.contains('no-columns');
+        if (mode === 'full') {
+          const shares = sumShares(rows);
+          const { weapon, spirit } = shares;
+          const share = (damage: number) => 100 * damage / Math.max(1, weapon.damage + spirit.damage);
+          split.replaceChildren(el('b', '', Math.trunc(share(weapon.damage)) + '%'),
+            damageBar(shares, weapon.damage + spirit.damage), el('b', '', Math.trunc(share(spirit.damage)) + '%'));
+        }
+        if (byColumn) {
+          const enemies = heroes.flatMap(({ team }, i) => team === heroes[selected].team ? [] : [i]);
+          const shares = [...enemies, -1].map(i => sumShares(rows.filter(row => row.attacker === i)));
+          const tallest = Math.max(...shares.map(damageLength));
+          columns.replaceChildren(...shares.map((share, i) => {
+            const enemy = heroes[enemies[i]];
+            const column = el('span');
+            column.append(damageBar(share, tallest, 100), enemy ? heroImage(enemy.heroId, enemy.hero) : damageImage('Trooper'));
+            column.title = `${enemy?.hero ?? 'Neutrals'}: ${share.weapon.damage + share.spirit.damage}`;
+            return column;
+          }));
+        }
+        const listed = rows.slice(0, mode !== 'full' ? 6 : byColumn ? 10 : 13);
+        const longest = Math.max(...listed.map(damageLength));
+        sources.replaceChildren(...listed.map((sourceRow) => {
+          const { attacker, damage, preDamage, count, kind, ability } = sourceRow;
           const row = el('li');
           const source = heroes[attacker];
-          const label = ability ? labelFor(ability) : npc?.startsWith('neutral_')
-            ? npc.replace(/^neutral_/, '').replaceAll('_', ' ') : kind;
-          row.append(source ? heroImage(source.heroId, source.hero) : damageImage(kind, npc ?? ability));
+          const label = sourceLabel(sourceRow);
+          row.append(sourceImage(sourceRow) ?? el('span'));
           const meter = el('span', 'damage-meter');
-          if (source && kind !== 'Other') meter.append(damageImage(kind, ability));
+          meter.append(damageBar(sourceRow, longest, 234));
+          if (source && hasPicture(kind)) meter.append(damageImage(kind, ability));
           meter.append(el('span', '', label));
-          if (count > 1) meter.append(el('small', '', 'x' + count));
-          const percent = reduction(sourceRow);
+          if (count > 1 && (damage || preDamage)) meter.append(el('small', '', 'x' + count));
+          const percent = reduction(damage, preDamage);
           if (percent) {
-            meter.append(el('small', 'reduced', (percent > 0 ? '-' : '+') + Math.abs(percent) + '%'));
-            meter.title = percent + '% less damage than the recorded amount before reductions';
+            const less = percent > 0;
+            row.classList.add(less ? 'reduced' : 'increased');
+            meter.append(el('small', 'adjusted', (less ? '-' : '+') + Math.abs(percent) + '%'));
+            meter.title = `${Math.abs(percent)}% ${less ? 'less' : 'more'} than before resistances and shields`;
           }
-          const full = Math.max(damage, sourceRow.preDamage ?? 0);
-          meter.style.setProperty('--full', `${100 * full / longest}%`);
-          meter.style.setProperty('--amount', `${100 * damage / longest}%`);
-          if (kind === 'Ability') meter.classList.add('spirit');
           row.title = `${source ? source.hero + ' · ' : ''}${label} ×${count}`;
           row.append(meter, el('b', '', String(damage)));
-          const detail = el('div', 'source-detail');
-          detail.textContent = (source?.hero ?? kind) + ' · ' + count + (count === 1 ? ' hit' : ' hits') + ' · ' + Math.round(100 * damage / sum) + '%';
-          row.append(detail);
           return row;
         }));
       }
       const hero = heroes[selected];
       sampleHero(replay, hero, tick, state);
-      bar.style.setProperty('--notch', `${25000 / Math.max(state.maxHealth, state.health, 1)}%`);
-      barFill.style.setProperty('--hp', `${(100 * state.health) / Math.max(state.maxHealth, state.health, 1)}%`);
+      const shield = state.health ? lastAtOrBefore(hero.shield ?? [], tick)?.amount ?? 0 : 0;
+      const full = Math.max(state.maxHealth, state.health + shield + recentLoss(blows, tick, tickRate, state.maxHealth), 1);
+      bar.style.setProperty('--notch', `${25000 / full}%`);
+      meter.style.setProperty('--hp', `${(100 * state.health) / full}%`);
+      barShield.style.height = `${(100 * shield) / full}%`;
+      const hurt = state.health ? hurtFor(blows, tick, tickRate, 0.5) : undefined;
+      barLost.hidden = hurt === undefined;
+      if (hurt !== undefined) {
+        const before = Math.floor((tick - hurtFor(blows, tick, tickRate, 1)! * tickRate) / ticksPerSample) - 1;
+        const lost = Math.min(full, hero.health[before] ?? 0) - state.health;
+        barLost.style.height = Math.max(0, 100 * lost / full) + '%';
+        barLost.style.opacity = String(Math.min(1, hurt));
+      }
       const deferred = state.health ? lastAtOrBefore(hero.deferredDamage ?? [], tick)?.amount ?? 0 : 0;
       barFill.style.setProperty('--deferred', Math.min(100, 100 * deferred / Math.max(state.health, 1)) + '%');
       const pending = deferred ? ' \u00b7 ' + Math.ceil(deferred) + ' pending damage' : '';
-      bar.title = state.health + ' / ' + state.maxHealth + ' health' + pending;
+      const shielded = shield ? ' \u00b7 ' + shield + ' shield' : '';
+      bar.title = state.health + ' / ' + state.maxHealth + ' health' + shielded + pending;
       bar.setAttribute('aria-label', bar.title);
-      loss.hidden = !state.health || !report?.recent;
-      loss.textContent = report?.recent ? String(report.recent) : '';
-      health.textContent = String(state.health);
-      maximum.textContent = ` / ${state.maxHealth}`;
-      bar.classList.toggle('low', state.health > 0 && state.health < 0.3 * state.maxHealth);
-      souls.textContent = formatSouls(hero.balance?.[sample] ?? state.souls);
+      const recent = state.health && lossesAt ? lossesAt(tick) : [];
+      for (const [i, { row, source: image, amount }] of losses.entries()) {
+        row.hidden = !recent[i];
+        if (row.hidden) continue;
+        const { source, hit, total, seen } = recent[i];
+        if (!lossIcons.has(source)) lossIcons.set(source, sourceImage(hit));
+        const icon = lossIcons.get(source);
+        if (image.firstChild !== (icon ?? null)) image.replaceChildren(...icon ? [icon] : []);
+        amount.data = String(total);
+        row.style.opacity = String(seen);
+      }
+      write(health, String(state.health + shield));
+      write(maximum, ` / ${state.maxHealth}`);
+      const low = isLowHealth(state);
+      bar.classList.toggle('low', low);
+      if (low) bar.style.setProperty('--now', String(tick / tickRate));
+      const balance = hero.balance?.[sample] ?? state.souls;
+      const run = lastAtOrBefore(counts, tick);
+      write(soulCount, (run ? soulsShown(run, tick) : balance).toLocaleString('en-US'));
+      const change = Math.abs(run?.change ?? 0);
+      play(souls, 'counting', run && change >= 30 ? (tick - run.tick) / tickRate : -1, run?.flash ?? 0);
+      if (run) souls.dataset.change = (run.change > 0 ? 'gain-' : 'loss-') + (change < 100 ? 'min' : change < 500 ? 'med' : 'max');
+      const loose = lastAtOrBefore(hero.unsecured ?? [], tick)?.value ?? 0;
+      unsecured.hidden = !loose;
+      if (loose) {
+        write(unsecuredAmount, loose.toLocaleString('en-US'));
+        unsecured.dataset.danger = String(UNSECURED.filter((from) => loose >= from).length);
+        unsecured.style.setProperty('--now', String(tick / tickRate));
+      }
+      const area = lastAtOrBefore(hero.district ?? [], tick)?.value ?? 0;
+      if (area !== lastDistrict) {
+        lastDistrict = area;
+        [districtName.textContent, building.textContent] = gameRules.districts[area - 1] ?? ['', ''];
+      }
+      district.hidden = !area;
       const energy = staminaAt(hero, tick, ticksPerSample);
       stamina.hidden = !energy;
       if (energy) {
         stamina.max = energy.max;
         stamina.value = energy.value;
         stamina.style.setProperty('--pips', String(energy.max));
+        stamina.style.setProperty('--full', String(Math.floor(energy.value) / energy.max));
         stamina.style.setProperty('--energy', String(energy.value / energy.max));
       }
       const clip = hero.ammo?.[sample] ?? -1;
@@ -552,10 +818,10 @@ export function createHud(root: HTMLElement, replay: Replay, onSelect: (hero: nu
       if (speedBoost) {
         const seconds = Math.ceil(remaining / tickRate);
         boost.classList.toggle('ready', seconds === 0);
-        boostSeconds.textContent = seconds ? String(seconds) : '✓';
+        write(boostSeconds, seconds ? String(seconds) : '✓');
         boost.style.setProperty('--left', String(remaining ? Math.min(1, remaining / speedBoost.duration) : 0));
         boostInfo.hidden = !(hero.moves[sample] & ZIPLINE);
-        boostInfo.textContent = seconds ? 'Zipline Speed Boost ' + seconds + 's' : 'Zipline Speed Boost ready';
+        write(boostInfo, seconds ? 'Zipline Speed Boost ' + seconds + 's' : 'Zipline Speed Boost ready');
         boost.setAttribute('aria-label', boostInfo.textContent);
         boost.title = boostInfo.textContent;
       }
@@ -567,23 +833,22 @@ export function createHud(root: HTMLElement, replay: Replay, onSelect: (hero: nu
         const progress = reloadProgress(hero, tick, ticksPerSample);
         ammo.style.setProperty('--reload', progress === undefined ? '7%' : progress * 100 + '%');
       }
-      rounds.textContent = String(clip);
-      capacity.textContent = limit ? ' / ' + limit : '';
-      ammo.style.setProperty('--rounds', String(limit ? Math.min(1, clip / limit) : 1));
+      write(rounds, String(clip));
+      write(capacity, limit ? ' / ' + limit : '');
       ammo.setAttribute('aria-label', (reloading ? 'Reloading, ' : '') + clip + ' rounds' + (limit ? ' of ' + limit : ''));
       regen.hidden = current?.regen === undefined;
-      regen.textContent = current?.regen?.toFixed(1) ?? '';
+      write(regen, current?.regen?.toFixed(1) ?? '');
       level.hidden = !current;
-      level.textContent = String(current?.level ?? '');
+      write(level, String(current?.level ?? ''));
       if (current) {
-        const [from, to] = [rules.levels[current.level - 1] ?? 0, rules.levels[current.level] ?? Infinity];
-        const progress = Math.max(0, Math.min(1, (state.souls - STARTING_SOULS - from) / (to - from)));
+        const progress = levelProgress(current.level, state.souls);
         level.style.setProperty('--fill', progress * 100 + '%');
       }
       const bonus = current?.investment;
-      if (bonus) {
-        readout(0, String(bonus.weapon), '%', 'Weapon bonus from shop investment');
-        readout(1, String(bonus.spirit), '', 'Spirit bonus from shop investment');
+      if (current && bonus) {
+        const { weapon, spirit } = heroPower(hero.heroId, current);
+        readout(0, String(weapon), '%', 'Weapon damage from shop investment and items');
+        readout(1, String(spirit), '', 'Spirit power from shop investment, level and items');
       } else {
         readout(0, limit ? String(limit) : undefined, 'MAG', 'Magazine capacity');
         readout(1, current?.regen?.toFixed(1), 'HP/S', 'Health regeneration per second');
@@ -593,7 +858,7 @@ export function createHud(root: HTMLElement, replay: Replay, onSelect: (hero: nu
       const available = current?.abilityPoints;
       points.hidden = available === undefined;
       const text = available === undefined ? '' : String(available);
-      if (points.textContent !== text) points.textContent = text;
+      write(points, text);
       inventory.hidden = !current;
       if (current && current.items !== lastItems) {
         lastItems = current.items;
@@ -611,19 +876,14 @@ export function createHud(root: HTMLElement, replay: Replay, onSelect: (hero: nu
           cell.tabIndex = 0;
           cell.setAttribute('role', 'listitem');
           cell.setAttribute('aria-label', title);
-          cell.className = 'item ' + itemCategory(item);
-          cell.append(abilityImage(item, ''));
-          const tier = itemTier(item);
-          if (tier) cell.append(el('small', '', ['', 'I', 'II', 'III', 'IV', 'V'][tier]));
+          itemTile(cell, item);
           const timers = hero.cooldowns?.[abilityId(item)];
           if (timers?.length) itemTimers.push({ cell, timers });
           return cell;
         });
         inventory.replaceChildren(...cells);
-        CATEGORIES.forEach((category, i) => {
-          const spent = current.items.reduce((sum, item) => sum + (itemCategory(item) === category ? TIER_COST[itemTier(item)] ?? 0 : 0), 0);
-          const steps = rules.investment.filter((threshold) => spent >= threshold).length;
-          gauges[i].style.setProperty('--invested', 100 * steps / rules.investment.length + '%');
+        ['weapon', 'spirit', 'vitality'].forEach((kind, i) => {
+          gauges[i].style.setProperty('--invested', investmentFill(current.items, kind) + '%');
         });
       }
       if (current && current.inventorySlots !== lastSlots) {
@@ -634,6 +894,25 @@ export function createHud(root: HTMLElement, replay: Replay, onSelect: (hero: nu
           inventory.children[i].classList.toggle('unavailable', i >= open);
         }
       }
+      const wanted = lastAtOrBefore(hero.quickbuy ?? [], tick)?.value;
+      const repriced = wanted !== queued;
+      if (repriced) {
+        if (wanted?.[0] !== queued?.[0]) {
+          const tile = el('span');
+          if (wanted?.length) itemTile(tile, wanted[0]);
+          queue.replaceChildren(tile, queueCount);
+        }
+        queued = wanted;
+        queue.title = wanted?.length ? 'Quick buy: ' + wanted.map((item) => labelFor(item)).join(', ') : '';
+      }
+      queue.hidden = !wanted?.length || !current;
+      if (wanted?.length && current && (repriced || current !== priced || balance !== wealth)) {
+        const { ready, blocked } = quickbuyStatus(wanted, current, balance);
+        queue.dataset.status = blocked ?? (ready ? 'ready' : 'waiting');
+        write(queueCount, String(ready));
+        [priced, wealth] = [current, balance];
+      }
+      if (queue.dataset.status === 'ready') queue.style.setProperty('--now', String(tick / tickRate));
       if (current) for (const { cell, timers } of itemTimers) {
         const timer = lastAtOrBefore(timers, tick);
         const left = timer ? timer.ready - tick : 0;
@@ -650,6 +929,7 @@ export function createHud(root: HTMLElement, replay: Replay, onSelect: (hero: nu
           cell.style.removeProperty('--left');
         }
       }
+      abilities.classList.toggle('riding', !!(hero.moves[sample] & ZIPLINE));
       const catalog = info[hero.heroId];
       for (const [i, slot] of slots.entries()) {
         const { id, ability, primary } = abilityAt(hero, i, tick, catalog);
@@ -678,7 +958,7 @@ export function createHud(root: HTMLElement, replay: Replay, onSelect: (hero: nu
         if (rank !== undefined) title += ' \u00b7 ' + rank + '/3 upgrades';
         if (charge) {
           const count = String(charge.count);
-          if (slot.charges.textContent !== count) slot.charges.textContent = count;
+          write(slot.charges, count);
           const fill = charge.duration ? 1 - Math.min(1, charge.remaining / charge.duration) : 1;
           slot.charges.style.setProperty('--fill', String(fill));
           title += ' · ' + count + (charge.count === 1 ? ' charge' : ' charges');
@@ -693,7 +973,7 @@ export function createHud(root: HTMLElement, replay: Replay, onSelect: (hero: nu
         const duration = ult?.duration ?? last?.duration ?? 0;
         slot.slot.classList.toggle('cooling', left > 0);
         slot.slot.style.setProperty('--left', duration && left > 0 ? String(Math.min(1, left / duration)) : '0');
-        slot.cooldown.textContent = left > 0 ? String(Math.ceil(left / tickRate)) : '';
+        write(slot.cooldown, left > 0 ? String(Math.ceil(left / tickRate)) : '');
       }
     },
   };

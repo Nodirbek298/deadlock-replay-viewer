@@ -2,24 +2,74 @@ import assert from 'node:assert/strict';
 import { readFileSync, readdirSync } from 'node:fs';
 import sharp from 'sharp';
 
+import { isAltGun, isGun } from '../src/replay/ability.ts';
 import { replayEffects } from '../src/replay/timeline.ts';
 import type { Replay } from '../src/replay/types.ts';
 import { HERO_NAMES } from '../src/replay/heroNames.ts';
 import unitIcons from '../src/replay/unitIcons.json' with { type: 'json' };
 import assets from '../src/viewer/iconAssets.json' with { type: 'json' };
-import { abilityImage, damageImage, heroImage, unitImages } from '../src/viewer/icons.ts';
-import { killDescription, labelFor, transactionLabel } from '../src/viewer/labels.ts';
+import { abilityImage, damageImage, hasPicture, heroImage, unitImages } from '../src/viewer/icons.ts';
+import { killDescription, labelFor, sourceLabel, transactionLabel } from '../src/viewer/labels.ts';
+import { investmentFill, shopItem } from '../src/viewer/shop.ts';
 
 export function checkReplayIcons(replay: Replay) {
   if (replay.matchId !== '149213230' && replay.matchId !== '147726071') return;
   const items = new Set(replay.heroes.flatMap(h => h.stats?.flatMap(row => row.items) ?? []));
   const effects = new Set(replayEffects(replay).map(effect => effect.ability));
-  const sources = new Set(replay.incoming?.flatMap(hit => hit.ability ? [hit.ability] : []));
+  // Every gun draws the bullet.
+  const sources = new Set(replay.incoming?.flatMap(hit => hit.ability && !isGun(hit.ability) ? [hit.ability] : []));
   assert.equal(items.size, replay.matchId === '149213230' ? 45 : 85);
   for (const order of replay.transactions ?? []) items.add(order.item);
   for (const key of [...items, ...effects, ...sources]) {
     assert.ok(Object.hasOwn(assets, key), 'no artwork for ' + key);
   }
+}
+
+function checkNames(labels: Record<string, string>) {
+  for (const [key, name] of Object.entries({
+    upgrade_scrooges_ledger: "Scrooge's Ledger", upgrade_six_geese_a_laying_hatched: 'Six Geese A-Laying (Hatched)',
+    citadel_ability_zip_line: 'Knocked off Zipline', citadel_ability_tier2boss_stomp: 'Stomp',
+    citadel_weapon_chessmaster_shotgun: "Alekhine's Gun", citadel_weapon_bookworm_set2: "Chapter's End",
+    citadel_weapon_sumo_set: 'The Vonnegun', citadel_weapon_shiv_alt: 'Busted Flush',
+    ability_deadpack_primary_weapon_charge: 'Chimera Peace Bringer', ability_familiar_primary_weapon_bubblegun: 'Long Night',
+    upgrade_endurance: 'Extra Regen',
+  })) assert.equal(labels[key], name);
+  for (const key of Object.keys(unitIcons)) if (key.startsWith('neutral_')) assert.ok(labels[key], 'no name for ' + key);
+
+  for (const [name, gun, alt] of [['citadel_weapon_shiv_set', true, false], ['citadel_weapon_shiv_alt', true, true],
+    ['citadel_weapon_viscous_set_2', true, true], ['citadel_weapon_bookworm_set2', true, false],
+    ['ability_familiar_primary_weapon_bubblegun', true, false], ['ability_familiar_alt_weapon', true, true],
+    ['ability_deadpack_primary_weapon_charge', true, false], ['upgrade_weapon_backstabber', false, false],
+    ['ability_priest_weaponswap', false, false]] as const) {
+    assert.equal(isGun(name), gun, name);
+    if (gun) assert.equal(isAltGun(name), alt, name);
+  }
+
+  for (const [source, name] of [
+    [{ kind: 'Gun damage' }, 'Gun Damage'], [{ kind: 'Alt gun damage' }, 'Alt Gun Damage'], [{ kind: 'Ability' }, 'Ability Damage'],
+    [{ kind: 'Gun damage', ability: 'citadel_weapon_priest_crossbow' }, 'Ira Domini'],
+    [{ kind: 'Trooper' }, 'Trooper'], [{ kind: 'Medic trooper' }, 'Medic Trooper'], [{ kind: 'Melee trooper' }, 'Melee Trooper'],
+    [{ kind: 'Neutral', npc: 'neutral_theater_strong' }, 'Stage Hand III'], [{ kind: 'Neutral' }, 'Haunt'],
+    [{ kind: 'Sinner’s Sacrifice' }, "Sinner's Sacrifice"], [{ kind: 'Guardian', npc: 'npc_boss_tier1' }, 'T1 Guardian'],
+    [{ kind: 'Walker', npc: 'npc_boss_tier2' }, 'T2 Walker'], [{ kind: 'Base Guardian' }, 'Shrine Guardians'],
+    [{ kind: 'Patron', npc: 'npc_boss_tier3' }, 'Hidden King'], [{ kind: 'Patron', npc: 'alt_npc_boss_tier3' }, 'Archmother'],
+    [{ kind: 'Mid Boss' }, 'Temple Guardian'], [{ kind: 'Base Defense' }, 'Gun Damage'], [{ kind: 'Zap' }, 'Zap'],
+    [{ kind: 'Melee' }, 'Melee'], [{ kind: 'Melee damage' }, 'Melee Damage'], [{ kind: 'Damage' }, 'Damage'],
+    [{ kind: 'Environmental damage' }, 'Environmental Damage'], [{ kind: 'Poison damage' }, 'Poison Damage'],
+  ] as const) assert.equal(sourceLabel(source, labels), name);
+}
+
+function checkShop(items: string[]) {
+  for (const item of items) assert.ok(shopItem(item), 'no kind for ' + item);
+  assert.deepEqual(shopItem('upgrade_endurance'), { kind: 'vitality', tier: 1, cost: 800 });
+  assert.deepEqual(shopItem('upgrade_scrooges_ledger'), { kind: 'weapon', tier: 3, cost: 0 }, 'the Christmas broker is not an investment');
+  assert.equal(investmentFill([], 'weapon'), 0);
+  assert.equal(investmentFill(['upgrade_endurance'], 'weapon'), 0);
+  assert.equal(investmentFill(['upgrade_endurance'], 'vitality'), 7);
+  const all = items.filter(item => shopItem(item)!.kind === 'spirit');
+  assert.equal(investmentFill(all, 'spirit'), 100);
+  // 4,000 souls are halfway from the 3,200 to the 4,800 step.
+  assert.equal(investmentFill(Array(5).fill('upgrade_endurance'), 'vitality'), 34.5);
 }
 
 export async function checkIcons() {
@@ -36,6 +86,8 @@ export async function checkIcons() {
   assert.equal(transactionLabel(order), 'Quick Buy \u00b7 missing item');
   assert.equal(transactionLabel({ ...order, sell: true, delta: 400 }), 'Sold \u00b7 missing item \u00b7 +400 souls');
   const items = Object.keys(labels).filter(key => key.startsWith('upgrade_'));
+  checkNames(labels);
+  checkShop(items);
   const files = new Set(readdirSync('public/game/icons', { recursive: true, encoding: 'utf8' })
     .map(path => path.replaceAll('\\', '/')).filter(path => path.endsWith('.webp')));
   const paths = new Set([...Object.values(assets), ...Object.values(unitIcons), ...[...files].filter(p => p.startsWith('hud/')).map(p => p.slice(0, -5))]);
@@ -52,6 +104,9 @@ export async function checkIcons() {
     const rgba = await sharp('public/game/icons/' + path + '.webp').resize(24, 24).ensureAlpha().raw().toBuffer();
     assert.ok(rgba.some((v, i) => i % 4 === 3 && v > 16), 'empty icon ' + path);
   }
+
+  const plate = await sharp('public/game/icons/map/plate.webp').stats();
+  assert.equal(plate.channels[3].max, 255, 'the plate masks the whole minimap, so it must be opaque');
 
   const previous = globalThis.Image;
   Object.assign(globalThis, { Image: class {} });
@@ -105,6 +160,7 @@ export async function checkIcons() {
     for (const kind of ['Trooper', 'Medic trooper', 'Gun damage', 'Melee', 'Ability'] as const) {
       assert.notEqual(damageImage(kind).src, unknown);
     }
+    for (const kind of ['Zap', 'Damage', 'Melee damage', 'Environmental damage', 'Poison damage'] as const) assert.ok(!hasPicture(kind));
     const image = heroImage(3, 'Vindicta');
     assert.equal(image.src, 'game/icons/heroes/3.webp');
     image.onerror!(new Event('error'));

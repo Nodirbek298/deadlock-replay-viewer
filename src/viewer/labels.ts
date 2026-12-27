@@ -1,4 +1,4 @@
-import type { ActiveEffect, ItemTransaction, Kill } from '../replay/types.ts';
+import type { ActiveEffect, IncomingDamage, ItemTransaction, Kill } from '../replay/types.ts';
 
 let names: Record<string, string> = {};
 
@@ -28,6 +28,11 @@ export function effectLabel(effect: ActiveEffect) {
   if (effect.phase === 'warning') return name + ' (Warning)';
   if (effect.phase === 'immobilized') return name + ' (Immobilized)';
   return 'pulses' in effect ? name + ' Area' : name;
+}
+
+/** What the damage report calls a source. */
+export function sourceLabel({ kind, ability, npc = kind }: Pick<IncomingDamage, 'kind' | 'ability' | 'npc'>, catalog = names) {
+  return labelFor(ability ?? (Object.hasOwn(catalog, npc) ? npc : kind), catalog);
 }
 
 export function labelFor(key: string, catalog = names) {

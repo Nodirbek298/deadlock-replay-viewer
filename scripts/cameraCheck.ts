@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { sampleHero } from '../src/replay/sample.ts';
 import { DASH, ON_GROUND, SLIDE, ZIPLINE } from '../src/replay/types.ts';
 import { heroTimeline } from '../src/replay/timeline.ts';
-import { applyCameraLag, cameraAt, recordCamera, verticalFov } from '../src/replay/zoom.ts';
+import { aimAt, applyCameraLag, approach, cameraAt, recordCamera, verticalFov } from '../src/replay/zoom.ts';
 import type { CameraTrack, HeroTrack, Replay } from '../src/replay/types.ts';
 
 export function checkCamera() {
@@ -29,7 +29,7 @@ export function checkCamera() {
     assert.deepEqual([state.x, state.y, state.z, state.pitch, state.yaw, state.bodyYaw],
       [300 * anchor, 300 * anchor + 100, 300 * anchor + 200, 10 * anchor, 10 * anchor + 5, 12 * anchor]);
     assert.deepEqual([state.health, state.maxHealth, state.souls], [health[sample], 120 + sample, 50 * sample]);
-    assert.equal(pose.sinceDeath, tick === 44 ? 0 : tick >= 8 && tick < 32 ? (tick - 8) / 8 : Infinity);
+    assert.equal(pose.sinceDeath, tick === 44 ? 0 : tick >= 8 && tick < 40 ? (tick - 8) / 8 : Infinity);
   }
 
   const moving = {
@@ -70,7 +70,7 @@ export function checkCamera() {
 
   const camera: CameraTrack = {};
   const tracked = { ...hero, camera };
-  const at = (tick: number) => cameraAt(tracked, tick, 64);
+  const at = (tick: number, back = 100) => cameraAt(tracked, tick, 64, back, 40);
   const send = (tick: number, op: object) => recordCamera(camera, {
     action: 0, priority: 1, contextSymbolId: 1, param: 2, ...op,
   } as Parameters<typeof recordCamera>[1], tick, 64);
@@ -107,9 +107,9 @@ export function checkCamera() {
   send(15, { action: 1 });
   assert.equal(offsetAt(20), 0, 'clear all cancels lag');
   const base = at(-1);
-  assert.deepEqual(base, { back: 140, right: 38, up: 8, fov: 100 });
+  assert.deepEqual(base, { back: 100, right: 40, up: 0, fov: 90 });
   const focalPixels = 540 / Math.tan(verticalFov() * Math.PI / 360);
-  assert.ok(Math.abs(focalPixels - 604) < 1, '1080p spectator projection');
+  assert.ok(Math.abs(focalPixels - 582) < 1, '1080p spectator projection');
   send(0, { relativeValues: true, lerp: { endFloat: 100, duration: 0.5 } });
   send(0, { maintain: { duration: 1 } });
   send(0, { spring: { springStrength: 10 } });
@@ -118,7 +118,7 @@ export function checkCamera() {
   assert.equal(at(16).back, base.back + 50);
   assert.equal(at(40).back, base.back + 100);
   assert.ok(at(40).up > base.up + 99);
-  assert.equal(at(40).right, -50);
+  assert.equal(at(40).right, 90, 'a side operation points left and adds to the hero\'s own');
   assert.ok(at(120).back < base.back + 3);
   assert.equal(at(32).back, base.back + 100, 'rewind a queued camera move');
   send(128, { action: 2 });
@@ -140,4 +140,15 @@ export function checkCamera() {
   send(320, { maintain: { duration: 1 } });
   assert.equal(at(321).back, at(320).back);
   assert.equal(at(400).back, base.back, 'finite maintain expires without a clear command');
+  send(410, { lerp: { endFloat: 300, duration: 0.5 } });
+  assert.deepEqual([at(410).back, at(426, 100).back, at(426, 140).back], [100, 200, 220]);
+  assert.deepEqual([at(442, 100).back, at(442, 140).back], [300, 300], 'an absolute distance is the same for every hero');
+  send(450, { lerp: { duration: 0.5 } });
+  assert.deepEqual([at(482, 100).back, at(482, 140).back], [100, 140], 'and returns to their own');
+
+  assert.deepEqual([0, 0.5, 1, 2].map((seconds) => approach(0, 1, 1, seconds)), [0, 0.75, 1, 1]);
+  assert.equal(approach(1, 0, 1, 0.5), 0.25);
+  const sights = { ...hero, aiming: [{ tick: 10, active: true }, { tick: 40, active: false }] };
+  assert.deepEqual([0, 10, 30, 40, 60].map((tick) => aimAt(sights, tick, 64)), [0, 0, 1, 1, 0]);
+  assert.ok(aimAt(sights, 14, 64) > 0.6 && aimAt(sights, 44, 64) < 0.4, 'the sights start to move at once');
 }

@@ -2,27 +2,54 @@ import type { CCitadelUserMsg_CameraController } from '@deademx/deadlock/proto';
 
 import { sampleHero, TELEPORT_SPEED } from './sample.ts';
 import type { HeroState } from './sample.ts';
-import { lastAtOrBefore } from './timeline.ts';
+import { firstAtOrAfter, lastAtOrBefore } from './timeline.ts';
 import type { CameraTrack, HeroTrack, Replay, Zoom } from './types.ts';
 
-// Fitted to static landmarks in the 149213230 spectator view. FOV is horizontal at 4:3.
-const defaults = { back: 140, right: 38, up: 8, fov: 100 };
-export const verticalFov = (horizontal = defaults.fov) => 360 / Math.PI * Math.atan(Math.tan(horizontal * Math.PI / 360) * 3 / 4);
+// Horizontal at 4:3, as the game counts it.
+const FOV = 90;
+// The recordings the view is matched to were made with r_aspectratio 2.2, which opens a 16:9 picture up by this much.
+const WIDER = 2.2 / (16 / 9);
+export const verticalFov = (horizontal = FOV) => 360 / Math.PI * Math.atan(Math.tan(horizontal * Math.PI / 360) * 3 / 4 * WIDER);
 
-function valueAt(op: Zoom, tick: number, rate: number) {
+// Every hero's distance, near enough to time a move to an absolute one.
+const BACK = 105;
+
+function valueAt(op: Zoom, tick: number, rate: number, base = 0) {
+  const start = op.from - base * (op.fromBase ?? 0);
+  const end = op.to - base * (op.toBase ?? 0);
   const elapsed = (tick - op.tick) / rate;
-  if (op.hold && elapsed > op.duration) return op.to * Math.max(0, 1 - (elapsed - op.duration) / 0.12);
+  if (op.hold && elapsed > op.duration) return end * Math.max(0, 1 - (elapsed - op.duration) / 0.12);
   let t = op.duration > 0 ? Math.min(1, elapsed / op.duration) : 1;
   if (op.spring > 0) {
     t = -Math.expm1(-op.spring * elapsed);
     if (op.duration > 0) t = Math.min(1, t / -Math.expm1(-op.spring * op.duration));
   } else if (op.bias > 0 && op.bias < 1) t = t ** (Math.log(op.bias) / Math.log(0.5));
-  return op.from + (op.to - op.from) * t;
+  return start + (end - start) * t;
 }
 
-export function zoomAt(zoom: Zoom[] | undefined, tick: number, rate: number) {
+/** What the operations add to a value that is `base` without them. */
+export function zoomAt(zoom: Zoom[] | undefined, tick: number, rate: number, base = 0) {
   const op = zoom && lastAtOrBefore(zoom, tick);
-  return op ? valueAt(op, tick, rate) : 0;
+  return op ? valueAt(op, tick, rate, base) : 0;
+}
+
+/** Where a value is `seconds` into the game's eased move to `target`: fast at first, then slowing by `rate` to rest there. */
+export function approach(from: number, target: number, rate: number, seconds: number) {
+  const share = Math.max(0, 1 - seconds / Math.sqrt(Math.abs(target - from) / rate || 1)) ** 2;
+  return target + (from - target) * share;
+}
+
+// 1 / (0.25 * m_flIronSightsTime), which is 0.1 for every weapon.
+const SIGHTS_RATE = 40;
+
+/** How far the weapon's sights are up, from 0 to 1. */
+export function aimAt({ aiming }: HeroTrack, tick: number, rate: number) {
+  const next = aiming ? firstAtOrAfter(aiming, tick, false) : 0;
+  if (!next) return 0;
+  const { tick: changed, active } = aiming![next - 1];
+  const moved = approach(0, 1, SIGHTS_RATE, (tick - changed) / rate);
+  if (active) return moved;
+  return next > 1 ? approach(0, 1, SIGHTS_RATE, (tick - aiming![next - 2].tick) / rate) - moved : 0;
 }
 
 export function clearCamera(track: CameraTrack, tick: number, rate: number, context?: number) {
@@ -35,8 +62,9 @@ export function clearCamera(track: CameraTrack, tick: number, rate: number, cont
       if (!last || (context !== undefined && last.context !== context)) continue;
       if (!last.to && last.tick <= tick) continue;
       const from = zoomAt(queue, tick, rate);
+      const fromBase = from - zoomAt(queue, tick, rate, 1);
       while (queue.length && queue.at(-1)!.tick >= tick) queue.pop();
-      queue.push({ tick, context: last.context, from, to: 0, duration: 0.12, spring: 0, bias: 0.5 });
+      queue.push({ tick, context: last.context, from, fromBase, to: 0, duration: 0.12, spring: 0, bias: 0.5 });
     }
   }
 }
@@ -62,9 +90,11 @@ export function recordCamera(track: CameraTrack, op: CCitadelUserMsg_CameraContr
   if (op.maintain && hold <= 0) return;
   const raw = op.spring?.targetFloat ?? op.approach?.approachFloat ?? op.lerp?.endFloat ?? 0;
   // Zero on a return operation releases the parameter to its normal value.
-  const delta = op.relativeValues || !raw ? raw : raw - defaults[key];
-  if (!Number.isFinite(delta) || Math.abs(delta) > 1000) return;
-  if ((key === 'fov' && (delta < -75 || delta > 60)) || (key === 'back' && defaults.back + delta <= 0)) return;
+  const absolute = !op.relativeValues && !!raw;
+  // The game adds sideways values, which point left, whether or not they are called relative.
+  const target = key === 'right' ? -raw : key === 'fov' && absolute ? raw - FOV : raw;
+  if (!Number.isFinite(target) || Math.abs(target) > 1000) return;
+  if ((key === 'fov' && (target < -75 || target > 60)) || (key === 'back' && (absolute ? raw : BACK + raw) <= 0)) return;
   const layers = track[key] ??= [[], []];
   const queue = layers[op.priority === 2 ? 1 : 0];
   const last = queue.at(-1);
@@ -76,12 +106,15 @@ export function recordCamera(track: CameraTrack, op: CCitadelUserMsg_CameraContr
   }
   const at = start + Math.max(0, op.delay || 0) * rate;
   const from = zoomAt(queue, at, rate);
-  const to = hold ? from : delta;
+  const fromBase = from - zoomAt(queue, at, rate, 1);
+  const to = hold ? from : target;
+  const toBase = hold ? fromBase : key === 'back' && absolute ? 1 : 0;
   const speed = op.approach?.speed ?? 0;
-  const duration = hold || (op.lerp?.duration ?? op.spring?.maxDuration ?? (speed > 0 ? Math.abs(to - from) / speed : 0.12));
+  const duration = hold || (op.lerp?.duration ?? op.spring?.maxDuration
+    ?? (speed > 0 ? Math.abs(to - from - BACK * (toBase - fromBase)) / speed : 0.12));
   if (!Number.isFinite(at) || !Number.isFinite(duration)) return;
   if (queue.at(-1)?.tick === at) queue.pop();
-  queue.push({ tick: at, issued: tick, context, from, to, hold: hold > 0, duration: Math.max(0, duration),
+  queue.push({ tick: at, issued: tick, context, from, fromBase, to, toBase, hold: hold > 0, duration: Math.max(0, duration),
     spring: op.spring?.springStrength ?? 0, bias: op.lerp?.bias ?? 0.5 });
 }
 
@@ -114,18 +147,18 @@ export function applyCameraLag(replay: Replay, hero: HeroTrack, tick: number, of
   offset.z += z * scale;
 }
 
-export function cameraAt(hero: HeroTrack, tick: number, rate: number) {
-  function read(key: keyof typeof defaults) {
+/** The view with the recorded camera operations applied: `back` and `right` are the hero's own distances. */
+export function cameraAt(hero: HeroTrack, tick: number, rate: number, back: number, right: number) {
+  function read(key: 'back' | 'right' | 'up' | 'fov', base: number) {
     const layers = hero.camera?.[key];
-    const base = defaults[key];
     if (!layers) return base + (key === 'fov' ? zoomAt(hero.zoom, tick, rate) : 0);
-    const low = zoomAt(layers[0], tick, rate);
+    const low = zoomAt(layers[0], tick, rate, base);
     const high = lastAtOrBefore(layers[1], tick);
     if (!high) return base + low;
-    const value = valueAt(high, tick, rate);
-    const peak = high.to || high.from;
-    const weight = high.to && high.from ? 1 : peak ? value / peak : 0;
+    const value = valueAt(high, tick, rate, base);
+    const [from, to] = [high.from - base * (high.fromBase ?? 0), high.to - base * (high.toBase ?? 0)];
+    const weight = to && from ? 1 : to || from ? value / (to || from) : 0;
     return base + value + low * (1 - weight);
   }
-  return { back: read('back'), right: read('right'), up: read('up'), fov: read('fov') };
+  return { back: read('back', back), right: read('right', right), up: read('up', 0), fov: read('fov', FOV) };
 }

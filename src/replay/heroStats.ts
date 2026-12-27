@@ -1,6 +1,7 @@
 import type { Entity } from '@deademx/deadlock';
 import type { CModifierTableEntry } from '@deademx/deadlock/proto';
 
+import { field } from './fastFields.ts';
 import type { HeroStats } from './types.ts';
 
 type Investment = { tick: number; value: NonNullable<HeroStats['investment']> };
@@ -35,6 +36,11 @@ export function inventorySlots(mask: number | undefined) {
   return 9 + Number(!!(mask & 2)) + Number(!!(mask & 4)) + Number(!!(mask & 8));
 }
 
+const levelOf = field<number>('m_PlayerDataGlobal.m_iLevel');
+const pointsOf = field<number>('m_PlayerDataGlobal.m_iAPNetWorth');
+const regenOf = field<number>('m_PlayerDataGlobal.m_flHealthRegen');
+const upgradesOf = field<number[]>('m_PlayerDataGlobal.m_vecUpgrades');
+
 export function heroStats() {
   const changes: (Omit<HeroStats, 'items'> & { ids: number[] })[] = [];
   const investments: Investment[] = [];
@@ -58,14 +64,11 @@ export function heroStats() {
       if (current && current === candidate) capacity = current;
       candidate = current;
     }
-    const rank = controller.getField<number>('m_PlayerDataGlobal.m_iLevel');
+    const rank = levelOf(controller), earned = pointsOf(controller), regen = regenOf(controller), ids = upgradesOf(controller) ?? [];
     if (!rank || rank < 1) return;
     const level = rank - 1;
-    const earned = controller.getField<number>('m_PlayerDataGlobal.m_iAPNetWorth');
     const abilityPoints = earned !== undefined && spent !== undefined && earned >= spent && spent >= 0
       && Number.isInteger(earned) && Number.isInteger(spent) ? earned - spent : undefined;
-    const regen = controller.getField<number>('m_PlayerDataGlobal.m_flHealthRegen');
-    const ids = controller.getField<number[]>('m_PlayerDataGlobal.m_vecUpgrades') ?? [];
     const prev = changes.at(-1);
     const same = prev && prev.ids.length === ids.length && ids.every((id, i) => id === prev.ids[i]);
     if (same && level === prev.level && regen === prev.regen && capacity === prev.capacity &&

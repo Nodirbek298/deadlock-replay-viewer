@@ -163,7 +163,7 @@ export function prepareSlide(model: THREE.Object3D, slide: THREE.AnimationClip) 
   });
   let lowest = 0;
   model.traverse((mesh) => {
-    if (!(mesh instanceof THREE.SkinnedMesh) || mesh.parent instanceof THREE.SkinnedMesh) return;
+    if (!(mesh instanceof THREE.SkinnedMesh)) return;
     const legs = mesh.skeleton.bones.map((joint) => /^(leg_|ball_|toe|ankle)/.test(joint.name));
     const tips = mesh.skeleton.bones.map((joint) => {
       for (let parent: THREE.Object3D | null = joint; parent; parent = parent.parent) {
@@ -199,72 +199,6 @@ export function prepareSlide(model: THREE.Object3D, slide: THREE.AnimationClip) 
   }
   mixer.stopAllAction();
   return { clip: new THREE.AnimationClip(slide.name, slide.duration, tracks), lift };
-}
-
-// The bundled reference rig has an in-place fall and additive recoil.
-export const REFERENCE_RIG = 12;
-
-export function needsFall(clips: THREE.AnimationClip[]) {
-  const death = clips.find((clip) => clip.name === 'death');
-  if (!death) return true;
-  // Some launch clips end mid-tumble, before the ragdoll would take over.
-  const hips = death.tracks.find((t) => t.name === 'pelvis.position')?.values;
-  return !!hips && hips[hips.length - 2] > 0.6 && Math.abs(hips[hips.length - 1]) > 1;
-}
-
-export function sharedClips(model: THREE.Object3D, clips: THREE.AnimationClip[], reference: Pick<GLTF, 'scene' | 'animations'>) {
-  const pelvis = model.getObjectByName('pelvis');
-  const head = model.getObjectByName('head');
-  const sourcePelvis = reference.scene.getObjectByName('pelvis');
-  if (!pelvis || !head || !sourcePelvis || sourcePelvis.position.y <= 0) return clips;
-  const height = pelvis.position.y;
-  const top = head.getWorldPosition(new THREE.Vector3());
-  const hips = pelvis.getWorldPosition(new THREE.Vector3());
-  // Keep the original fallback on short, quadruped and multi-character rigs.
-  if (height < 1 || height > 1.9 || top.distanceTo(hips) > 1.05 || Math.abs(top.z - hips.z) > 0.42) return clips;
-
-  const result = clips.slice();
-  for (const name of ['death', 'shoot']) {
-    const native = clips.some((clip) => clip.name === name);
-    if (native && (name !== 'death' || !needsFall(clips))) continue;
-    const source = reference.animations.find((clip) => clip.name === name);
-    if (!source) continue;
-    const clip = prepareClip(source);
-    if (name === 'shoot' && clip.blendMode !== THREE.AdditiveAnimationBlendMode) continue;
-    const tracks: THREE.KeyframeTrack[] = [];
-    for (const track of clip.tracks) {
-      const [bone, property] = track.name.split('.');
-      if (bone === 'pelvis' && property === 'position') {
-        const scaled = track.clone();
-        const scale = height / sourcePelvis.position.y;
-        for (let i = 0; i < scaled.values.length; i++) scaled.values[i] *= scale;
-        tracks.push(scaled);
-      } else if (property === 'quaternion' && !/IKTARGET|weapon|TWIST/.test(bone) && model.getObjectByName(bone)) {
-        tracks.push(track);
-      }
-    }
-    if (!tracks.length) continue;
-    if (name === 'death') {
-      // Missing attachment tracks return to export-space offsets when locomotion fades out.
-      const idle = clips.find((clip) => clip.name === 'idle');
-      for (const track of idle?.tracks ?? []) {
-        const [joint, property] = track.name.split('.');
-        if (!joint.startsWith('weapon')) continue;
-        const mount = model.getObjectByName(joint);
-        if (!mount) continue;
-        const onHand = /^hand_[LR]$/.test(mount.parent?.name ?? '');
-        const grip = joint === 'weaponHand_R' && mount.parent?.name === 'weapon' && property === 'position'
-          && mount.position.length() > new THREE.Vector3().fromArray(track.values).length();
-        if (!onHand && !grip) continue;
-        const fixed = track.clone();
-        fixed.times = Float32Array.of(0);
-        fixed.values = track.values.slice(0, track.getValueSize());
-        tracks.push(fixed);
-      }
-    }
-    result.push(new THREE.AnimationClip(native ? 'settle' : name, clip.duration, tracks, clip.blendMode));
-  }
-  return result;
 }
 
 export function add(action: THREE.AnimationAction | undefined, weight: number, seconds: number, loop = true) {

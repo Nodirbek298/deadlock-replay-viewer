@@ -2,76 +2,26 @@ import * as THREE from 'three';
 
 import { sampleHero } from '../replay/sample.ts';
 import type { HeroState } from '../replay/sample.ts';
-import { DASH, ON_GROUND } from '../replay/types.ts';
+import { DASH } from '../replay/types.ts';
 import type { HeroTrack, Replay } from '../replay/types.ts';
+import { SPRITE_LIGHT } from './grade.ts';
 import { HERO_ORDER } from './heroModel.ts';
 import type { HeroModel } from './heroModel.ts';
-import { abilityColor, createSprites, particles, SPRITE, SPRITE_GLSL } from './sprites.ts';
+import { particles, SPRITE, SPRITE_GLSL } from './sprites.ts';
 
-const STEPS = 96;
-const TRAIL_SECONDS = 0.2;
-const LIFE = 0.09;
+const POINTS = 25;
+/** Seconds that the flame of a boot lasts, and its largest radius. */
+const LIFE = 0.33;
+const RADIUS = 6;
+/** Units per second at which a boot blows it out, and what is left of that after a second. */
+const BLOW = 150;
+const SLOWED = 0.9 ** 30;
+/** Farthest that a dash can carry him between two points of the flame. */
+const JUMP = 100;
+const END_GLOW = 0.09;
 
-/** The rings and the trail of the game's air_dash particles, for every hero. */
-function createAirDashes(replay: Replay, world: THREE.Group, heroes: { hero: HeroTrack; group: THREE.Group; model: HeroModel | null }[]) {
-  const RING_SECONDS = 0.7;
-  const TRAIL_STEPS = 12;
-  const sprites = createSprites(heroes.length * (TRAIL_STEPS + 2));
-  world.add(sprites.mesh);
-  const blue = abilityColor('dash')!;
-  const state = {} as HeroState;
-  const from = new THREE.Vector3();
-  const to = new THREE.Vector3();
-  const step = replay.ticksPerSample;
-  const inAir = (moves: number) => (moves & DASH) && !(moves & ON_GROUND);
-  const place = (hero: HeroTrack, tick: number, out: THREE.Vector3) => {
-    const { x, y, z } = sampleHero(replay, hero, tick, state);
-    return out.set(x, y, z + 40);
-  };
-  return (tick: number) => {
-    sprites.clear();
-    const at = Math.floor(tick / step);
-    const window = Math.ceil(RING_SECONDS * replay.tickRate / step);
-    for (const { hero, group } of heroes) {
-      if (!group.visible || !hero.health[at]) continue;
-      let last = at;
-      while (last > at - window && last > 0 && !inAir(hero.moves[last])) last--;
-      if (last < 1 || !inAir(hero.moves[last])) continue;
-      let first = last;
-      while (first > 0 && inAir(hero.moves[first - 1])) first--;
-      const age = (tick - first * step) / replay.tickRate;
-      place(hero, first * step, from);
-      const heading = place(hero, (first + 1) * step, to).sub(from);
-      if (age < RING_SECONDS && heading.lengthSq() > 1) {
-        const t = age / RING_SECONDS;
-        heading.normalize();
-        for (const radius of [40, 72]) sprites.lying(from, 5 + radius * (1 - (1 - t) ** 3), blue, 0.45 * (1 - t), SPRITE.ring, heading);
-      }
-      for (let i = 0; i < TRAIL_STEPS; i++) {
-        const newer = tick - i * TRAIL_SECONDS * replay.tickRate / TRAIL_STEPS;
-        const older = newer - TRAIL_SECONDS * replay.tickRate / TRAIL_STEPS;
-        if (older < first * step) break;
-        if (newer > (last + 1) * step) continue;
-        place(hero, older, from);
-        place(hero, newer, to).sub(from);
-        sprites.stretched(from, to, 6, blue, 0.6 * (1 - i / TRAIL_STEPS), SPRITE.beam);
-      }
-    }
-    sprites.flush();
-  };
-}
-
+/** The jets of Shiv's boots while he dashes. */
 export function createDashTrails(replay: Replay, world: THREE.Group,
-  heroes: { hero: HeroTrack; group: THREE.Group; model: HeroModel | null }[]) {
-  const jets = createBootJets(replay, world, heroes);
-  const airDashes = createAirDashes(replay, world, heroes);
-  return (tick: number) => {
-    jets(tick);
-    airDashes(tick);
-  };
-}
-
-function createBootJets(replay: Replay, world: THREE.Group,
   heroes: { hero: HeroTrack; group: THREE.Group; model: HeroModel | null }[]) {
   const shiv = heroes.find(({ hero }) => hero.heroId === 19);
   if (!shiv) return () => {};
@@ -93,23 +43,60 @@ function createBootJets(replay: Replay, world: THREE.Group,
       varying float strength;
       ${SPRITE_GLSL}
       void main() {
-        vec3 color = mix(vec3(0.0, 0.8, 0.3), vec3(0.01, 1.0, 0.73), smoothstep(0.0, 0.2, strength));
-        gl_FragColor = vec4(color * particle(${SPRITE.disc}.0, offset) * strength, 1.0);
+        gl_FragColor = vec4(${SPRITE_LIGHT} * vec3(0.01, 1.0, 0.73) * particle(${SPRITE.disc}.0, offset) * strength, 1.0);
       }`,
-  }), 2 * STEPS);
+  }), 2);
   jets.frustumCulled = jets.visible = false;
   jets.renderOrder = HERO_ORDER + 1;
-  world.add(jets);
+
+  const geometry = new THREE.BufferGeometry();
+  const places = new THREE.BufferAttribute(new Float32Array(2 * POINTS * 2 * 3), 3).setUsage(THREE.DynamicDrawUsage);
+  const ways = new THREE.BufferAttribute(new Float32Array(2 * POINTS * 2 * 3), 3).setUsage(THREE.DynamicDrawUsage);
+  /** Half the width with the side as its sign, the distance along the ribbon and the strength. */
+  const looks = new THREE.BufferAttribute(new Float32Array(2 * POINTS * 2 * 3), 3).setUsage(THREE.DynamicDrawUsage);
+  geometry.setAttribute('position', places).setAttribute('way', ways).setAttribute('look', looks);
+  geometry.setIndex([0, 1].flatMap((boot) => Array.from({ length: POINTS - 1 }, (_, i) => (boot * POINTS + i) * 2)
+    .flatMap((v) => [v, v + 1, v + 2, v + 2, v + 1, v + 3])));
+  const flame = typeof document === 'undefined' ? new THREE.Texture()
+    : new THREE.TextureLoader().load('game/fx/textures/particle-beam_plasma_03.webp');
+  flame.wrapS = flame.wrapT = THREE.RepeatWrapping;
+  const ribbons = new THREE.Mesh(geometry, new THREE.ShaderMaterial({
+    uniforms: { flame: { value: flame } },
+    transparent: true, blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide,
+    vertexShader: `
+      attribute vec3 way, look;
+      varying vec3 at;
+      void main() {
+        vec4 center = modelViewMatrix * vec4(position, 1.0);
+        vec3 side = cross((modelViewMatrix * vec4(way, 0.0)).xyz, center.xyz);
+        center.xyz += side * (look.x / max(length(side), 0.0001));
+        at = vec3(step(0.0, look.x), look.y / 100.0, look.z * smoothstep(12.0, 55.0, -center.z));
+        gl_Position = projectionMatrix * center;
+      }`,
+    fragmentShader: `
+      uniform sampler2D flame;
+      varying vec3 at;
+      void main() {
+        gl_FragColor = vec4(${SPRITE_LIGHT} * vec3(0.0, 0.8, 0.3) * texture2D(flame, at.xy).a * at.z, 1.0);
+      }`,
+  }));
+  ribbons.frustumCulled = ribbons.visible = false;
+  ribbons.renderOrder = HERO_ORDER + 1;
+  world.add(jets, ribbons);
 
   const step = replay.ticksPerSample;
   const { hero, group } = shiv;
   const jet = new THREE.Vector3();
+  const blow = new THREE.Vector3();
   const point = new THREE.Vector3();
+  const before = new THREE.Vector3();
+  const way = new THREE.Vector3();
   const frame = new THREE.Matrix4();
+  const toWorld = new THREE.Matrix4();
   const past = {} as HeroState;
   let sockets: (THREE.Object3D | undefined)[] | undefined;
   return (tick: number) => {
-    jets.visible = false;
+    jets.visible = ribbons.visible = false;
     jets.count = 0;
     const { model } = shiv;
     const at = Math.floor(tick / step);
@@ -121,32 +108,59 @@ function createBootJets(replay: Replay, world: THREE.Group,
       last--;
     }
     if (last < 0) return;
-    const fade = 1 - THREE.MathUtils.smoothstep(tick - (last + 1) * step, 0, span);
-    if (!fade) return;
+    const over = Math.max(0, tick - (last + 1) * step);
+    const glow = 1 - THREE.MathUtils.smoothstep(over / replay.tickRate, 0, END_GLOW);
     sockets ??= ['jet_0_L', 'jet_0_R'].map((name) => model.object.getObjectByName(name));
-    for (const socket of sockets) {
+    world.updateWorldMatrix(true, false);
+    toWorld.copy(world.matrixWorld).invert();
+    const { scale } = group;
+    for (const [boot, socket] of sockets.entries()) {
+      looks.array.fill(0, boot * POINTS * 6, (boot + 1) * POINTS * 6);
       if (!socket) continue;
-      world.worldToLocal(socket.getWorldPosition(jet));
-      for (let i = 0; i < STEPS; i++) {
-        const age = i / STEPS;
-        const when = tick - age * replay.tickRate * TRAIL_SECONDS;
+      socket.updateWorldMatrix(true, false);
+      jet.setFromMatrixPosition(socket.matrixWorld).applyMatrix4(toWorld);
+      // The right one is mounted the other way round.
+      blow.setFromMatrixColumn(socket.matrixWorld, 0).multiplyScalar(boot ? -1 : 1).transformDirection(toWorld);
+      if (glow) {
+        frame.makeScale(10 * scale.x, glow * 1.15, 1).setPosition(jet);
+        jets.setMatrixAt(jets.count++, frame);
+      }
+      let length = 0;
+      let i = 0;
+      for (; i < POINTS; i++) {
+        const age = over / replay.tickRate + (LIFE - over / replay.tickRate) * i / (POINTS - 1);
+        const when = tick - age * replay.tickRate;
         if (when < 0 || (when < last * step && !(hero.moves[Math.floor(when / step)] & DASH))) break;
-        point.copy(jet);
-        if (i) {
+        point.copy(jet).addScaledVector(blow, (BLOW * (1 - SLOWED ** age) / -Math.log(SLOWED) - 3.5) * scale.x);
+        if (age) {
           sampleHero(replay, hero, when, past);
           point.x += past.x - group.position.x;
           point.y += past.y - group.position.y;
-          point.z += past.z - group.position.z + age * 10;
-          if (point.distanceToSquared(jet) > 200 ** 2) break;
+          point.z += past.z - group.position.z;
         }
-        if (model.lens) world.worldToLocal(model.lens.project(world.localToWorld(point)));
-        const radius = (i ? 3.3 - 0.9 * age : 10) * group.scale.x;
-        const light = i ? 0.17 * (1 - age) : 1.15;
-        frame.makeScale(radius, fade * light, radius).setPosition(point);
-        jets.setMatrixAt(jets.count++, frame);
+        if (i) {
+          way.subVectors(point, before);
+          if (way.length() > JUMP) break;
+          length += way.length();
+        } else way.copy(blow);
+        before.copy(point);
+        const life = age / LIFE;
+        const radius = RADIUS * scale.x * Math.min(1, life / 0.25) ** 0.3 * (1 - THREE.MathUtils.clamp((life - 0.33) / 0.67, 0, 1));
+        const strength = 0.6 * (1 - THREE.MathUtils.smoothstep(life, 0.5, 1));
+        for (let side = 0; side < 2; side++) {
+          const v = (boot * POINTS + i) * 2 + side;
+          places.setXYZ(v, point.x, point.y, point.z);
+          ways.setXYZ(v, way.x, way.y, way.z);
+          looks.setXYZ(v, side ? radius : -radius, length, strength);
+        }
       }
+      if (i < 2) continue;
+      ribbons.visible = true;
+      // The rest of the ribbon has no area.
+      for (let v = (boot * POINTS + i) * 2; v < (boot + 1) * POINTS * 2; v++) places.setXYZ(v, before.x, before.y, before.z);
     }
     jets.visible = jets.count > 0;
     if (jets.visible) jets.instanceMatrix.needsUpdate = true;
+    if (ribbons.visible) places.needsUpdate = ways.needsUpdate = looks.needsUpdate = true;
   };
 }

@@ -1,0 +1,91 @@
+import assert from 'node:assert/strict';
+
+import { crouchEase } from '../src/replay/crouch.ts';
+import { recordChange } from '../src/replay/playerState.ts';
+import { lastAtOrBefore } from '../src/replay/timeline.ts';
+import type { Change, Replay } from '../src/replay/types.ts';
+import { heroPower, itemCost, levelProgress, quickbuyStatus } from '../src/viewer/shop.ts';
+
+export function checkPlayerState() {
+  const list: Change<number>[] = [];
+  for (const [tick, value] of [[0, 0], [1, 0], [5, 2], [6, 2], [9, 0]]) recordChange(list, tick, value, 0);
+  assert.deepEqual(list, [{ tick: 5, value: 2 }, { tick: 9, value: 0 }]);
+
+  const ease = crouchEase();
+  const rate = 1 / 64;
+  assert.equal(ease(60, false, 0, rate), 60);
+  const down = [10, 11, 12, 13, 14, 15, 16, 17, 18].map(tick => ease(40, true, tick, rate));
+  assert.ok(down.every((height, i) => !i || height <= down[i - 1]) && down[1] < 60 && down[7] > 40);
+  assert.equal(down[8], 40, 'crouching takes 0.112 seconds');
+  assert.equal(ease(110, false, 30, rate), 110, 'a transformation does not ease');
+
+  assert.deepEqual([[0, 0], [0, 1e9], [99, 1e9]].map(([level, souls]) => levelProgress(level, souls)), [0, 1, 1]);
+  const [cheap, dear] = ['upgrade_endurance', 'upgrade_extra_charge'];
+  const price = itemCost(cheap, []);
+  const shop = (items: string[], inventorySlots: number, souls: number, queue = [cheap, dear]) =>
+    quickbuyStatus(queue, { items, inventorySlots }, souls);
+  assert.deepEqual(shop([], 9, price - 1), { ready: 0, blocked: undefined });
+  assert.deepEqual(shop([], 9, price), { ready: 1, blocked: undefined });
+  assert.deepEqual(shop([], 9, price + itemCost(dear, [])), { ready: 2, blocked: undefined });
+  const upgrades = ['upgrade_sprint_booster', 'upgrade_cardio_calibrator', 'upgrade_trophy_collector'];
+  assert.equal(shop([], 9, 1600, upgrades).ready, 2, 'a queued component pays for part of its upgrade');
+  assert.equal(shop([], 9, 2400, upgrades).ready, 2, 'only once');
+  assert.equal(shop(Array(9).fill(dear), 9, 1e5).blocked, 'locked');
+  assert.equal(shop(Array(12).fill(dear), 12, 1e5).blocked, 'full');
+}
+
+export function checkPlayerData(replay: Replay) {
+  const { heroes, bossKills = [], soulBags = [], rejuvenators = [], tickRate, sampleCount } = replay;
+  for (const { hero, respawns = [], stamina = [], cooldowns = {}, charges = {} } of heroes) {
+    for (const list of [respawns, stamina, ...Object.values(cooldowns), ...Object.values(charges), ...rejuvenators]) {
+      assert.ok(!(list[1]?.tick < replay.firstTick!), hero + ' changes in the ticks a cut demo lacks');
+    }
+  }
+  const first = replay.matchId === '149213230';
+  if (!first && replay.matchId !== '147726071') return;
+  assert.equal(replay.firstTick, first ? 2 : 1);
+  assert.equal(replay.startTick, undefined);
+  for (const { hero, health, respawns = [], streaks = [] } of heroes) {
+    assert.ok(streaks.every(({ value }) => value >= 0));
+    for (const [i, { tick, value }] of respawns.entries()) {
+      const next = respawns[i + 1]?.tick ?? sampleCount;
+      if (value + tickRate >= Math.min(next, sampleCount)) continue;
+      assert.equal(health[tick], 0, hero + ' dead at ' + tick);
+      const alive = health.subarray(tick).findIndex(Boolean) + tick;
+      assert.ok(Math.abs(alive - value) <= tickRate, `${hero} back at ${alive}, expected ${value}`);
+    }
+  }
+  const at = <T>(id: number, field: (hero: Replay['heroes'][number]) => Change<T>[] | undefined, tick: number) =>
+    lastAtOrBefore(field(heroes.find(h => h.heroId === id)!) ?? [], tick)?.value;
+  assert.equal(bossKills.length, first ? 14 : 19);
+  assert.ok(bossKills.every(({ killer, killerTeam, team }) => killerTeam !== team && (killer < 0 || heroes[killer].team === killerTeam)));
+  assert.equal(soulBags.length, first ? 1 : 4);
+
+  const purchases = (replay.transactions ?? []).filter(({ sell }) => !sell);
+  assert.equal(purchases.length, first ? 92 : 164);
+  for (const [i, { tick, hero, item, delta }] of purchases.entries()) {
+    // The recorded items trail a purchase, and several can arrive together.
+    const carried = heroes[hero].stats!.findLast(stats => stats.tick < tick - 6)?.items ?? [];
+    const together = purchases.slice(0, i).filter(other => other.hero === hero && other.tick > tick - 10).map(other => other.item);
+    assert.equal(itemCost(item, [...carried, ...together]), -delta, `${heroes[hero].hero} buys ${item} at ${tick}`);
+  }
+  if (first) {
+    const shrine = bossKills.find(({ kind }) => kind === 'Shrine')!;
+    assert.deepEqual([shrine.tick, shrine.killer, shrine.gold], [40974, -1, 2000], 'a trooper took the Shrine');
+    assert.equal(at(15, h => h.connection, 14665), undefined);
+    const shiv = heroes.find(h => h.heroId === 19)!;
+    const seen = [1037, 2125, 5152].map((tick) => {
+      const stats = lastAtOrBefore(shiv.stats!, tick)!;
+      return [stats.level, Math.floor(levelProgress(stats.level, shiv.souls[tick]) * 100), heroPower(19, stats).spirit];
+    });
+    assert.deepEqual(seen, [[0, 75, 0], [0, 78, 0], [1, 15, 1]], 'level, jar and spirit as in the game');
+    const gone = heroes.find(h => h.connection?.length)!;
+    assert.deepEqual(gone.connection, [{ tick: 26410, value: 'lost' }, { tick: 45569, value: 'abandoned' }]);
+  } else {
+    assert.deepEqual(rejuvenators[1].map(({ value }) => value.count), [1, 2, 3, 2, 1, 0]);
+    assert.equal(rejuvenators[1][0].value.until, 74348 + 180 * tickRate, 'the buff lasts three minutes');
+    assert.ok(heroes.every(h => !!h.rejuvenated?.length === (h.team === 1)), 'the whole team is rejuvenated');
+    assert.equal(bossKills.filter(({ kind }) => kind === 'Mid Boss').length, 1);
+    assert.equal(at(72, h => h.streaks, 81554), 6);
+  }
+}

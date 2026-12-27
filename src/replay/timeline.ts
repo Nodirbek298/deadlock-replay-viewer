@@ -2,9 +2,9 @@ import { isPulseLaunch } from './pulseGrenade.ts';
 import { sampleHero } from './sample.ts';
 import type { HeroState } from './sample.ts';
 import { CHANNEL, DASH, LIGHT_MELEE, MANTLE, MELEE, MELEE_LUNGE, MELEE_WINDUP, ON_GROUND, PARRY, RELOAD, RELOAD_STEP, SLIDE, WINDUP, ZIPLINE } from './types.ts';
-import type { ActiveEffect, Camp, HeroTrack, Objective, Replay, Shot, TrooperMeleeSound, Unit } from './types.ts';
+import type { ActiveEffect, Camp, HeroTrack, Objective, Replay, Shot, UltimateState } from './types.ts';
 
-const DEATH_SECONDS = 3;
+const DEATH_SECONDS = 5;
 const yawDelta = (from: number, to: number) => ((to - from + 540) % 360) - 180;
 
 interface Melee {
@@ -23,7 +23,8 @@ export interface HeroPose {
   pitch: number;
   turn: number;
   sinceShot: number;
-  sinceRocket?: number;
+  /** Seconds since the shot before that one. */
+  sinceShotBefore?: number;
   /** Measured launch direction in model space and arm blend timing in seconds. */
   throw?: { x: number; y: number; z: number; age: number; lead: number; duration: number };
   /** Negative during a confirmed windup. The HUD still uses the release tick. */
@@ -34,8 +35,9 @@ export interface HeroPose {
   sinceDeath: number;
   meshMask?: bigint;
   alternateForm?: boolean;
-  formBlend?: number;
-  meshPhase?: number;
+  /** The model in place of the hero's own. */
+  body?: string;
+  hidden?: boolean;
   reloadPhase?: number;
   /** Completed loading cycles plus progress through the current one. */
   reloadCycle?: number;
@@ -96,6 +98,9 @@ export function lastAtOrBefore<T extends { tick: number }>(events: readonly T[],
   return events[firstAtOrAfter(events, tick, false) - 1];
 }
 
+/** The model that an ability has in place of the hero's own. */
+export const bodyAt = (hero: Pick<HeroTrack, 'bodies'>, tick: number) => hero.bodies && lastAtOrBefore(hero.bodies, tick)?.body;
+
 export function objectiveStatus(objective: Objective, tick: number) {
   const phase = objective.phases && lastAtOrBefore(objective.phases, tick)?.phase;
   const state = objective.target && lastAtOrBefore(objective.target.states, tick);
@@ -127,59 +132,14 @@ export function ultimateAt(hero: Pick<HeroTrack, 'ultimate'>, tick: number) {
   return { trained: state.trained, remaining, duration: remaining > 0 ? state.duration : 0, trigger: !!state.trigger };
 }
 
-export interface TrooperAttack {
-  sinceShot: number;
-  sinceSwing: number;
-  yaw: number;
-  pitch: number;
-  aim: number;
-}
-
-export function trooperAttacks(replay: Replay) {
-  const actions = new Map<number, (Shot | TrooperMeleeSound)[]>();
-  function add(handle: number, event: Shot | TrooperMeleeSound) {
-    const list = actions.get(handle);
-    if (list) list.push(event);
-    else actions.set(handle, [event]);
-  }
-  for (const shot of replay.shots) if (shot.trooper !== undefined) add(shot.trooper, shot);
-  for (const swing of replay.trooperMeleeSounds ?? []) add(swing.handle, swing);
-  for (const list of actions.values()) list.sort((a, b) => a.tick - b.tick);
-  const step = replay.unitStride * replay.ticksPerSample;
-  const pose: TrooperAttack = { sinceShot: Infinity, sinceSwing: Infinity, yaw: 0, pitch: 0, aim: 0 };
-  return (unit: Unit, tick: number, yaw = 0) => {
-    pose.sinceShot = pose.sinceSwing = Infinity;
-    pose.yaw = pose.pitch = pose.aim = 0;
-    const events = actions.get(unit.handle);
-    const start = unit.start * step;
-    const end = unit.deathTick ?? unit.dormantTick ?? (unit.start + unit.pos.length / 4) * step;
-    if (!events || tick < start || tick >= end) return pose;
-    const i = firstAtOrAfter(events, tick, false);
-    const prev = events[i - 1]?.tick >= start ? events[i - 1] : undefined;
-    const next = events[i]?.tick < end ? events[i] : undefined;
-    const elapsed = prev ? (tick - prev.tick) / replay.tickRate : Infinity;
-    const lead = next ? (next.tick - tick) / replay.tickRate : Infinity;
-    if (prev && 'pitch' in prev) pose.sinceShot = elapsed;
-    const event = lead < 0.25 && lead < elapsed ? next : prev;
-    if (!event) return pose;
-    const age = (tick - event.tick) / replay.tickRate;
-    if (!('pitch' in event)) {
-      pose.sinceSwing = age;
-      return pose;
-    }
-    pose.yaw = yawDelta(yaw, event.yaw);
-    pose.pitch = yawDelta(0, event.pitch);
-    if (prev && next && 'pitch' in prev && 'pitch' in next && elapsed + lead <= 0.7) {
-      const t = elapsed / (elapsed + lead);
-      pose.yaw = yawDelta(yaw, prev.yaw + yawDelta(prev.yaw, next.yaw) * t);
-      pose.pitch = yawDelta(0, prev.pitch + yawDelta(prev.pitch, next.pitch) * t);
-      pose.aim = 1;
-    } else {
-      const t = age < 0 ? 1 + age / 0.25 : Math.min(1, (0.45 - age) / 0.28);
-      if (t > 0) pose.aim = t * t * (3 - 2 * t);
-    }
-    return pose;
-  };
+/** Tick at which the ultimate last came off cooldown or was unlocked, if it is ready at `tick`. */
+export function ultimateReadyAt({ ultimate = [] }: Pick<HeroTrack, 'ultimate'>, tick: number) {
+  const readyAt = ({ tick, trained, ready, stopped }: UltimateState) =>
+    !trained || stopped ? Infinity : stopped === undefined ? Math.max(tick, ready) : tick;
+  let i = firstAtOrAfter(ultimate, tick, false) - 1;
+  if (i < 0 || readyAt(ultimate[i]) > tick) return;
+  while (i > 0 && readyAt(ultimate[i - 1]) <= ultimate[i].tick) i--;
+  return readyAt(ultimate[i]);
 }
 
 const instantThrows = new Set(['ability_blood_bomb', 'ability_ratking_scrap_grenade', 'ability_doorman_bomb']);
@@ -232,19 +192,17 @@ export function heroTimeline(replay: Replay, index: number) {
         if (hit.attacker === index && hit.beam === 'drain') until = hit.tick;
       }
     }
-    const launches: { tick: number }[] = [];
     if (ability === 'citadel_ability_rocket_barrage') {
       for (const projectile of replay.projectiles) {
         if (projectile.team !== hero.team || projectile.ability !== ability) continue;
         const launch = projectile.start * ticksPerSample;
         if (launch < tick) continue;
         if (launch - until > tickRate * 0.5) break;
-        launches.push({ tick: launch });
         until = Math.max(until, launch);
       }
     }
     return {
-      tick, ability, launches,
+      tick, ability,
       flight: start === release && until === tick ? throwFlight(replay, index, ability, tick, shots) : undefined,
       start: start < release ? start * ticksPerSample : tick,
       end: until,
@@ -342,24 +300,20 @@ export function heroTimeline(replay: Replay, index: number) {
     } else {
       pose.reloadPhase = pose.reloadCycle = undefined;
     }
-    const shot = lastAtOrBefore(shots, tick);
+    const fired = firstAtOrAfter(shots, tick, false);
+    const shot = shots[fired - 1];
     const next = firstAtOrAfter(abilities, tick, false);
     const upcoming = abilities[next];
     const cast = upcoming && upcoming.start <= tick ? upcoming : abilities[next - 1];
     if (hero.alternateForm?.length) {
-      const next = firstAtOrAfter(hero.alternateForm, tick, false);
-      const current = hero.alternateForm[next - 1];
-      const remaining = (hero.alternateForm[next]?.tick ?? Infinity) - tick;
-      pose.alternateForm = !!state.health && !!current?.active;
-      pose.formBlend = pose.alternateForm ? Math.min(1, Math.min(tick - current.tick, remaining) / (0.2 * tickRate)) : 0;
+      pose.alternateForm = !!state.health && !!lastAtOrBefore(hero.alternateForm, tick)?.active;
     }
+    const at = pose.sample * ticksPerSample;
+    // Heroes are back in their own body from the tick they die at.
+    pose.body = bodyAt(hero, death ? death.tick : tick);
+    pose.hidden = !!lastAtOrBefore(hero.hidden ?? [], tick)?.active;
     if (hero.meshGroups) {
-      const at = pose.sample * ticksPerSample;
-      const next = firstAtOrAfter(hero.meshGroups, at, false);
-      const current = hero.meshGroups[next - 1];
-      const end = hero.meshGroups[next]?.tick ?? replay.sampleCount * ticksPerSample;
-      pose.meshMask = current?.mask;
-      pose.meshPhase = current && end > current.tick ? (at - current.tick) / (end - current.tick) : 0;
+      pose.meshMask = hero.meshGroups[firstAtOrAfter(hero.meshGroups, at, false) - 1]?.mask;
     }
     pose.seconds = pose.sample * ticksPerSample / tickRate;
     pose.pitch = state.pitch;
@@ -383,10 +337,9 @@ export function heroTimeline(replay: Replay, index: number) {
       throwing.duration = (finish - launch.tick) / tickRate;
       pose.throw = throwing;
     }
-    const rocket = cast && lastAtOrBefore(cast.launches, tick);
-    pose.sinceRocket = rocket ? (tick - rocket.tick) / tickRate : Infinity;
     pose.sinceShot = shot ? (tick - shot.tick) / tickRate : Infinity;
-    const until = (Math.min(shots[firstAtOrAfter(shots, tick, false)]?.tick ?? Infinity, abilities[next]?.start ?? Infinity) - tick) / tickRate;
+    pose.sinceShotBefore = fired > 1 ? (tick - shots[fired - 2].tick) / tickRate : Infinity;
+    const until = (Math.min(shots[fired]?.tick ?? Infinity, abilities[next]?.start ?? Infinity) - tick) / tickRate;
     const since = Math.min(pose.sinceShot, cast ? (tick - cast.end) / tickRate : Infinity);
     pose.calm = Math.max(0, Math.min(1, (since - 2.35) / 0.15, until / 0.15));
     pose.sinceCast = cast ? (tick - cast.tick) / tickRate : Infinity;

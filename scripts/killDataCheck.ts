@@ -30,10 +30,11 @@ export function checkKillData(replay: Replay) {
     : [[4468, 72, 6, [50], 472, 'citadel_weapon_punkgoat_set']]);
   assert.deepEqual(kills.find(k => k.tick === (first ? 49486 : 28470))?.assisters?.map(id),
     first ? [84, 2, 1] : [72, 67, 52]);
-  assert.deepEqual([incoming, absorptions].map(events => events.filter(e => e.sourceYaw !== undefined).length),
-    first ? [4092, 296] : [9642, 780]);
+  const hurt = incoming.filter(e => e.damage);
+  assert.deepEqual([hurt, incoming.filter(e => !e.damage), absorptions].map(events => events.filter(e => e.sourceYaw !== undefined).length),
+    first ? [4092, 274, 296] : [9642, 744, 780]);
   const yaw = (tick: number, victim: number, blocked = false) => {
-    const hit = (blocked ? absorptions : incoming).find(e => e.tick === tick && id(e.victim) === victim);
+    const hit = (blocked ? absorptions : hurt).find(e => e.tick === tick && id(e.victim) === victim);
     assert.ok(hit);
     return hit.sourceYaw === undefined ? undefined : Number(hit.sourceYaw.toFixed(3));
   };

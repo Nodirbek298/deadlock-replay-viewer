@@ -1,0 +1,205 @@
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import * as THREE from 'three';
+
+import type { EffectStream, Replay } from '../src/replay/types.ts';
+import { createEffects } from '../src/viewer/effects.ts';
+import type { EffectModel } from '../src/viewer/effects.ts';
+import type { Stage } from '../src/viewer/stage.ts';
+
+/** Effects of the demos that may draw nothing, each for something the viewer does not have. */
+const EMPTY = new Set([
+  // Only a light.
+  'abilities/melee/melee_heavy_activate',
+  // Nothing in the file.
+  'abilities/heavy_barrage_explode', 'generic/null', 'abilities/ghost/ghost_blood_exchange_caster', 'abilities/doorman/doorman_hotel_cast',
+  'abilities/unicorn/unicorn_prismatic_barrier_create', 'npc/neutrals/neutral_book_creature/neutral_attack_sleep_ring_channel_cast',
+  // A whole turret, or a hero's own model.
+  'abilities/mcginnis/mcginnis_sentry_deploy_projectile', 'abilities/tengu/tengu_stone_form_model', 'abilities/shiv/shiv_dash_trail',
+  // As large as a control point that the demo leaves at zero.
+  'abilities/doorman/doorman_bell_impact',
+  // Over before its chain is due.
+  'abilities/punkgoat/punkgoat_tether_rope',
+]);
+
+const TICKS = [1, 3, 8, 20, 48, 100];
+
+/** The stream with nothing but one of its effects. */
+function only(stream: EffectStream, i: number): EffectStream {
+  const from = stream.first[i], to = stream.first[i + 1];
+  return {
+    ...stream, ids: [stream.ids[stream.effect[i]]], effect: stream.effect.slice(i, i + 1).fill(0), first: Uint32Array.of(0, to - from),
+    tick: stream.tick.slice(i, i + 1), stop: stream.stop.slice(i, i + 1), cut: stream.cut.slice(i, i + 1),
+    at: stream.at.slice(from, to), point: stream.point.slice(from, to), anchor: stream.anchor.slice(from, to), attachment: stream.attachment.slice(from, to),
+    turn: stream.turn.slice(from, to), place: stream.place.slice(from * 3, to * 3),
+  };
+}
+
+/** Where an effect starts, roughly. */
+function placeOf(replay: Replay, stream: EffectStream, i: number) {
+  const { ticksPerSample, unitStride } = replay;
+  let row = stream.first[i];
+  for (let k = row; k < stream.first[i + 1]; k++) if (stream.point[k] === 0) row = k;
+  const anchor = stream.anchor[row], sample = Math.floor(stream.tick[i] / ticksPerSample);
+  if (anchor < 0) return [...stream.place.subarray(row * 3, row * 3 + 3)];
+  const flight = stream.flights.find((other) => other.anchor === anchor);
+  if (flight) return flight.from;
+  const hero = stream.heroes[anchor], handle = stream.anchors[anchor];
+  if (hero >= 0) return [...replay.heroes[hero].pos.subarray(sample * 3, sample * 3 + 3)];
+  const rows = stream.tracks.find((track) => track.anchor === anchor)?.rows;
+  if (rows) {
+    let at = 0;
+    while (at + 6 < rows.length && rows[at + 6] <= stream.tick[i]) at += 6;
+    return [...rows.subarray(at + 1, at + 4)];
+  }
+  const unit = replay.units.findLast((item) => item.handle === handle && item.start * unitStride <= sample);
+  if (unit) {
+    const at = Math.min(unit.pos.length / 4 - 1, Math.floor(sample / unitStride) - unit.start) * 4;
+    return [...unit.pos.subarray(at, at + 3)];
+  }
+  const objective = replay.objectives.find(({ target }) => target?.handle === handle);
+  return objective ? [objective.x, objective.y, objective.z] : [0, 0, 0];
+}
+
+/** Runs the viewer's own effects over effects of the demo without a graphics card, and counts what they would draw. */
+async function player(replay: Replay, stream: EffectStream) {
+  const world = new THREE.Group().rotateX(-Math.PI / 2);
+  world.updateMatrixWorld(true);
+  const camera = new THREE.PerspectiveCamera(70, 16 / 9, 4, 40000);
+  let added: (pass: { render(renderer: object, write: object, read: object): void }) => void;
+  const ready = new Promise<Parameters<typeof added>[0]>((done) => { added = done; });
+  const nothing = (): EffectModel => ({ group: new THREE.Group(), model: null });
+  const heroes = replay.heroes.map(nothing);
+  for (const { group } of heroes) world.add(group);
+  const effects = createEffects({ ...replay, effects: stream }, { world, camera, fog: new THREE.Fog(0, 8000, 40000), renderer: { domElement: new EventTarget() }, addEffects: added!, removeEffects() {} } as unknown as Stage,
+    heroes, () => undefined, () => {});
+  const pass = await ready;
+  const frustum = new THREE.Frustum(), matrix = new THREE.Matrix4();
+  return {
+    effects, heroes,
+    update([x, y, z]: number[], tick: number, near = 500) {
+      camera.position.set(x - near * 0.8, z + near * 0.5, -y + near * 0.33);
+      camera.lookAt(x, z + 40, -y);
+      camera.updateMatrixWorld();
+      // However long it takes: a frame that runs out of time leaves out what it did not get to.
+      const { now } = performance;
+      performance.now = () => 0;
+      effects.update(tick, frustum.setFromProjectionMatrix(matrix.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse)));
+      performance.now = now;
+    },
+    /** Quads, models and lights of the last update, and where the quads are. */
+    drawn() {
+      let quads = 0, lights = 0, corners: number[] = [];
+      pass.render({
+        autoClear: true, shadowMap: {}, setRenderTarget() {}, compile() {},
+        render(scene: THREE.Scene) {
+          const { geometry, material } = scene.children[0] as THREE.Mesh<THREE.BufferGeometry, THREE.ShaderMaterial | THREE.ShaderMaterial[]>;
+          if (!Array.isArray(material)) {
+            lights = material.uniforms.count.value;
+            return;
+          }
+          const [{ uniforms }] = material;
+          quads = geometry.groups.reduce((sum, { count }) => sum + count / 6, 0);
+          corners = Array.from(uniforms.quads.value.image.data.subarray(0, quads * 36));
+        },
+      }, { texture: null, depthTexture: null }, {});
+      let models = 0;
+      world.traverse((object) => {
+        const { geometry, visible } = object as THREE.Mesh<THREE.InstancedBufferGeometry>;
+        if (visible && geometry?.isInstancedBufferGeometry) models += geometry.instanceCount;
+      });
+      return { quads, models, lights, corners };
+    },
+  };
+}
+
+/** Until what the effects asked for has arrived; large models take longer. */
+async function settle(milliseconds = 0) {
+  for (let i = 0; i < 6; i++) await new Promise((done) => setImmediate(done));
+  if (milliseconds) await new Promise((done) => setTimeout(done, milliseconds));
+}
+
+/** What an effect looks like after a jump must not depend on the models that were drawn before it. */
+async function checkJumps(replay: Replay, stream: EffectStream) {
+  const { effects, models } = JSON.parse(readFileSync('public/game/fx/index.json', 'utf8')) as { effects: Record<string, string>; models: Record<string, { attachments: [string, ...number[]][] }> };
+  let tested = 0;
+  for (let i = 0; i < stream.effect.length && tested < 3; i++) {
+    const row = stream.first[i], hero = stream.heroes[stream.anchor[row]] ?? -1;
+    if (stream.first[i + 1] === row || hero < 0 || stream.point[row] !== 0 || !/cast|shield|debuff/.test(effects[stream.ids[stream.effect[i]]])) continue;
+    const bone = models[`heroes/${replay.heroes[hero].heroId}`]?.attachments[stream.attachment[row] - 1]?.[0];
+    if (!bone || bone === 'root_motion') continue;
+    const { effects: playing, heroes, update, drawn } = await player(replay, only(stream, i));
+    const at = placeOf(replay, stream, i), tick = stream.tick[i] + 8;
+    const jump = () => {
+      update(at, tick - 2000);
+      update(at, tick);
+      return drawn().corners;
+    };
+    jump();
+    await settle();
+    const before = jump();
+    const object = new THREE.Object3D(), joint = new THREE.Object3D();
+    joint.name = bone;
+    joint.position.set(0, 3, 0);
+    heroes[hero].group.position.fromArray(at);
+    heroes[hero].group.add(object.add(joint));
+    heroes[hero].model = { object };
+    const posed = jump();
+    object.visible = false;
+    const after = jump();
+    playing.dispose();
+    if (!before.length || before.every((value, k) => value === posed[k])) continue;
+    assert.deepEqual(after, before, `${effects[stream.ids[stream.effect[i]]]} after its model has gone`);
+    tested++;
+  }
+  assert.equal(tested, 3, 'effects that hang from bones');
+}
+
+/** Every effect of the demo has to draw something, for the viewer draws nothing of its own in its place. */
+export async function checkEffectsPlay(replay: Replay) {
+  const { fetch: realFetch, createImageBitmap: realBitmap } = globalThis;
+  globalThis.fetch = async (url) => new Response(String(url).endsWith('.webp') ? '' : new Uint8Array(readFileSync(`public/${String(url).split('?')[0]}`)));
+  globalThis.createImageBitmap = (async () => ({ width: 1, height: 1, close() {} })) as unknown as typeof createImageBitmap;
+  try {
+    const stream = replay.effects!;
+    await checkJumps(replay, stream);
+    const { effects: names } = JSON.parse(readFileSync('public/game/fx/index.json', 'utf8')) as { effects: Record<string, string> };
+    const all = new Map<number, number[]>();
+    stream.effect.forEach((kind, i) => {
+      const list = all.get(kind);
+      if (list) list.push(i);
+      else all.set(kind, [i]);
+    });
+    let waiting = [...all], lit = 0;
+    // Some instances are over at once or show something far from where they start, so others get a try, also from further away.
+    for (const [share, near, wait] of [[0.5, 500, 0], [0, 2500, 20], [0.99, 500, 20], [0.25, 2500, 20], [0.75, 500, 20]]) {
+      if (!waiting.length) break;
+      const left: typeof waiting = [];
+      for (const kind of waiting) {
+        const i = kind[1][Math.floor(share * kind[1].length)];
+        // Alone, so that nothing beside it counts for it.
+        const play = await player(replay, only(stream, i));
+        const at = placeOf(replay, stream, i), start = stream.tick[i];
+        let seen = false;
+        for (const later of TICKS) {
+          // Textures are asked for by the first update that needs them.
+          play.update(at, start + later, near);
+          await settle(wait);
+          play.update(at, start + later, near);
+          const { quads, models, lights } = play.drawn();
+          if (lights) lit++;
+          if (seen = quads + models > 0) break;
+        }
+        play.effects.dispose();
+        if (!seen && !EMPTY.has(names[stream.ids[kind[0]]])) left.push(kind);
+      }
+      waiting = left;
+    }
+    assert.deepEqual(waiting.map(([kind]) => names[stream.ids[kind]]), [], 'effects that draw nothing');
+    assert(lit > 0, 'effects that light what is around them');
+    console.log(`  ${all.size} kinds of effects played, lights seen ${lit} times`);
+  } finally {
+    globalThis.fetch = realFetch;
+    globalThis.createImageBitmap = realBitmap;
+  }
+}

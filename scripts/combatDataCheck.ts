@@ -2,13 +2,13 @@ import assert from 'node:assert/strict';
 import type { Entity } from '@deademx/deadlock';
 
 import icons from '../src/viewer/iconAssets.json' with { type: 'json' };
-import { damageTaken, reduction } from '../src/viewer/damage.ts';
-import { abilityId } from '../src/replay/ability.ts';
+import { damageCounters, damageReport, reduction } from '../src/viewer/damage.ts';
+import { abilityId, isGun } from '../src/replay/ability.ts';
 import { recordUltimate } from '../src/replay/deadem.ts';
 import { sampleProjectile, sampleUnit } from '../src/replay/sample.ts';
 import type { UnitState } from '../src/replay/sample.ts';
-import { lastAtOrBefore, reloadProgress, ultimateAt } from '../src/replay/timeline.ts';
-import type { Replay, UltimateState } from '../src/replay/types.ts';
+import { lastAtOrBefore, reloadProgress, ultimateAt, ultimateReadyAt } from '../src/replay/timeline.ts';
+import type { IncomingDamage, Replay, UltimateState } from '../src/replay/types.ts';
 
 export function checkUltimate() {
   const entity = (fields: Record<string, number | boolean>) =>
@@ -44,9 +44,16 @@ export function checkUltimate() {
   assert.equal(at(450)?.trained, false, 'a respec can lock the slot again');
   assert.equal(at(128)?.remaining, 576, 'rewind restores the running timer');
   assert.equal(at(63), undefined);
+  assert.deepEqual([320, 448, 449, 449.5, 450].map((tick) => ultimateReadyAt({ ultimate }, tick)), [undefined, undefined, 449, 449, undefined]);
+  const cooled = { ultimate: [{ tick: 10, ready: 30, duration: 20, trained: true }, { tick: 40, ready: 30, duration: 20, trained: true }] };
+  assert.deepEqual([29, 30, 50].map((tick) => ultimateReadyAt(cooled, tick)), [undefined, 30, 30], 'ready since the timer ran out');
 }
 
 export function checkCombatData(replay: Replay) {
+  const shielded = replay.absorptions?.filter(({ shield }) => shield !== undefined) ?? [];
+  const shown = shielded.filter(({ victim, tick, shield }) =>
+    Math.abs((lastAtOrBefore(replay.heroes[victim].shield ?? [], tick)?.amount ?? 0) - shield!) <= 1);
+  assert.ok(shown.length >= 0.8 * shielded.length, `${shown.length} of ${shielded.length} shields as the damage messages tell them`);
   const { unitHits, units, orbHits, soulAwards = [], soulOrbs = [], ticksPerSample: step, heroes } = replay;
   assert.ok(unitHits?.length && soulAwards.length && soulOrbs.length);
   for (const hero of heroes) {
@@ -175,11 +182,11 @@ export function checkCombatData(replay: Replay) {
     const first = replay.matchId === '149213230';
     assert.deepEqual(replay.minimapBounds, { minX: -10752, maxX: 10752, minY: -10752, maxY: 10752 });
     const shops = [...replay.shops ?? []].sort((a, b) => a.x - b.x);
-    assert.deepEqual(shops.map(s => [s.x, s.y, s.z, s.team]), [
-      [-8832, -1880, 248, 0], [-6432, 1696, 248, 1], [-3920, 1056, -144, -1], [-910, 1184, 376, 1],
-      [1024, -1184, 376, 0], [3920, -1056, -144, -1], [6432, -1696, 248, 0], [8832, 1880, 248, 1],
-    ]);
-    const closures = first ? [28789, 0, 0, 0, 32075, 0, 17271, 0] : [37028, 25244, 0, 31667, 34353, 0, 22025, 38393];
+    assert.deepEqual(shops.map(s => [s.x, s.y, s.team, s.lane]), [
+      [-8832, -1944, 0, 1], [-6432, 1760, 1, 6], [-3920, 1120, -1, -1], [-910, 1248, 1, 4], [-752, -10714, 0, 0],
+      [1024, -1248, 0, 4], [3920, -1120, -1, -1], [6432, -1760, 0, 6], [8832, 1944, 1, 1],
+    ], 'the areas where heroes can buy, with the one in the Hidden King base');
+    const closures = first ? [28789, 0, 0, 0, 0, 32075, 0, 17271, 0] : [37028, 25244, 0, 31667, 0, 34353, 0, 22025, 38393];
     for (const [i, shop] of shops.entries()) {
       const closed = closures[i];
       const initial = { tick: first ? 1 : 0, open: true };
@@ -209,8 +216,8 @@ export function checkCombatData(replay: Replay) {
     assert.equal(dead.deathTick, 1883);
     assert.equal(dead.health?.[1882 - dead.start], 1, 'final living tick');
     const state = {} as UnitState;
-    assert.ok(sampleUnit(replay, dead, 1884, state)!.death > 0);
-    assert.equal(sampleUnit(replay, dead, 1882, state)?.death, 0, 'rewind restores the living trooper');
+    assert.equal(sampleUnit(replay, dead, 1884, state), null);
+    assert.ok(sampleUnit(replay, dead, 1882, state), 'rewind restores the living trooper');
     const [handle, hidden, restart, lastHealth] = first ? [739204, 2946, 3714, 12] : [2427630, 2059, 3717, 3];
     const prior = units.find(u => u.handle === handle && u.dormantTick === hidden)!;
     const reused = units.find(u => u.handle === handle && u.start === restart)!;
@@ -218,8 +225,8 @@ export function checkCombatData(replay: Replay) {
     assert.equal(prior.deathTick, undefined, 'dormancy is not a kill');
     assert.equal(sampleUnit(replay, prior, hidden, state), null);
     assert.equal(sampleUnit(replay, reused, restart - 1, state), null);
-    assert.equal(sampleUnit(replay, reused, restart, state)?.death, 0);
-    assert.equal(sampleUnit(replay, prior, hidden - 1, state)?.death, 0);
+    assert.ok(sampleUnit(replay, reused, restart, state));
+    assert.ok(sampleUnit(replay, prior, hidden - 1, state));
     if (first) {
       assert.ok(replay.shots.some(s => s.tick === 6255 && s.trooper === 8047719), 'a final shot precedes the death update');
       assert.ok(units.some(u => u.handle === 8047719 && u.deathTick === 6255));
@@ -238,10 +245,16 @@ export function checkCombatData(replay: Replay) {
         for (const skill of [slot, ...(slot.changes ?? [])]) assert.ok(skill.name && Object.hasOwn(icons, skill.name), skill.name ?? 'Unknown signature');
       }
     }
-    for (const hit of replay.incoming ?? []) if (hit.ability) assert.ok(Object.hasOwn(icons, hit.ability), hit.ability);
-    const unknown = replay.incoming?.filter((event) => event.kind === 'Other');
-    assert.equal(unknown?.length, 1, 'only the packet with no source ability remains unidentified');
+    for (const hit of replay.incoming ?? []) if (hit.ability && !isGun(hit.ability)) assert.ok(Object.hasOwn(icons, hit.ability), hit.ability);
+    const unnamed = replay.incoming?.filter((event) => event.kind === 'Damage' || event.kind === 'Ability' && !event.ability);
+    assert.deepEqual(unnamed?.map((event) => [event.kind, event.damage]), [['Ability', first ? 232 : 269]],
+      'the one packet with no source ability goes by its type of damage');
     assert.ok(replay.incoming?.some((event) => event.kind === 'Patron' && event.npc === 'npc_boss_tier3'));
+    assert.ok(replay.incoming?.every((event) => event.kind !== 'Neutral' || event.npc), 'every creature is known');
+    const taken = (match: (hit: IncomingDamage) => boolean) => replay.incoming!.filter(match).reduce((sum, hit) => sum + hit.damage, 0);
+    assert.deepEqual([taken(hit => hit.kind === 'Melee trooper'), taken(hit => hit.kind === 'Alt gun damage'),
+      taken(hit => hit.ability === 'citadel_weapon_priest_crossbow'), taken(hit => hit.ability === 'citadel_weapon_werewolf_claws')],
+      first ? [918, 694, 0, 0] : [1678, 0, 3729, 1566]);
   }
   if (replay.matchId === '147726071') {
     for (const [hero, tick] of [[6, 55554], [6, 77009], [79, 63609]]) {
@@ -272,12 +285,14 @@ export function checkCombatData(replay: Replay) {
     assert.ok(ultimateAt(rem, 76966)!.remaining > 0);
     assert.equal(ultimateAt(rem, 76967)?.remaining, 0);
     const paige = heroes.findIndex((hero) => hero.heroId === 67);
-    const life = replay.incoming!.filter((hit) => hit.victim === paige && hit.tick >= 8066 && hit.tick <= 47720);
+    const [life, blocked] = [true, false].map(hurt => replay.incoming!.filter((hit) =>
+      hit.victim === paige && hit.tick >= 8066 && hit.tick <= 47720 && hurt === hit.damage > 0));
     const totals = (hits: typeof life) => [hits.length, hits.reduce((sum, hit) => sum + hit.damage, 0)];
     assert.deepEqual(totals(life.filter((hit) => hit.kind === 'Sinner’s Sacrifice')), [6, 480]);
+    assert.deepEqual(totals(blocked.filter((hit) => hit.kind === 'Sinner’s Sacrifice')), [2, 0]);
     assert.deepEqual(totals(life.filter((hit) => hit.kind === 'Neutral')), [13, 72]);
     assert.deepEqual(totals(life.filter((hit) => hit.npc === 'neutral_underground_normal')), [7, 49]);
-    assert.deepEqual(totals(life.filter((hit) => hit.kind === 'Neutral' && !hit.npc)), [3, 9]);
+    assert.deepEqual(totals(life.filter((hit) => hit.npc === 'neutral_underground_weak')), [3, 9]);
     assert.deepEqual(totals(life.filter((hit) => heroes[hit.attacker]?.heroId === 79 && hit.kind === 'Gun damage')), [17, 342]);
     checkSwitch(20, 1, 'citadel_ability_tangotether_trigger', 6384, 7152);
     checkSwitch(50, 1, 'synth_plasma_flux_trigger', 4128, 4371);
@@ -287,7 +302,7 @@ export function checkCombatData(replay: Replay) {
     checkSwitch(80, 1, 'ability_werewolf_maulingleap', 54092, 55052);
     checkSwitch(80, 2, 'ability_werewolf_cripplingslash', 54092, 55052);
     const unprefixed = replay.incoming?.filter((hit) => /^(mirage|synth)_/.test(hit.ability ?? ''));
-    assert.equal(unprefixed?.length, 430);
+    assert.deepEqual([true, false].map(hurt => unprefixed?.filter(hit => hurt === hit.damage > 0).length), [430, 20]);
     assert.ok(unprefixed?.every((hit) => hit.kind === 'Ability' &&
       heroes[hit.attacker].signatures?.some((skill) => skill.name === hit.ability)));
   }
@@ -302,21 +317,30 @@ export function checkCombatData(replay: Replay) {
     assert.ok(ultimateAt(solomon, 26000)?.trigger);
     assert.equal(ultimateAt(solomon, 26508)?.remaining, 240 * 64);
     const shiv = heroes.findIndex((hero) => hero.heroId === 19);
-    const taken = damageTaken(replay, shiv);
+    const taken = damageReport(replay, shiv);
     const progress = (tick: number) => reloadProgress(heroes[shiv], tick, replay.ticksPerSample);
     assert.deepEqual([2103, 2104, 2119, 2125, 2154, 2169, 2248, 2278, 2359, 2360, 2125].map(t =>
       progress(t)?.toFixed(3)), [undefined, '0.000', '0.084', '0.084', '0.084', '0.148', '0.584', '0.584', '0.994', undefined, '0.084']);
     const pending = heroes[shiv].deferredDamage!;
     assert.deepEqual([17376, 17377, 17390, 17429, 17376].map(tick =>
       Math.round(100 * (lastAtOrBefore(pending, tick)?.amount ?? 0))), [0, 847, 818, 3282, 0]);
-    assert.deepEqual([5091, 5092, 5152, 5156, 5158, 5152].map(tick => taken(tick).recent), [0, 17, 17, 0, 16, 17]);
+    const counters = damageCounters(replay.incoming!.filter(({ victim, damage }) => victim === shiv && damage > 0), replay.tickRate);
+    assert.deepEqual([5091, 5092, 5152, 5156, 5158, 5152].map(tick => counters(tick).map(({ total }) => total)), [[], [17], [17], [17], [33], [17]]);
+    const deferred = replay.incoming!.filter(hit => hit.deferred);
+    assert.deepEqual([deferred.length, deferred.every(hit => hit.victim === shiv && hit.type === 'pure')], [661, true]);
+    assert.ok(taken(48000, 600).rows.every(row => row.ability !== 'citadel_ability_shiv_defer_damage'));
     for (const tick of [2125, 5152, 2125]) {
       const { rows } = taken(tick);
       const troop = rows.find(row => row.kind === 'Trooper')!;
       assert.equal(troop.damage, tick === 2125 ? 47 : 83);
-      assert.equal(reduction(troop), 50);
+      assert.equal(reduction(troop.damage, troop.preDamage), 50);
       assert.equal(rows.reduce((sum, row) => sum + row.damage, 0), tick === 2125 ? 70 : 541);
     }
+    const soaked = damageReport(replay, heroes.indexOf(solomon));
+    const troops = (tick: number) => soaked(tick).rows.filter(row => /trooper$/i.test(row.kind) && row.kind !== 'Medic trooper')
+      .map(row => [row.kind, row.count, row.damage, reduction(row.damage, row.preDamage)]);
+    assert.deepEqual([17500, 17570, 17600].map(troops), [[['Trooper', 14, 226, 53]], [['Trooper', 15, 226, 56]],
+      [['Trooper', 15, 226, 56], ['Melee trooper', 1, 23, 72]]], 'hits on a shield count as reduced');
     const stats = heroes[shiv].stats!;
     assert.deepEqual([3183, 3184, 4089, 4090, 5152, 3184].map(tick => lastAtOrBefore(stats, tick)?.abilityPoints),
       [0, 1, 1, 0, 0, 1]);

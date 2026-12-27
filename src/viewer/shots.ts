@@ -2,111 +2,27 @@ import * as THREE from 'three';
 import { LineSegments2 } from 'three/addons/lines/LineSegments2.js';
 import { LineSegmentsGeometry } from 'three/addons/lines/LineSegmentsGeometry.js';
 
-import { isPulseLaunch } from '../replay/pulseGrenade.ts';
-import type { HeroState } from '../replay/sample.ts';
-import { projectileTrailStart, sampleHero, sampleProjectile } from '../replay/sample.ts';
-import { firstAtOrAfter, lastAtOrBefore } from '../replay/timeline.ts';
+import { projectileTrailStart, sampleProjectile } from '../replay/sample.ts';
+import { firstAtOrAfter } from '../replay/timeline.ts';
 import type { HeroPose } from '../replay/timeline.ts';
-import type { Absorption, Hit, OrbHit, Projectile, PulseField, Replay, Shot, SoulAward, UnitHit } from '../replay/types.ts';
+import type { Projectile, Replay } from '../replay/types.ts';
 import { HERO_ORDER } from './heroModel.ts';
 import type { HeroModel } from './heroModel.ts';
-import { abilityColor, createBeamLines, createSprites, SPRITE, upload, weaponColors } from './sprites.ts';
+import { abilityColor, createBeamLines, createSprites, SPRITE, upload } from './sprites.ts';
 import type { createWalls } from './walls.ts';
 
-// Units per second; slower than the game's bullets so a tracer is on screen for a few frames.
-const BULLET_SPEED = 9000;
-const TRACER_LENGTH = 450;
-// Fallback for shots without a recorded maximum range.
-const MISS_RANGE = 2000;
-const MAX_TRACERS = 768;
-const MAX_RANGE = 10000;
 const MAX_PROJECTILES = 256;
 // The trail behind a projectile, in seconds of its flight.
 const TRAIL_SECONDS = 0.18;
 const FLASH_SECONDS = 0.055;
 const TRAIL_SEGMENTS = 6;
-// The ring in the texture is drawn at three quarters of its cell.
-const RING_REACH = 1.35;
-const MAX_SEGMENTS = MAX_TRACERS + MAX_PROJECTILES * TRAIL_SEGMENTS + 512;
-
-function shotDirection(shot: Shot, out: THREE.Vector3) {
-  const pitch = THREE.MathUtils.degToRad(shot.pitch);
-  const yaw = THREE.MathUtils.degToRad(shot.yaw);
-  return out.set(Math.cos(pitch) * Math.cos(yaw), Math.cos(pitch) * Math.sin(yaw), -Math.sin(pitch));
-}
-
-function launchArc({ launch, x, y, z }: PulseField) {
-  if (!launch) return;
-  const yaw = THREE.MathUtils.degToRad(launch.yaw);
-  const pitch = THREE.MathUtils.degToRad(launch.pitch);
-  const dx = x - launch.x, dy = y - launch.y;
-  const distance = dx * Math.cos(yaw) + dy * Math.sin(yaw);
-  // A deflected grenade has no recorded intermediate points.
-  if (distance <= 0 || Math.abs(dx * Math.sin(yaw) - dy * Math.cos(yaw)) > 1 || Math.cos(pitch) < 0.01) return;
-  const rise = launch.z - z - distance * Math.tan(pitch);
-  if (rise >= -1 && rise <= MAX_RANGE) return rise;
-}
-
-export function matchImpacts(replay: Replay) {
-  const matches: (Hit | UnitHit | OrbHit | Absorption | null | undefined)[] = new Array(replay.shots.length);
-  const aim = new THREE.Vector3();
-  const path = new THREE.Vector3();
-  const blocked = replay.absorptions?.filter((event) => event.damage === 0 && event.impact && event.attacker >= 0) ?? [];
-  for (const hit of [...replay.hits, ...(replay.unitHits ?? []), ...(replay.orbHits ?? []), ...blocked]) {
-    const p = hit.impact;
-    if (!p || hit.attacker < 0) continue;
-    let candidate = -1;
-    for (let i = firstAtOrAfter(replay.shots, hit.tick, false) - 1; i >= 0; i--) {
-      const shot = replay.shots[i];
-      const delay = hit.tick - shot.tick;
-      if (delay > replay.tickRate * 0.5) break;
-      if (isPulseLaunch(shot) || shot.hero !== hit.attacker || !shot.weapon || shot.weapon !== p.weapon) continue;
-      path.set(p.x - shot.x, p.y - shot.y, p.z - shot.z);
-      const distance = path.length();
-      if (!distance || distance > Math.min(shot.maxRange ?? MAX_RANGE, MAX_RANGE)) continue;
-      // Damage packets lack a shot ID. Reject implausibly slow matches to earlier shots.
-      const immediate = delay < replay.tickRate / 32;
-      if (!immediate && distance < 1000 * delay / replay.tickRate) continue;
-      const alignment = shotDirection(shot, aim).dot(path) / distance;
-      if (alignment < (immediate ? 0.96 : 0.999)) continue;
-      if (candidate >= 0) {
-        candidate = -1;
-        break;
-      }
-      candidate = i;
-    }
-    if (candidate >= 0) matches[candidate] = matches[candidate] === undefined ? hit : null;
-  }
-  return matches;
-}
+const MAX_SEGMENTS = MAX_PROJECTILES * TRAIL_SEGMENTS + 512;
 
 const SOUL_HEIGHT = 50;
 
-function pickupBursts(replay: Replay) {
-  const bursts: SoulAward[] = [];
-  const claimed = new Set<number>();
-  const state = {} as HeroState;
-  for (const award of replay.soulAwards ?? []) {
-    if (!award.pickup) continue;
-    if (bursts.at(-1)?.tick !== award.tick) claimed.clear();
-    if (claimed.has(award.handle)) continue;
-    claimed.add(award.handle);
-    const target = award.collector === undefined ? undefined : replay.heroes[award.collector];
-    if (target) {
-      const { x, y, z } = sampleHero(replay, target, award.tick, state);
-      bursts.push({ ...award, x, y, z: z + SOUL_HEIGHT });
-    } else bursts.push(award);
-  }
-  return bursts;
-}
-
-/** Bullet tracers for every shot, and ability projectiles with their trails. */
+/** Ability projectiles with their trails, and souls. */
 export function createShots(replay: Replay, parent: THREE.Object3D, teamColor: (team: number) => string,
-  heroes: { model: HeroModel | null; group: THREE.Group; timeline: { pose: HeroPose } }[] = [],
-  trooperMuzzle?: (handle: number, shotTick: number) => THREE.Object3D | undefined) {
-  const impactsByShot = matchImpacts(replay);
-  const fields = (replay.pulseFields ?? []).map(field => ({ field, rise: launchArc(field) }));
-  const pulseColor = abilityColor('citadel_ability_chrono_pulse_grenade')!;
+  heroes: { model: HeroModel | null; group: THREE.Group; timeline: { pose: HeroPose } }[] = []) {
   const colors = [0, 1, -1].map((team) => new THREE.Color(teamColor(team)).lerp(new THREE.Color('#fff4d0'), 0.5));
   const colorOf = (team: number) => colors[team === 0 ? 0 : team === 1 ? 1 : 2];
 
@@ -118,9 +34,8 @@ export function createShots(replay: Replay, parent: THREE.Object3D, teamColor: (
     const rocket = ability.endsWith('rocket_barrage');
     const electric = ability === 'citadel_ability_lightning_ball';
     const bolt = rocket || /homingbrush|throwbishop|incendiary|withering_whip|containment/.test(ability);
-    const blast = rocket || /bomb|grenade|flashbang|incendiary/.test(ability);
     const pickup = ability === 'ability_item_pickup_effects';
-    return { projectile, start, end, color, bolt, rocket, electric, blast, pickup };
+    return { projectile, start, end, color, bolt, rocket, electric, pickup };
   });
   const positions = new Float32Array(MAX_SEGMENTS * 6);
   const lineColors = new Float32Array(positions.length);
@@ -131,11 +46,10 @@ export function createShots(replay: Replay, parent: THREE.Object3D, teamColor: (
   parent.add(lines);
 
   const orbs = createSprites(MAX_PROJECTILES);
-  const impacts = createSprites(MAX_PROJECTILES);
   const glows = createSprites(MAX_PROJECTILES * 2);
   // Heroes write depth during the transparent pass. Draw effects against that depth.
   lines.renderOrder = HERO_ORDER + 1;
-  parent.add(orbs.mesh, impacts.mesh, glows.mesh);
+  parent.add(orbs.mesh, glows.mesh);
   const tint = new THREE.Color();
   const head = [0, 0, 0];
   const tail = [0, 0, 0];
@@ -155,44 +69,11 @@ export function createShots(replay: Replay, parent: THREE.Object3D, teamColor: (
   }
 
   const discharge = new THREE.Vector3();
-  const shield = new THREE.Color('#a3eaff');
-  function lightning(projectile: Projectile, color: THREE.Color, tick: number) {
-    const pulses = projectile.pulses;
-    if (!pulses) return;
-    for (let i = firstAtOrAfter(pulses, tick, false) - 1; i >= 0; i--) {
-      const pulse = pulses[i];
-      const age = (tick - pulse.tick) / (0.095 * replay.tickRate);
-      if (age >= 1) break;
-      from.fromArray(pulse.from);
-      discharge.fromArray(pulse.to);
-      const span = from.distanceTo(discharge);
-      const width = Math.min(18, span * 0.075);
-      const intensity = (pulse.damage ? 3.1 : pulse.absorbed ? 2.2 : 0.75) * (1 - age);
-      const tint = pulse.absorbed ? shield : color;
-      const segments = THREE.MathUtils.clamp(Math.ceil(span / 19), 5, 24);
-      lastPoint.copy(from);
-      for (let j = 1; j <= segments; j++) {
-        const t = j / segments;
-        const phase = pulse.tick * 2.1 + i * 13 + j * 71.31 + Math.floor(age * 3) * 17;
-        const spread = j === segments ? 0 : width * Math.sin(t * Math.PI);
-        direction.set(Math.cos(phase), Math.sin(phase * 2.4), Math.cos(phase * 3.9));
-        direction.multiplyScalar(spread).addScaledVector(from, 1 - t).addScaledVector(discharge, t);
-        streak(lastPoint, direction, tint, intensity * 0.75, intensity);
-        lastPoint.copy(direction);
-      }
-      glow(discharge, 24, tint, intensity * 0.65);
-    }
-  }
-
-  const sand = abilityColor('mirage_teleport') ?? new THREE.Color('#ffbc56');
-  // Contact flash of the game's default bullet impact.
-  const contactColor = new THREE.Color('#ebaa32');
   const mint = abilityColor('soul_gain')!;
   const deny = abilityColor('soul')!;
-  const soulOrbs = replay.soulOrbs ?? [];
-  const awards = pickupBursts(replay);
+  // With effects they show as the game's own.
+  const soulOrbs = replay.effects ? [] : replay.soulOrbs ?? [];
   const meleeOrbs = replay.orbHits?.filter(hit => hit.melee === true) ?? [];
-  const unitHits = replay.unitHits ?? [];
   const effectView = new THREE.Matrix4();
   const effectPoint = new THREE.Vector3();
 
@@ -205,26 +86,6 @@ export function createShots(replay: Replay, parent: THREE.Object3D, teamColor: (
     return THREE.MathUtils.clamp(depth * limit / radius, 0, 1);
   }
 
-  function traveler(group: THREE.Group, age: number, duration: number) {
-    if (age < 0 || age >= duration) return;
-    const progress = age / duration;
-    const fade = THREE.MathUtils.smoothstep(age, 0, 0.2) * THREE.MathUtils.smoothstep(duration - age, 0, 0.12);
-    for (let i = 0; i < 36; i++) {
-      const rise = (age * 0.78 + i * 0.38197) % 1;
-      const angle = age * (4 + 2 * progress) + 2.4 * i;
-      const radius = (62 + 12 * Math.sin(7 * rise + i) - 20 * progress) * group.scale.x;
-      from.set(radius * Math.cos(angle), radius * Math.sin(angle), (4 + 155 * rise) * group.scale.z).add(group.position);
-      const length = 0.08 + 0.06 * (i % 4);
-      lastPoint.set(radius * Math.cos(angle - length), radius * Math.sin(angle - length),
-        (4 + 155 * rise - length * 22) * group.scale.z).add(group.position);
-      const light = Math.sin(Math.PI * rise) * fade;
-      streak(lastPoint, from, sand, 0, 1.6 * light);
-      if (i % 3 === 0) glow(from, 10 * group.scale.x, sand, light);
-    }
-  }
-
-  const longest = ((MAX_RANGE + TRACER_LENGTH) / BULLET_SPEED) * replay.tickRate;
-  const wallRanges = new Float64Array(replay.shots.length);
   const offset = new THREE.Vector3();
   const worldDirection = new THREE.Vector3();
   let walls: ReturnType<typeof createWalls> | null = null;
@@ -240,7 +101,6 @@ export function createShots(replay: Replay, parent: THREE.Object3D, teamColor: (
     const step = replay.ticksPerSample;
     if (projectile.pos.length < 6 || projectileTrailStart(replay, projectile, start + step, step) !== start) return;
 
-    // The shoulder lens can make a backwards gap look aligned. Check the actual hand first.
     model.hand.getWorldPosition(wrist);
     lastPoint.fromArray(projectile.pos);
     direction.fromArray(projectile.pos, 3).sub(lastPoint).normalize();
@@ -249,14 +109,10 @@ export function createShots(replay: Replay, parent: THREE.Object3D, teamColor: (
     const alignment = worldDirection.dot(direction) / gap;
     if (!(gap > size && gap < 80 && alignment > 0.4)) return;
     if (walls && walls(wrist, worldDirection.transformDirection(parent.matrixWorld), gap) < gap) return;
-    model.lens?.project(wrist);
-    parent.worldToLocal(wrist);
-    const visible = worldDirection.subVectors(lastPoint, wrist).length();
-    if (!(visible > size && visible < 128 && worldDirection.dot(direction) > 0.4 * visible)) return;
 
     const progress = seconds / Math.min(FLASH_SECONDS, pose.throw.duration);
     const light = (1 - progress) * THREE.MathUtils.smoothstep(alignment, 0.4, 0.65);
-    streak(wrist.lerp(lastPoint, progress), lastPoint, color, 0.2 * light, light);
+    streak(offset.lerp(lastPoint, progress), lastPoint, color, 0.2 * light, light);
   }
 
   return {
@@ -266,147 +122,13 @@ export function createShots(replay: Replay, parent: THREE.Object3D, teamColor: (
 
     setWalls(trace: typeof walls) {
       walls = trace;
-      wallRanges.fill(-1);
     },
 
     update(tick: number, followed = -1, camera?: THREE.PerspectiveCamera) {
-      const first = firstAtOrAfter(replay.shots, tick - longest);
-
       drawn = 0;
       orbs.clear();
-      impacts.clear();
       glows.clear();
-      for (const { group, timeline: { pose } } of heroes) {
-        if (pose.ability === 'mirage_teleport' && !Number.isFinite(pose.sinceDeath)) {
-          traveler(group, pose.sinceCast, pose.channelSeconds ?? 0);
-        }
-      }
-      for (let s = first; s < replay.shots.length && drawn < MAX_TRACERS; s++) {
-        const shot = replay.shots[s];
-        if (shot.tick > tick) break;
-        if (isPulseLaunch(shot)) continue;
-        from.set(shot.x, shot.y, shot.z);
-        const age = (tick - shot.tick) / replay.tickRate;
-        const hit = impactsByShot[s];
-        const contact = hit?.impact ?? shot.npcImpact;
-        const at = hit?.tick ?? shot.npcImpact?.tick;
-        let far = Math.min(shot.maxRange ?? MISS_RANGE, MAX_RANGE);
-        let travelled = age * BULLET_SPEED;
-        if (contact) {
-          direction.set(contact.x, contact.y, contact.z).sub(from);
-          far = direction.length();
-          direction.normalize();
-        } else {
-          if (travelled - TRACER_LENGTH >= far) continue;
-          shotDirection(shot, direction);
-        }
-        let range = far;
-        if (!hit && walls) {
-          if (wallRanges[s] < 0) {
-            parent.localToWorld(lastPoint.copy(from));
-            worldDirection.copy(direction).transformDirection(parent.matrixWorld);
-            // Trace long shots in sections so a diagonal ray doesn't query the entire map volume.
-            for (let distance = 0; distance < far; distance += MISS_RANGE) {
-              const length = Math.min(far - distance, MISS_RANGE);
-              const wall = walls(lastPoint, worldDirection, length);
-              if (wall < length) {
-                range = distance + wall;
-                break;
-              }
-              lastPoint.addScaledVector(worldDirection, length);
-            }
-            wallRanges[s] = range;
-          } else range = wallRanges[s];
-        }
-        if (at !== undefined && range === far) {
-          travelled = tick < at ? range * (tick - shot.tick) / (at - shot.tick)
-            : range + (tick - at) * BULLET_SPEED / replay.tickRate;
-        }
-        const start = Math.max(0, travelled - TRACER_LENGTH);
-        const reach = Math.min(range, TRACER_LENGTH);
-        const model = heroes[shot.hero]?.model;
-        offset.set(0, 0, 0);
-        if (start < reach) {
-          const muzzle = shot.trooper !== undefined ? trooperMuzzle?.(shot.trooper, shot.tick)
-            : model?.object.visible ? model.muzzle : undefined;
-          if (muzzle) {
-            muzzle.getWorldPosition(offset);
-            model?.lens?.project(offset);
-            parent.worldToLocal(offset).sub(from);
-            if (!(offset.lengthSq() <= 200 ** 2 && offset.dot(direction) < range)) offset.set(0, 0, 0);
-          }
-        }
-        const { shot: tracer, flash } = weaponColors(shot.weapon);
-        if (age < FLASH_SECONDS && orbs.free > MAX_PROJECTILES / 2) {
-          const size = shot.hero >= 0 ? 8 : 5;
-          const light = 1 - (age / FLASH_SECONDS) ** 2;
-          lastPoint.copy(from).add(offset);
-          orbs.facing(lastPoint, size, flash, 1.5 * light, SPRITE.flare);
-          discharge.copy(direction).multiplyScalar(size * (5 + 7919 * shot.tick % 3));
-          glows.stretched(lastPoint, discharge, size, flash, 3 * light, SPRITE.flash);
-        }
-        if (start >= range) continue;
-        // Join the animated barrel to the recorded ray without moving the impact.
-        const end = Math.min(travelled, range);
-        lastPoint.copy(from).addScaledVector(direction, start).addScaledVector(offset, Math.max(0, 1 - start / reach));
-        from.addScaledVector(direction, end).addScaledVector(offset, Math.max(0, 1 - end / reach));
-        const fade = 1 - Math.max(0, travelled - range) / TRACER_LENGTH;
-        streak(lastPoint, from, tracer, 0.2 * fade, 3 * fade);
-        if (travelled >= range && range > 0 && range < far) {
-          glow(from.addScaledVector(direction, -2), 9, contactColor, 3 * fade, SPRITE.burst, s);
-        }
-      }
-
-      for (let i = firstAtOrAfter(unitHits, tick, false) - 1; i >= 0; i--) {
-        const hit = unitHits[i];
-        const t = (tick - hit.tick) / (0.18 * replay.tickRate);
-        if (t >= 1) break;
-        if (hit.projectilePulse || (hit.periodicAbility && !hit.impact && !hit.melee)) continue;
-        from.set(hit.x, hit.y, hit.z);
-        if (hit.melee) glow(from, 75 * Math.sqrt(1 - t), contactColor, 3, SPRITE.streak, hit.tick);
-        else glow(from, hit.crit ? 16 : 10, contactColor, 4 * (1 - t), SPRITE.burst, hit.tick + hit.handle);
-      }
-
       if (camera) effectView.multiplyMatrices(camera.matrixWorldInverse, parent.matrixWorld);
-      for (const { field, rise } of fields) {
-        const { launch, pulses } = field;
-        if (tick >= field.end + replay.tickRate * 0.5) continue;
-        if (tick < field.tick) {
-          if (!launch || tick < launch.tick || rise === undefined || !orbs.free) continue;
-          const duration = field.tick - launch.tick;
-          const t = (tick - launch.tick) / duration;
-          from.set(launch.x, launch.y, launch.z);
-          discharge.set(field.x, field.y, field.z);
-          const tail = Math.max(0, t - 0.08 * replay.tickRate / duration);
-          for (let j = 0; j <= TRAIL_SEGMENTS; j++) {
-            const u = THREE.MathUtils.lerp(tail, t, j / TRAIL_SEGMENTS);
-            direction.lerpVectors(from, discharge, u);
-            direction.z += rise * u * (1 - u);
-            if (j) streak(lastPoint, direction, pulseColor, (j - 1) / 3, j / 3);
-            lastPoint.copy(direction);
-          }
-          const size = 7 * effectScale(direction, 28, camera);
-          if (!size) continue;
-          orbs.facing(direction, size * 1.6, pulseColor, 2, SPRITE.disc);
-          glow(direction, size * 4, pulseColor, 0.8);
-          continue;
-        }
-        const pulse = lastAtOrBefore(pulses, tick);
-        if (!pulse) continue;
-        const t = (tick - pulse.tick) / (0.5 * replay.tickRate);
-        if (t >= 1) continue;
-        from.set(field.x, field.y, field.z + 3);
-        const light = (1 - t) ** 2;
-        const size = 96 * effectScale(from, 96, camera);
-        if (size) glow(from, size, pulseColor, 1.5 * light);
-        impacts.lying(from, RING_REACH * pulse.radius * (1 - 0.95 * light), pulseColor, light);
-        for (let j = 0; j <= 64; j++) {
-          const angle = Math.PI * j / 32;
-          direction.set(Math.cos(angle) * pulse.radius, Math.sin(angle) * pulse.radius, 0).add(from);
-          if (j) streak(lastPoint, direction, pulseColor, 0.9 * (1 - t), 0.9 * (1 - t));
-          lastPoint.copy(direction);
-        }
-      }
 
       for (let i = firstAtOrAfter(meleeOrbs, tick, false) - 1; i >= 0; i--) {
         const hit = meleeOrbs[i];
@@ -449,55 +171,10 @@ export function createShots(replay: Replay, parent: THREE.Object3D, teamColor: (
         }
       }
 
-      for (let i = firstAtOrAfter(awards, tick, false) - 1; i >= 0; i--) {
-        const award = awards[i];
-        const t = (tick - award.tick) / (0.3 * replay.tickRate);
-        if (t >= 1) break;
-        const color = award.denied ? deny : mint;
-        from.set(award.x, award.y, award.z);
-        const factor = effectScale(from, 68, camera);
-        if (!factor) continue;
-        const light = Math.sqrt(factor);
-        glow(from, 68 * factor, color, 2 * (1 - t) ** 2 * light, SPRITE.flare);
-        for (let j = 0; j < 8; j++) {
-          const angle = award.handle + j * 2.4;
-          direction.set(Math.cos(angle), Math.sin(angle), 0.5 + Math.sin(j * 3.7)).multiplyScalar(48 * Math.sqrt(t) * factor);
-          lastPoint.copy(from).addScaledVector(direction, 0.55 + t * 0.4);
-          streak(lastPoint, direction.add(from), color, 0, 4 * (1 - t) * light);
-        }
-      }
-
-      for (const { projectile, start, end, color, bolt, rocket, electric, blast, pickup } of flights) {
+      for (const { projectile, start, end, color, bolt, rocket, electric, pickup } of flights) {
         if (tick < start || tick >= end + replay.tickRate * 0.24) continue;
-        if (electric) {
-          lightning(projectile, color, tick);
-          if (tick >= end + replay.ticksPerSample) continue;
-        }
-        const age = (tick - end) / replay.tickRate;
-        if (!electric && age > 0) {
-          if (pickup) continue;
-          const t = age / 0.24;
-          const radius = THREE.MathUtils.clamp(projectile.radius, blast ? 85 : 40, 220) * Math.sqrt(t);
-          from.fromArray(projectile.pos, projectile.pos.length - 3);
-          from.z += 2;
-          impacts.lying(from, RING_REACH * radius, color, 2 * (1 - t));
-          glow(from, radius * 1.6, color, (blast ? 3 : 1) * (1 - t) ** 2, SPRITE.flare);
-          if (blast) glow(from, radius * 1.1, color, 4 * (1 - t), SPRITE.flame, start);
-          if (blast) {
-            for (let i = 0; i < 14; i++) {
-              const angle = start + i * 2.4;
-              const speed = 175 + (i * 73 % 220);
-              direction.set(Math.cos(angle), Math.sin(angle), 0.35 + i % 5 * 0.22).multiplyScalar(speed);
-              const before = age * 0.7;
-              lastPoint.copy(from).addScaledVector(direction, before);
-              lastPoint.z -= 400 * before * before;
-              direction.multiplyScalar(age).add(from);
-              direction.z -= 400 * age * age;
-              streak(lastPoint, direction, color, 0, 4 * (1 - t));
-            }
-          }
-          continue;
-        }
+        if (projectile.effect) continue;
+        if (tick >= end + (electric ? replay.ticksPerSample : 1)) continue;
         if (!orbs.free || !sampleProjectile(replay, projectile, Math.min(tick, end), head)) continue;
         const size = pickup ? 3 : rocket ? 6 : bolt ? 4 : THREE.MathUtils.clamp(projectile.radius * 0.07, 7, 20);
         const trail = replay.tickRate * (rocket ? 0.38 : pickup ? 0.06 : TRAIL_SECONDS);
@@ -542,7 +219,6 @@ export function createShots(replay: Replay, parent: THREE.Object3D, teamColor: (
         if (bolt) glows.stretched(from, discharge.multiplyScalar(-10 * size), size * 1.6, color, 2, SPRITE.flash);
       }
       orbs.flush();
-      impacts.flush();
       glows.flush();
       geometry.instanceCount = drawn;
       upload((geometry.attributes.instanceStart as THREE.InterleavedBufferAttribute).data, drawn);

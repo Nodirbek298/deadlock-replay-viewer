@@ -1,0 +1,68 @@
+import rules from '../replay/gameRules.json' with { type: 'json' };
+import type { HeroStats } from '../replay/types.ts';
+import shop from './shopRules.json' with { type: 'json' };
+
+const shopItems: Record<string, { kind: string; tier: number; cost: number } | undefined> = shop.items;
+const items = rules.items as Record<string, { spirit?: number; weapon?: number; components?: string[] }>;
+/** Slots of a hero whose team has unlocked every flex slot. */
+const ALL_SLOTS = 12;
+const STARTING_SOULS = 600;
+
+export const shopItem = (name: string) => shopItems[name];
+const itemPrice = (item: string) => rules.prices[shopItem(item)?.tier ?? 0] ?? 0;
+const components = (item: string, carried: readonly string[]) => (items[item]?.components ?? []).filter((part) => carried.includes(part));
+
+/** What an item still costs after the components the hero already carries. */
+export const itemCost = (item: string, carried: readonly string[]) =>
+  components(item, carried).reduce((cost, part) => cost - itemPrice(part), itemPrice(item));
+
+/** Counts the queued items the hero can buy one after the other, and whether the next one has no slot to go in. */
+export function quickbuyStatus(queue: readonly string[], { items: carried, inventorySlots }: Pick<HeroStats, 'items' | 'inventorySlots'>, souls: number) {
+  let ready = 0;
+  let owned = [...carried];
+  for (const item of queue) {
+    souls -= itemCost(item, owned);
+    if (souls < 0) break;
+    ready++;
+    const used = components(item, owned);
+    owned = [...owned.filter((part) => !used.includes(part)), item];
+  }
+  const full = queue.length > 0 && carried.length >= (inventorySlots ?? Infinity) && !components(queue[0], carried).length;
+  return { ready, blocked: !full ? undefined : inventorySlots! < ALL_SLOTS ? 'locked' : 'full' };
+}
+
+/** How far a hero with this net worth is from their level to the next, from 0 to 1. */
+export function levelProgress(level: number, netWorth: number) {
+  const from = level ? STARTING_SOULS + shop.levels[level] : 0;
+  const to = STARTING_SOULS + shop.levels[level + 1];
+  return to > from ? Math.max(0, Math.min(1, (netWorth - from) / (to - from))) : 1;
+}
+
+/** Spirit power and weapon damage from the shop investment, the level and the items carried. */
+export function heroPower(heroId: number, { level, investment, items: carried }: Pick<HeroStats, 'level' | 'investment' | 'items'>) {
+  const perLevel = (rules.heroes as Record<string, { spirit?: number }>)[heroId]?.spirit ?? 0;
+  let spirit = (investment?.spirit ?? 0) + level * perLevel;
+  let weapon = investment?.weapon ?? 0;
+  for (const item of carried) {
+    spirit += items[item]?.spirit ?? 0;
+    weapon += items[item]?.weapon ?? 0;
+  }
+  return { spirit: Math.floor(spirit), weapon };
+}
+
+/** How far the bar of one kind of item is filled, in percent. */
+export function investmentFill(owned: string[], kind: string) {
+  let spent = 0;
+  for (const name of owned) {
+    const item = shopItem(name);
+    if (item?.kind === kind) spent += item.cost;
+  }
+  let from = 0;
+  let filled = 0;
+  for (const [souls, share] of shop.investment) {
+    if (spent < souls) return filled + share * (spent - from) / (souls - from);
+    filled += share;
+    from = souls;
+  }
+  return filled;
+}

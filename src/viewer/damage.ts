@@ -1,93 +1,170 @@
 import * as THREE from 'three';
 
-import { isStanding, sampleHero, sampleUnit } from '../replay/sample.ts';
+import { sampleHero, sampleUnit } from '../replay/sample.ts';
 import type { HeroState, UnitState } from '../replay/sample.ts';
-import { firstAtOrAfter, lastAtOrBefore, objectiveStatus } from '../replay/timeline.ts';
-import type { Absorption, Heal, Hit, IncomingDamage, Objective, OrbHit, Replay, UnitHit, UnitTarget } from '../replay/types.ts';
+import { firstAtOrAfter, lastAtOrBefore } from '../replay/timeline.ts';
+import type { Absorption, Hit, IncomingDamage, OrbHit, Replay, Unit, UnitHit } from '../replay/types.ts';
+import { watchSize } from './frames.ts';
 import { hitPosition } from './hits.ts';
 import { hudImage, unitImages } from './icons.ts';
-import { stackNameplates, type Nameplate } from './vitals.ts';
-import type { createWalls } from './walls.ts';
+import { heroAnchor, hudRow, plateScale, statusOf, unitAt } from './plates.ts';
 
-export interface DamageSource extends IncomingDamage {
+interface DamageShare {
+  damage: number;
+  /** The damage before resistances and shields, NaN when a hit did not record it. */
+  before: number;
+}
+
+export interface DamageShares {
+  weapon: DamageShare;
+  /** Spirit and pure damage. */
+  spirit: DamageShare;
+  pure: number;
+}
+
+export interface DamageSource extends IncomingDamage, DamageShares {
   count: number;
+  preDamage: number;
 }
 
-export function reduction({ damage, preDamage }: IncomingDamage) {
-  if (!preDamage || preDamage - damage < 1) return 0;
-  return Math.round(100 * (1 - damage / preDamage));
-}
-
-export type DamagePeriod = 'life' | 'previous' | 'recent' | 'match';
-
-export function damageTaken(replay: Replay, victim: number) {
-  const hits = replay.incoming?.filter((hit) => hit.victim === victim) ?? [];
-  const blocks = replay.absorptions?.filter((block) => block.victim === victim) ?? [];
-  const totals = [0];
-  for (const block of blocks) totals.push(totals[totals.length - 1] + block.amount);
-  const { health } = replay.heroes[victim];
-  const lives = health[0] ? [{ tick: 0 }] : [];
-  for (let i = 1; i < health.length; i++) {
-    if (!health[i - 1] && health[i]) lives.push({ tick: i * replay.ticksPerSample });
+export function sumShares(sources: DamageShares[]) {
+  const sum: DamageShares = { weapon: { damage: 0, before: 0 }, spirit: { damage: 0, before: 0 }, pure: 0 };
+  for (const source of sources) {
+    for (const type of ['weapon', 'spirit'] as const) {
+      sum[type].damage += source[type].damage;
+      sum[type].before += source[type].before;
+    }
+    sum.pure += source.pure;
   }
+  return sum;
+}
+
+/** Percent taken off, negative for an increase. The game leaves out 3% and less. */
+export function reduction(damage: number, before: number) {
+  const percent = 100 - Math.trunc(100 * damage / before);
+  return Math.abs(percent) > 3 ? percent : 0;
+}
+
+const COUNTER_SECONDS = 2;
+
+/** What each source took off a hero since it last let up for two seconds, largest first, as counted under the hero's health. */
+export function damageCounters(hits: readonly IncomingDamage[], tickRate: number) {
+  const window = COUNTER_SECONDS * tickRate;
+  const latest = new Map<number | string, { tick: number; since: number; source: number | string; hit: IncomingDamage; total: number }>();
+  const counted = hits.map((hit) => {
+    const source = hit.attacker >= 0 ? hit.attacker : hit.npc ?? hit.ability ?? hit.kind;
+    const last = latest.get(source);
+    const running = last && hit.tick - last.tick <= window ? last : { since: hit.tick, total: 0 };
+    const count = { tick: hit.tick, since: running.since, source, hit, total: running.total + hit.damage };
+    latest.set(source, count);
+    return count;
+  });
+  return (tick: number) => {
+    const rows: typeof counted = [];
+    for (let i = firstAtOrAfter(counted, tick, false) - 1; i >= 0 && tick - counted[i].tick < window; i--) {
+      if (!rows.some(({ source }) => source === counted[i].source)) rows.push(counted[i]);
+    }
+    return rows.sort((a, b) => b.total - a.total).slice(0, 4).map((row) => ({
+      ...row, seen: Math.min(1, (tick - row.since) / tickRate / 0.2, (window + row.tick - tick) / tickRate / 0.2),
+    }));
+  };
+}
+
+export function damageReport(replay: Replay, hero: number) {
+  const [taken, dealt] = (['victim', 'attacker'] as const).map(side => {
+    const blocks = replay.absorptions?.filter(block => block[side] === hero) ?? [];
+    const absorbed = [0];
+    for (const block of blocks) absorbed.push(absorbed[absorbed.length - 1] + block.amount);
+    return { hits: replay.incoming?.filter(hit => hit[side] === hero && !hit.deferred) ?? [], blocks, absorbed };
+  });
+  const { health } = replay.heroes[hero];
+  const lives: { tick: number; end: number }[] = [];
+  for (let i = 0; i < health.length; i++) {
+    const tick = i * replay.ticksPerSample;
+    if (health[i] && !health[i - 1]) lives.push({ tick, end: Infinity });
+    else if (!health[i] && health[i - 1]) lives[lives.length - 1].end = tick;
+  }
+  let previousHits: IncomingDamage[] | undefined;
   let previousStart = -1;
   let previousEnd = -1;
   let rows: DamageSource[] = [];
-  return (tick: number, period: DamagePeriod = 'life') => {
-    const life = firstAtOrAfter(lives, tick, false) - 1;
-    let recent = 0;
-    for (let i = firstAtOrAfter(hits, tick, false) - 1; i >= 0; i--) {
-      const hit = hits[i];
-      if (hit.tick <= tick - replay.tickRate || hit.tick < (lives[life]?.tick ?? 0)) break;
-      recent += hit.damage;
-    }
-    const since = period === 'recent' ? tick - 30 * replay.tickRate : period === 'match' ? 0
-      : lives[period === 'previous' ? life - 1 : life]?.tick ?? 0;
-    const previous = period === 'previous';
-    const until = previous ? lives[life]?.tick ?? 0 : tick;
-    const absorbed = totals[firstAtOrAfter(blocks, until, previous)] - totals[firstAtOrAfter(blocks, since)];
+  return (tick: number, seconds = 0, outgoing = false, full = false) => {
+    const { hits, blocks, absorbed: totals } = outgoing ? dealt : taken;
+    // A life stays on the report after its death, until the next one takes a hit.
+    const last = taken.hits[firstAtOrAfter(taken.hits, tick, false) - 1];
+    const shown = lives[firstAtOrAfter(lives, last?.tick ?? 0, false) - 1];
+    const ended = !full && !!shown && shown.end <= tick;
+    const until = ended ? Math.min(tick, shown.end + replay.tickRate) : tick;
+    const since = seconds ? until - seconds * replay.tickRate : shown?.tick ?? 0;
+    const absorbed = totals[firstAtOrAfter(blocks, until, false)] - totals[firstAtOrAfter(blocks, since)];
     const start = firstAtOrAfter(hits, since);
-    const end = firstAtOrAfter(hits, until, previous);
-    if (start === previousStart && end === previousEnd) return { rows, absorbed, recent };
+    const end = firstAtOrAfter(hits, until, false);
+    if (hits === previousHits && start === previousStart && end === previousEnd) return { rows, absorbed, ended };
+    previousHits = hits;
     previousStart = start;
     previousEnd = end;
     const bySource = new Map<string, DamageSource>();
     for (let i = start; i < end; i++) {
       const hit = hits[i];
       const key = `${hit.attacker}:${hit.kind}:${hit.ability ?? hit.npc ?? ''}`;
-      const row = bySource.get(key);
-      if (row) {
-        row.damage += hit.damage;
-        row.preDamage = row.preDamage && hit.preDamage ? row.preDamage + hit.preDamage : undefined;
-        row.count++;
-      } else bySource.set(key, { ...hit, count: 1 });
+      let row = bySource.get(key);
+      if (!row) {
+        row = { ...hit, damage: 0, preDamage: 0, count: 0, ...sumShares([]) };
+        bySource.set(key, row);
+      }
+      const share = hit.type ? row.spirit : row.weapon;
+      const before = hit.preDamage ?? (hit.damage ? NaN : 0);
+      share.damage += hit.damage;
+      share.before += before;
+      if (hit.type === 'pure') row.pure += hit.damage;
+      row.damage += hit.damage;
+      row.preDamage += before;
+      row.count++;
     }
     rows = [...bySource.values()].sort((a, b) => b.damage - a.damage);
-    return { rows, absorbed, recent };
+    return { rows, absorbed, ended };
   };
 }
 
 interface Burst {
   tick: number;
   hits: (Hit | UnitHit)[];
-  last: Hit | UnitHit;
   marker?: Hit | UnitHit;
   anchor: THREE.Vector3;
   amount: number;
   age: number;
 }
 
-function objectiveTargets(replay: Replay) {
-  const targets = new Map<UnitTarget, Objective>();
-  for (const objective of replay.objectives) if (objective.target) targets.set(objective.target, objective);
-  return targets;
+const allHits = (replay: Replay): (Hit | UnitHit)[] =>
+  [...replay.hits, ...(replay.unitHits ?? [])].sort((a, b) => a.tick - b.tick);
+
+/** What each number over a hero or unit counts: the damage that got through and what a shield took of it. */
+function damageNumbers(hits: (Hit | UnitHit)[], absorptions: Absorption[]) {
+  const key = ({ tick, attacker, victim, type }: Hit | Absorption) => [tick, attacker, victim, type].join();
+  const blocked = new Map<string, Hit>();
+  for (const block of absorptions) {
+    const { tick, attacker, victim, type, crit, emphasized } = block;
+    if (attacker < 0 || attacker === victim) continue;
+    const damage = Math.floor(block.amount);
+    const group = blocked.get(key(block));
+    if (group) group.damage += damage;
+    else if (damage) blocked.set(key(block), { tick, attacker, victim, type, crit, emphasized, damage });
+  }
+  if (!blocked.size) return hits;
+  const numbers = hits.map((hit) => {
+    const block = 'victim' in hit ? blocked.get(key(hit)) : undefined;
+    if (!block) return hit;
+    blocked.delete(key(block));
+    return { ...hit, damage: hit.damage + block.damage };
+  });
+  return [...numbers, ...blocked.values()].sort((a, b) => a.tick - b.tick);
 }
 
-export function damageTimeline(replay: Replay, objectives = objectiveTargets(replay)) {
+export function damageTimeline(replay: Replay, hits = allHits(replay)) {
+  const objectives = new Set(replay.objectives.map(({ target }) => target));
   const groups: Burst[] = [];
   const latest = new Map<string, Burst>();
   const point = new THREE.Vector3();
-  const hits = [...replay.hits, ...(replay.unitHits ?? [])].sort((a, b) => a.tick - b.tick);
   for (const hit of hits) {
     const unit = 'handle' in hit;
     const key = hit.attacker + ':' + (unit ? 'u' + hit.handle : hit.victim);
@@ -99,7 +176,7 @@ export function damageTimeline(replay: Replay, objectives = objectiveTargets(rep
     if (prev && hit.tick - prev.tick < replay.tickRate * window && (objective || prev.anchor.distanceToSquared(point) < 120 ** 2)) {
       prev.hits.push(hit);
     } else {
-      const group = { tick: hit.tick, hits: [hit], last: hit, anchor: point.clone(), amount: 0, age: 0 };
+      const group = { tick: hit.tick, hits: [hit], anchor: point.clone(), amount: 0, age: 0 };
       latest.set(key, group);
       groups.push(group);
     }
@@ -118,7 +195,6 @@ export function damageTimeline(replay: Replay, objectives = objectiveTargets(rep
       for (const hit of group.hits) {
         if (hit.tick > tick) break;
         group.amount += hit.damage;
-        group.last = hit;
         if (hit.impact || hit.melee) group.marker = hit;
       }
       visible.push(group);
@@ -127,159 +203,240 @@ export function damageTimeline(replay: Replay, objectives = objectiveTargets(rep
   };
 }
 
-function soulTimeline(replay: Replay) {
-  const latest = new Map<number, { start: number; id: number; amount: number }>();
-  return (replay.soulAwards ?? []).map(({ tick, hero, denied, amount }, id) => {
-    const key = hero * 2 + (denied ? 1 : 0);
-    let group = latest.get(key);
-    if (!group || tick - group.start >= replay.tickRate) {
-      group = { start: tick, id, amount: 0 };
-      latest.set(key, group);
-    }
-    group.amount += amount;
-    return { tick, hero, denied, amount: group.amount, group: group.id };
+/** Adds up events of one key that start within `window` ticks, so each carries the sum so far. */
+function runningTotals<T extends { tick: number; amount: number }>(events: T[], key: (event: T) => string, window: number) {
+  const latest = new Map<string, { start: number; id: number; amount: number }>();
+  return events.map((event, id) => {
+    let group = latest.get(key(event));
+    if (!group || event.tick - group.start >= window) latest.set(key(event), group = { start: event.tick, id, amount: 0 });
+    group.amount += event.amount;
+    return { ...event, amount: group.amount, start: group.start, group: group.id };
   });
 }
 
+/** Where the game puts a number over an objective, seen along `sight`: level with where it stands for a viewer
+    inside its collision box, and otherwise where the box is closest to the line of sight. */
+export function pointInSight(sight: THREE.Ray, feet: THREE.Vector3, box: THREE.Box3, out: THREE.Vector3) {
+  const { origin, direction } = sight;
+  if (box.containsPoint(origin)) {
+    const level = ((feet.x - origin.x) * direction.x + (feet.y - origin.y) * direction.y) / (direction.x ** 2 + direction.y ** 2);
+    if (level >= 0) return sight.at(level, out);
+  }
+  // Along the line the box first comes closer and then recedes, with a stretch in between where the line is inside.
+  const turn = (past: (slope: number) => boolean) => {
+    let near = 0;
+    let far = origin.distanceTo(feet);
+    for (let i = 0; i < 24; i++) {
+      const middle = (near + far) / 2;
+      sight.at(middle, out);
+      const { x, y, z } = out;
+      box.clampPoint(out, out);
+      if (past((x - out.x) * direction.x + (y - out.y) * direction.y + (z - out.z) * direction.z)) far = middle;
+      else near = middle;
+    }
+    return far;
+  };
+  sight.at((turn((slope) => slope >= 0) + turn((slope) => slope > 0)) / 2, out);
+  return box.clampPoint(out, out);
+}
+
+interface NumberStyle {
+  /** Colors at the hit and 0.3 s later. */
+  from: [number, number, number];
+  to: [number, number, number];
+  x: number;
+  y: number;
+  size?: number;
+  weight?: number;
+  scale?: number;
+}
+
+// Sizes and offsets are pixels on a 1080-high screen.
+const BULLET: NumberStyle = { from: [255, 209, 141], to: [157, 98, 11], x: 30, y: 10 };
+const CRIT: NumberStyle = { from: [255, 239, 215], to: [255, 235, 84], x: 30, y: 10, weight: 700, scale: 1.3 };
+const SPIRIT: NumberStyle = { from: [231, 200, 255], to: [206, 144, 255], x: 0, y: -10 };
+const MELEE: NumberStyle = { ...BULLET, x: 20, y: 30, size: 34, weight: 700 };
+const PURE: NumberStyle = { from: [221, 221, 221], to: [255, 255, 255], x: 25, y: 0, weight: 700 };
+const HEALING: NumberStyle = { from: [211, 252, 150], to: [100, 151, 23], x: 0, y: -30, scale: 0.8 };
+// Where numbers start and end sideways as they rise, one path after the other.
+const DRIFTS = [[0, -20], [5, -10], [0, 0], [-5, 10], [-10, 20]];
+const SOUL_HEIGHT = 35;
+const SOUL_COLOR = '#70f8c1';
+const FONT = '"Valve Oracle", system-ui, sans-serif';
+const FONT_SIZE = 20;
+
+const styleOf = ({ type, crit }: Hit | UnitHit) =>
+  type === 'spirit' ? SPIRIT : type === 'melee' ? MELEE : type === 'pure' ? PURE : crit ? CRIT : BULLET;
+
 export function createDamageOverlay(replay: Replay, ctx: CanvasRenderingContext2D, world: THREE.Object3D,
-  camera: THREE.Camera, teamColor: (team: number) => string, requestDraw?: () => void) {
-  const objectives = objectiveTargets(replay);
-  const damageAt = damageTimeline(replay, objectives);
-  const awards = soulTimeline(replay);
-  const shownAwards = new Set<number>();
+  camera: THREE.Camera, teamColor: (team: number) => string, requestDraw?: () => void,
+  sightAt?: (hero: number, tick: number, sight: THREE.Ray) => void) {
+  const { lerp, clamp } = THREE.MathUtils;
+  const hits = allHits(replay);
+  const damageAt = damageTimeline(replay, hits);
+  // Souls for a hero kill are told by the kill feed.
+  const awards = runningTotals((replay.soulAwards ?? []).filter(({ heroKill }) => !heroKill),
+    ({ hero, handle }) => `${hero}:${handle}`, replay.tickRate);
+  const heals = runningTotals(replay.heals ?? [], ({ from, to }) => `${from}:${to}`, 0.1 * replay.tickRate);
+  const shown = new Set<number>();
   const blocks = replay.absorptions ?? [];
-  const incoming = [...replay.incoming ?? [], ...blocks.filter(block => !block.damage)]
-    .filter(hit => hit.sourceYaw !== undefined && !hit.periodicAbility).sort((a, b) => a.tick - b.tick);
+  const numbers = damageNumbers(hits, blocks);
+  const incoming = replay.incoming?.filter(hit => hit.sourceYaw !== undefined && !hit.periodicAbility) ?? [];
   const bearings: number[] = [];
-  const heals = replay.heals ?? [];
-  const popups = new Map<number, { event: Heal | Absorption; amount: number }>();
   const recipient = {} as HeroState;
+  const frame = watchSize(ctx.canvas);
   const orbHits = replay.orbHits ?? [];
-  const marked = new Set<number>();
-  const recent = new Map<UnitTarget, number>();
+  const troopers = new Map<UnitHit, Unit | undefined>();
+  const aims = new Map<UnitHit, THREE.Vector3>();
+  const sight = new THREE.Ray();
+  const box = new THREE.Box3();
   const state = {} as UnitState;
   const screen = new THREE.Vector3();
-
-  const bars: (Nameplate & {
-    length: number; team: number; fraction?: number; age: number; text: string;
-  })[] = [];
+  const offset = new THREE.Vector3();
   const iconFor = unitImages(requestDraw);
   const soul = requestDraw && hudImage('soul');
-  const direction = new THREE.Vector3();
+  let greenSoul: HTMLCanvasElement | undefined;
+  let width = 0;
+  let height = 0;
+  let pixel = 1;
+  if (requestDraw) Promise.all([400, 700].map((weight) => document.fonts.load(`${weight} 14px "Valve Oracle"`))).then(requestDraw);
 
-  function visible(walls: ReturnType<typeof createWalls>, range: number) {
-    world.localToWorld(screen);
-    direction.subVectors(screen, camera.position);
-    const distance = direction.length();
-    if (distance > range || distance < 1) return false;
-    screen.project(camera);
-    if (Math.abs(screen.z) > 1 || Math.abs(screen.x) > 1 || Math.abs(screen.y) > 1) return false;
-    return walls(camera.position, direction.divideScalar(distance), distance) >= distance - 3;
+  /** Turns a map position in `screen` into canvas pixels, where the game's HUD puts it. False behind the camera. */
+  function project() {
+    world.localToWorld(screen).project(camera);
+    if (Math.abs(screen.z) > 1) return false;
+    screen.x = (screen.x + 1) * width / 2;
+    screen.y = hudRow((1 - screen.y) * height / 2, height);
+    return true;
   }
 
-  function nearbyTarget(target: UnitTarget, tick: number, width: number, height: number, walls: ReturnType<typeof createWalls>) {
-    if (target.handle === undefined || marked.has(target.handle) || tick >= (target.until ?? Infinity)) return;
-    const next = firstAtOrAfter(target.states, tick, false);
-    const current = target.states[next - 1];
-    if (!current?.health) return;
-    screen.set(current.x, current.y, current.z);
-    const later = target.states[next];
-    if (later?.health) {
-      // Stationary samples are omitted. Only interpolate into the next recorded movement step.
-      const span = Math.min(later.tick - current.tick, replay.unitStride * replay.ticksPerSample);
-      if (later.tick - tick < span) screen.lerp(direction.set(later.x, later.y, later.z), 1 - (later.tick - tick) / span);
+  function heroPoint(index: number, tick: number) {
+    const { x, y, z, viewHeight } = sampleHero(replay, replay.heroes[index], tick, recipient);
+    return screen.set(x, y, z + heroAnchor(replay.heroes[index].heroId, viewHeight));
+  }
+
+  /** Numbers over heroes shrink with distance like their health bars; those over units keep their size. */
+  function heroScale() {
+    const distance = offset.subVectors(world.localToWorld(offset.copy(screen)), camera.position).length();
+    return 600 * camera.projectionMatrix.elements[5] * plateScale(distance) / Math.max(1, distance);
+  }
+
+  const isTrooper = ({ target }: UnitHit) => !target || target.kind === 'Trooper';
+
+  /** Moves `screen` to where a struck unit stands, or was last seen. False if that is not known. */
+  function unitPoint(hit: UnitHit, tick: number) {
+    const { target, handle } = hit;
+    if (isTrooper(hit)) {
+      if (!troopers.has(hit)) troopers.set(hit, replay.units.find((unit) => unit.handle === handle && sampleUnit(replay, unit, hit.tick, state)));
+      const unit = troopers.get(hit);
+      if (!unit || !sampleUnit(replay, unit, tick, state)) return false;
+      screen.set(state.x, state.y, state.z);
+      return true;
     }
-    screen.z += target.height * 0.6;
-    if (!visible(walls, 1250)) return;
-    bars.push({ x: (screen.x + 1) * width / 2, bottom: (1 - screen.y) * height / 2 + 15,
-      width: 32, height: 6, length: 28, team: target.team, fraction: Math.min(1, current.health / current.maxHealth),
-      age: 0, text: '' });
+    if (unitAt(replay, target!, tick, screen)) return true;
+    const last = lastAtOrBefore(target!.states, tick);
+    if (last) screen.set(last.x, last.y, last.z);
+    return !!last;
   }
 
-  function objectiveBar(target: UnitTarget, objective: Objective, tick: number, width: number, height: number,
-    walls?: ReturnType<typeof createWalls> | null) {
-    const age = recent.get(target);
-    if ((!walls && age === undefined) || !isStanding(objective, tick)) return;
-    const { state, core, name, transforming } = objectiveStatus(objective, tick);
-    if (!state?.health || state.maxHealth <= 1) return;
-    const { x, y, z } = core ?? state;
-    const extent = core?.height ?? target.height * (lastAtOrBefore(objective.scales ?? [], tick)?.scale ?? 1);
-    screen.set(x, y, core ? z : z + extent * 0.6);
-    const nearby = walls && visible(walls, 2200);
-    if (!nearby && age === undefined) return;
-    screen.set(x, y, z + extent + 20);
-        const fraction = transforming ? undefined : Math.min(1, state.health / state.maxHealth);
-    projectBar(width, height, nearby ? 0 : age!, target.team, fraction, name);
-  }
-
-  function healthBar({ handle, target }: UnitHit, tick: number, age: number, width: number, height: number) {
-    if (marked.has(handle)) return;
-    marked.add(handle);
-    if (target && objectives.has(target)) {
-      recent.set(target, age);
+  /** Moves `screen` to where the number for a hit belongs: over a unit as it moves, or where the shooter aimed at an objective. */
+  function numberPoint(hit: UnitHit, tick: number) {
+    const { target } = hit;
+    if (!target?.box || !sightAt) {
+      if (unitPoint(hit, tick)) screen.z += statusOf(target ?? { kind: 'Trooper', team: -1 }).numbers ?? 0;
+      else screen.set(hit.x, hit.y, hit.z);
       return;
     }
-    if (tick >= (target?.until ?? Infinity)) return;
-    const current = target && lastAtOrBefore(target.states, tick);
-    if (target && !current) return;
-    const lane = !target || target.kind === 'Trooper';
-    let health = current?.health;
-    let maximum = current?.maxHealth;
-    let team = target?.team;
-    if (lane) {
-      const unit = replay.units.find(u => u.handle === handle && sampleUnit(replay, u, tick, state));
-      if (!unit || tick >= (unit.deathTick ?? Infinity)) return;
-      team = unit.team;
-      health ??= unit.health?.[Math.floor(tick / (replay.unitStride * replay.ticksPerSample)) - unit.start];
-      maximum ??= unit.maxHealth;
-      screen.set(state.x, state.y, state.z + 102);
-    } else if (current) screen.set(current.x, current.y, current.z + target.height + 20);
-    else return;
-    if (!health || !maximum || maximum <= 1 || team === undefined) return;
-    projectBar(width, height, age, team, Math.min(1, health / maximum), lane ? '' : target.kind);
-  }
-
-  function projectBar(width: number, height: number, age: number, team: number, fraction: number | undefined,
-    text: string) {
-    world.localToWorld(screen).project(camera);
-    if (Math.abs(screen.z) > 1 || Math.abs(screen.x) > 1 || screen.y < -1) return;
-    const lane = !text;
-    const length = lane ? 32 : Math.ceil(Math.max(86, ctx.measureText(text).width));
-    const half = length / 2;
-    const x = THREE.MathUtils.clamp((screen.x + 1) * width / 2, half + 2, width - half - 2);
-    const bottom = Math.max(lane ? 6 : height * 0.19, (1 - screen.y) * height / 2 + 6);
-    bars.push({ x, bottom, width: half * 2 + 2, height: lane ? 6 : 25, length, team, fraction, age, text });
-  }
-
-  function paintBar(bar: typeof bars[number]) {
-    const { length, team, fraction, age, text } = bar;
-    const x = Math.round(bar.x - length / 2);
-    const y = Math.round(bar.bottom - 6);
-    ctx.globalAlpha = 1 - THREE.MathUtils.smoothstep(age, 0.75, 1);
-    if (fraction !== undefined) {
-      ctx.fillStyle = '#1e1714';
-      ctx.fillRect(x - 1, y - 1, length + 2, text ? 7 : 5);
-      ctx.fillStyle = teamColor(team);
-      ctx.fillRect(x, y, length * fraction, text ? 5 : 3);
+    let point = aims.get(hit);
+    if (!point) {
+      aims.set(hit, point = new THREE.Vector3(hit.x, hit.y, hit.z));
+      if (unitPoint(hit, hit.tick)) {
+        sightAt(hit.attacker, hit.tick, sight);
+        box.min.fromArray(target.box.min).add(screen);
+        box.max.fromArray(target.box.max).add(screen);
+        pointInSight(sight, screen, box, point);
+      }
     }
-    if (!text) return;
-    ctx.strokeText(text, x + length / 2, y - 5);
-    ctx.fillStyle = '#fff2d8';
-    ctx.fillText(text, x + length / 2, y - 5);
+    screen.copy(point);
   }
 
-  const labels: (Nameplate & { text: string; color: string; age: number; font: string; icon?: HTMLImageElement })[] = [];
-  function label(text: string, x: number, y: number, color: string, age: number, icon?: HTMLImageElement) {
-    const extra = icon?.naturalWidth ? 23 : 0;
-    labels.push({ text, color, age, font: ctx.font, icon, x: x + extra / 2, bottom: y + 4,
-      width: ctx.measureText(text).width + extra + 4, height: extra || 19 });
+  // Numbers change size with each frame, and the browser is slow to set up a font of a new size.
+  let set = 0;
+  const setFont = (weight: number) => {
+    if (weight !== set) ctx.font = `${set = weight} ${FONT_SIZE}px ${FONT}`;
+  };
+  const widthOf = (value: string, size: number) => ctx.measureText(value).width * size / FONT_SIZE;
+
+  function text(value: string, x: number, y: number, size: number, weight: number, color: string, opacity: number) {
+    const scale = size / FONT_SIZE;
+    setFont(weight);
+    ctx.globalAlpha = opacity;
+    ctx.save();
+    ctx.translate(x, y);
+    ctx.scale(scale, scale);
+    ctx.lineWidth = Math.max(2, size / 6) / scale;
+    ctx.strokeText(value, 0, 0);
+    ctx.fillStyle = color;
+    ctx.fillText(value, 0, 0);
+    ctx.restore();
   }
 
-  return (tick: number, followed: number, chest: number, layout?: {
-    nameplates: Nameplate[]; above: DOMRectReadOnly[]; below: DOMRectReadOnly[]; walls: ReturnType<typeof createWalls> | null;
-  }) => {
-    const { clientWidth: width, clientHeight: height } = ctx.canvas;
+  /** Draws a number that pops up at `screen`, rises, drifts and fades. */
+  function popup(value: string, style: NumberStyle, age: number, path: number, scale: number, big = false, icon?: HTMLImageElement) {
+    const fade = 1 - clamp((age / (big ? 1.2 : 1) - 0.35) / 0.4, 0, 1);
+    if (!fade) return;
+    const t = age / 2;
+    const unit = pixel * scale;
+    const x = screen.x + unit * (style.x + (big ? 0 : lerp(DRIFTS[path % 5][0], DRIFTS[path % 5][1], t)));
+    const y = screen.y + unit * (style.y - (big ? 0 : 80 * t));
+    const grown = big ? age < 0.2 ? lerp(1, 1.7, age / 0.2) : lerp(1.7, 1.5, Math.min(1, (age - 0.2) / 0.2))
+      : t < 0.1 ? lerp(1, 1.5, t / 0.1) : lerp(1.5, 1, Math.min(1, t / 0.1 - 1));
+    const turned = Math.min(1, age / 0.3);
+    const channel = (i: number) => Math.min(255, Math.round((big ? 2 : 1) * lerp(style.from[i], style.to[i], turned)));
+    const size = (style.size ?? 14) * (style.scale ?? 1) * unit * grown * (big ? 1.5 : 1);
+    text(value, x, y, size, style.weight ?? 400, `rgb(${channel(0)} ${channel(1)} ${channel(2)})`, fade);
+    if (icon?.naturalWidth) ctx.drawImage(icon, x + widthOf(value, size) / 2 + 3, y - size * 0.7, size * 1.4, size * 1.4);
+  }
+
+  function tintSoul(image: HTMLImageElement) {
+    const canvas = document.createElement('canvas');
+    canvas.width = image.naturalWidth;
+    canvas.height = image.naturalHeight;
+    const paint = canvas.getContext('2d')!;
+    paint.drawImage(image, 0, 0);
+    paint.globalCompositeOperation = 'source-in';
+    paint.fillStyle = SOUL_COLOR;
+    paint.fillRect(0, 0, canvas.width, canvas.height);
+    return canvas;
+  }
+
+  /** Draws the souls a payout is worth over the place it came from, with the soul icon to the left. */
+  function payout({ amount }: typeof awards[number], age: number) {
+    const t = age / 3;
+    const opacity = t < 0.03 ? lerp(0.2, 0.8, t / 0.03) : t < 0.05 ? 0.8 : lerp(0.8, 0, (t - 0.05) / 0.25);
+    const unit = pixel * (t < 0.03 ? lerp(0.6, 1.2, t / 0.03) : lerp(1.2, 0.8, Math.min(1, (t - 0.03) / 0.02)));
+    const value = String(amount);
+    const size = 40 * unit;
+    setFont(700);
+    const icon = soul && soul.naturalWidth ? greenSoul ??= tintSoul(soul) : undefined;
+    const beside = icon ? 38 * unit : 0;
+    const half = (widthOf(value, size) + beside) / 2;
+    const x = clamp(screen.x, half, Math.max(half, width - half));
+    const y = clamp(screen.y, size, Math.max(size, height - size));
+    text(value, x + beside / 2, y, size, 700, SOUL_COLOR, opacity);
+    if (!icon) return;
+    const tall = 36 * unit;
+    const wide = Math.min(30 * unit, tall * icon.width / icon.height);
+    ctx.drawImage(icon, x - half + 15 * unit - wide / 2, y - tall / 2, wide, tall);
+  }
+
+  return (tick: number, followed: number, chest: number) => {
+    ({ clientWidth: width, clientHeight: height } = frame);
+    // The size of the other HUD, but never too small to read.
+    pixel = clamp(Math.min(width / 1600, height / 900), 0.9, 1.776) / 1.2;
     ctx.clearRect(0, 0, width, height);
+    // A canvas that has changed size has forgotten its font.
+    set = 0;
     if (followed >= 0 && incoming.length && sampleHero(replay, replay.heroes[followed], tick, recipient).health) {
       bearings.length = 0;
       const radius = Math.min(width, height) * 0.132;
@@ -303,87 +460,67 @@ export function createDamageOverlay(replay: Replay, ctx: CanvasRenderingContext2
       }
       ctx.globalAlpha = 1;
     }
-    ctx.font = '800 11px system-ui, sans-serif';
     ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
     ctx.lineJoin = 'round';
-    ctx.lineWidth = 3;
-    ctx.strokeStyle = 'rgb(24 13 7 / 0.85)';
+    ctx.strokeStyle = 'rgb(0 0 0 / 0.7)';
     const bursts = damageAt(tick, followed);
-    bars.length = 0;
-    marked.clear();
-    recent.clear();
-    if (followed >= 0) {
-      for (const { last, age } of bursts) {
-        if ('handle' in last) healthBar(last, tick, age, width, height);
-      }
-      for (const [target, objective] of objectives) objectiveBar(target, objective, tick, width, height, layout?.walls);
-      if (layout?.walls) {
-        for (const target of replay.neutrals ?? []) nearbyTarget(target, tick, width, height, layout.walls);
-      }
-    }
-    labels.length = 0;
-
-    ctx.font = '800 14px system-ui, sans-serif';
     let marker: Hit | UnitHit | OrbHit | Absorption | undefined;
-    for (const { hits: [hit], last, marker: contact, anchor, amount, age } of bursts) {
+    for (const { hits: [hit], marker: contact, anchor, amount, age } of bursts) {
       if (contact && (!marker || marker.tick < contact.tick)) marker = contact;
+      if (followed >= 0) continue;
       if ('handle' in hit) screen.copy(anchor);
       else hitPosition(replay, hit, chest, screen);
       world.localToWorld(screen).project(camera);
       if (Math.abs(screen.z) > 1) continue;
-      const x = (screen.x + 1) * width / 2 + ('handle' in hit ? 23 : 34);
-      const y = (1 - screen.y) * height / 2 - age * 64;
-      const color = followed < 0 ? teamColor(replay.heroes[hit.attacker].team) : '#fff';
-      const value = String(Math.round(amount));
-      if (x < 0 || x > width || y < 0 || y > height) continue;
-      const icon = followed >= 0 && 'handle' in hit && (hit.target?.kind === 'Slide Trap' || hit.target?.kind === 'Chess Piece') &&
-        !hit.target.states.length ? iconFor(hit.target) : undefined;
-      label(value, x, y, color, age, icon);
+      text(String(Math.round(amount)), (screen.x + 1) * width / 2 + ('handle' in hit ? 23 : 34), (1 - screen.y) * height / 2 - age * 64,
+        14, 700, teamColor(replay.heroes[hit.attacker].team), 1 - THREE.MathUtils.smoothstep(age, 0.35, 1));
     }
 
     if (followed >= 0) {
-      popups.clear();
-      for (const events of [blocks, heals]) {
-        for (let i = firstAtOrAfter(events, tick, false) - 1; i >= 0; i--) {
-          const event = events[i];
-          if (tick - event.tick >= replay.tickRate) break;
-          const healing = 'to' in event;
-          const target = healing ? event.to : event.victim;
-          if (target !== followed && (healing ? event.from : event.attacker) !== followed) continue;
-          if (!healing && target !== followed && event.impact && !event.damage && event.tick > (marker?.tick ?? -1)) marker = event;
-          const key = healing ? target : -1 - target;
-          const popup = popups.get(key);
-          if (!popup) popups.set(key, { event, amount: event.amount });
-          else if (popup.event.tick === event.tick) popup.amount += event.amount;
+      for (let i = firstAtOrAfter(numbers, tick, false) - 1; i >= 0; i--) {
+        const hit = numbers[i];
+        const age = (tick - hit.tick) / replay.tickRate;
+        if (age >= 0.9) break;
+        if (hit.attacker !== followed) continue;
+        let full: number | undefined;
+        let scale = 1;
+        let icon: HTMLImageElement | undefined;
+        if ('handle' in hit) {
+          numberPoint(hit, tick);
+          const { target } = hit;
+          // However hard they are hit, the game never makes a number big for a trooper's share of health.
+          if (isTrooper(hit)) scale = 0.8;
+          else full = lastAtOrBefore(target!.states, tick)?.maxHealth;
+          if ((target?.kind === 'Slide Trap' || target?.kind === 'Chess Piece') && !target.states.length) icon = iconFor(target);
+        } else {
+          heroPoint(hit.victim, tick);
+          full = recipient.maxHealth;
+          scale = heroScale();
         }
-      }
-      for (const { event, amount } of popups.values()) {
-        const healing = 'to' in event;
-        const target = healing ? event.to : event.victim;
-        const age = (tick - event.tick) / replay.tickRate;
-        let x = width * 0.36;
-        let y = height * 0.45;
-        if (target !== followed) {
-          if (healing) {
-            const pos = sampleHero(replay, replay.heroes[target], event.tick, recipient);
-            screen.set(pos.x, pos.y, pos.z + chest);
-          } else hitPosition(replay, event, chest, screen);
-          world.localToWorld(screen).project(camera);
-          if (Math.abs(screen.z) > 1 || Math.abs(screen.x) > 1 || Math.abs(screen.y) > 1) continue;
-          const offset = healing ? 30 : 54;
-          x = Math.max(offset, (1 + screen.x) * width / 2 - offset);
-          y = (1 - screen.y) * height / 2;
-        }
-        y -= age * 38;
-        if (healing) label('+' + Math.round(amount), x, y - 21, '#8ff894', age);
-        else {
-          label((amount < 0.5 ? '<1' : Math.round(amount)) + ' absorbed', x, y, '#9cdeff', age);
-          if (target === followed && event.shield !== undefined) {
-            label('Shield ' + event.shield + '/' + event.shieldMax, x, y + 18, '#9cdeff', age);
-          }
-        }
+        if (project()) popup(String(Math.round(hit.damage)), styleOf(hit), age, i, scale,
+          hit.emphasized || (!!full && hit.damage >= full / 4), icon);
       }
 
+      shown.clear();
+      for (let i = firstAtOrAfter(heals, tick, false) - 1; i >= 0; i--) {
+        const { from, to, amount, start, group, tick: healed } = heals[i];
+        if (tick - healed >= replay.tickRate) break;
+        if (from !== followed || to === followed || shown.has(group)) continue;
+        shown.add(group);
+        heroPoint(to, tick);
+        const scale = heroScale();
+        if (project()) popup(`+${Math.round(amount)}`, HEALING, (tick - start) / replay.tickRate, group, scale);
+      }
+
+      for (let i = firstAtOrAfter(blocks, tick, false) - 1; i >= 0; i--) {
+        const event = blocks[i];
+        if (event.tick <= (marker?.tick ?? -1) || tick - event.tick >= 0.18 * replay.tickRate) break;
+        if (event.attacker === followed && event.victim !== followed && event.impact && !event.damage) {
+          marker = event;
+          break;
+        }
+      }
       for (let i = firstAtOrAfter(orbHits, tick, false) - 1; i >= 0; i--) {
         const orb = orbHits[i];
         if (orb.tick <= (marker?.tick ?? -1) || tick - orb.tick >= 0.18 * replay.tickRate) break;
@@ -392,33 +529,16 @@ export function createDamageOverlay(replay: Replay, ctx: CanvasRenderingContext2
           break;
         }
       }
-      ctx.font = '900 17px system-ui, sans-serif';
-      shownAwards.clear();
+      shown.clear();
       for (let i = firstAtOrAfter(awards, tick, false) - 1; i >= 0; i--) {
         const award = awards[i];
         const age = (tick - award.tick) / replay.tickRate;
-        if (age >= 1) break;
-        if (award.hero !== followed || shownAwards.has(award.group)) continue;
-        const text = (award.denied ? 'Deny ' : '') + award.amount;
-        label(text, width * 0.6, height * 0.45 - age * 36 - shownAwards.size * 21, award.denied ? '#ffc18b' : '#81ffd0', age, soul);
-        shownAwards.add(award.group);
+        if (age >= 0.9) break;
+        if (award.hero !== followed || shown.has(award.group)) continue;
+        shown.add(award.group);
+        screen.set(award.x, award.y, award.z + SOUL_HEIGHT);
+        if (project()) payout(award, age);
       }
-    }
-    if (layout) {
-      layout.nameplates.push(...bars, ...labels);
-      stackNameplates(layout.nameplates, layout.above, layout.below);
-    }
-    ctx.font = '800 11px system-ui, sans-serif';
-    for (const bar of bars) paintBar(bar);
-    for (const box of labels) {
-      const { icon, age, text, bottom } = box;
-      const x = box.x - (icon?.naturalWidth ? 11.5 : 0);
-      ctx.font = box.font;
-      ctx.globalAlpha = 1 - THREE.MathUtils.smoothstep(age, 0.35, 1);
-      ctx.fillStyle = box.color;
-      ctx.strokeText(text, x, bottom - 4);
-      ctx.fillText(text, x, bottom - 4);
-      if (icon?.naturalWidth) ctx.drawImage(icon, box.x + box.width / 2 - 22, bottom - 20, 20, 20);
     }
     if (followed >= 0 && marker) {
       const t = (tick - marker.tick) / (0.18 * replay.tickRate);
@@ -430,12 +550,12 @@ export function createDamageOverlay(replay: Replay, ctx: CanvasRenderingContext2
           ctx.lineTo(width / 2 + dx * (r + 5), height / 2 + dy * (r + 5));
         }
         ctx.globalAlpha = 1 - t * t;
+        ctx.lineWidth = 3;
+        ctx.strokeStyle = '#142320';
         ctx.stroke();
         ctx.lineWidth = 1.6;
         ctx.strokeStyle = 'amount' in marker ? '#9cdeff' : !('damage' in marker) ? '#81ffd0' : marker.crit ? '#ff9b47' : '#fff6dd';
         ctx.stroke();
-        ctx.lineWidth = 3;
-        ctx.strokeStyle = '#142320';
       }
     }
     ctx.globalAlpha = 1;

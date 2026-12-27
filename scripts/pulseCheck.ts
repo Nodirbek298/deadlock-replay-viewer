@@ -36,7 +36,7 @@ export function checkPulseEffects() {
   sample(2, 30);
   sample(3, Infinity);
   assert.equal(parser.fields.length, 0, 'orphaned, ambiguous and malformed pulses are ignored');
-  const shot: Shot = { tick: 4, hero: 0, team: 0, weapon: abilityId(ability), x: 0, y: 0, z: 40, yaw: 0, pitch: 0 };
+  const shot: Shot = { tick: 4, hero: 0, team: 0, weapon: abilityId(ability), effect: true, x: 0, y: 0, z: 40, yaw: 0, pitch: 0 };
   parser.fire(shot);
   sample(24, 30);
   owner = -1;
@@ -51,21 +51,12 @@ export function checkPulseEffects() {
   assert.equal(replaySounds(replay, 0, 24, 25, listener).size, 0);
   const scene = new THREE.Group();
   const draw = createShots(replay, scene, () => '#fff');
-  const [lines, orbs, rings] = scene.children as THREE.InstancedMesh[];
+  const [lines, ...sprites] = scene.children as THREE.InstancedMesh[];
   const geometry = lines.geometry as THREE.InstancedBufferGeometry;
-  draw.update(14);
-  assert.equal(orbs.count, 1);
-  assert.deepEqual([...orbs.instanceMatrix.array.slice(12, 15)], [50, 0, 30]);
-  for (const tick of [24, 76, 120, 76, 24]) {
+  for (const tick of [5, 14, 24, 76, 120]) {
     draw.update(tick);
-    assert.equal(rings.count, tick === 120 ? 0 : 1);
-    if (rings.count) assert.equal(geometry.getAttribute('instanceStart').getX(0), tick === 24 ? 130 : 140);
-    else assert.equal(geometry.instanceCount, 0);
+    assert.ok(!geometry.instanceCount && sprites.every(({ count }) => !count), 'the grenade and its pulses play from their effects');
   }
-  shot.yaw = 90;
-  const bounce = new THREE.Group();
-  createShots(replay, bounce, () => '#fff').update(5);
-  assert.equal((bounce.children[1] as THREE.InstancedMesh).count, 0, 'do not interpolate across a deflection');
 }
 
 export function checkPulses(replay: Replay) {

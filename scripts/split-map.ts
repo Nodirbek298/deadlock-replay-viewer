@@ -2,6 +2,8 @@ import draco3d from 'draco3dgltf';
 
 // Share of the map's surface in the first part: the streets and buildings, in under half of the bytes.
 const FIRST = 0.85;
+// GitHub takes no file over 100 MB, which is 95.4 MiB.
+const LARGEST = 95 * 2 ** 20;
 // The viewer works out the season from the first part.
 const NEEDED_FIRST = /winter_christmas_tree/;
 
@@ -80,7 +82,7 @@ function pick({ json, bytes }: ReturnType<typeof readGlb>, primitives: any[]) {
   return writeGlb(out, chunks);
 }
 
-/** Cuts the map in two files that together hold exactly its geometry, the one with the most surface for its size first. */
+/** Cuts the map in files that together hold exactly its geometry, those with the most surface for their size first. */
 export async function splitMap(glb: Buffer) {
   const map = readGlb(glb);
   const { json, bytes } = map;
@@ -114,5 +116,12 @@ export async function splitMap(glb: Buffer) {
   const total = pieces.reduce((sum: number, { area }: any) => sum + area, 0);
   let covered = 0;
   const count = pieces.findIndex(({ area }: any) => (covered += area) >= FIRST * total) + 1;
-  return [pieces.slice(0, count), pieces.slice(count)].map((part) => pick(map, part.map(({ primitive }: any) => primitive)));
+  const files = (part: any[]): Buffer[] => {
+    if (!part.length) return [];
+    const file = pick(map, part.map(({ primitive }) => primitive));
+    if (file.length <= LARGEST || part.length === 1) return [file];
+    const half = Math.ceil(part.length / 2);
+    return [part.slice(0, half), part.slice(half)].flatMap(files);
+  };
+  return [pieces.slice(0, count), pieces.slice(count)].flatMap(files);
 }

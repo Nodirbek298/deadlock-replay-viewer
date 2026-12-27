@@ -7,25 +7,33 @@ import { MeshoptDecoder } from 'three/addons/libs/meshopt_decoder.module.js';
 
 import { checkCloth } from './clothCheck.ts';
 import { heroAnimator } from '../src/animation/animator.ts';
-import { mergeMoves, prepareClip, REFERENCE_RIG, sharedClips } from '../src/animation/clips.ts';
+import { mergeMoves, prepareClip } from '../src/animation/clips.ts';
 import { bindCloth, createClothCollision } from '../src/animation/cloth.ts';
-import { castMotion } from '../src/animation/combat.ts';
-import { createWeaponMotion } from '../src/animation/weapon.ts';
-import { prepareHeroMaterial } from '../src/viewer/heroModel.ts';
-import { createEquipment, meshGroupBit } from '../src/viewer/equipment.ts';
+import { createFall } from '../src/animation/fall.ts';
+import { createPose, sampleClip } from '../src/animation/library.ts';
+import type { ClipLibrary } from '../src/animation/library.ts';
+import { readClips } from './recipeCheck.ts';
+import { createEquipment } from '../src/viewer/equipment.ts';
+import { toSource, weaponMuzzle } from '../src/viewer/heroModel.ts';
+import { heroLayers, heroUniforms } from '../src/viewer/heroShading.ts';
 import { heroTimeline } from '../src/replay/timeline.ts';
+import type { HeroPose } from '../src/replay/timeline.ts';
 import { CHANNEL, DASH, DUCKED, LIGHT_MELEE, MELEE, MELEE_LUNGE, MELEE_WINDUP, ON_GROUND, PARRY, RELOAD, RELOAD_STEP, SLIDE, WINDUP, ZIPLINE } from '../src/replay/types.ts';
 import type { HeroTrack, Replay } from '../src/replay/types.ts';
 
 const directory = new URL('../public/game/heroes/', import.meta.url);
+/** Heroes whose animation graph is not in the game yet. */
+const UNRELEASED = [48, 62];
+/** Heroes who ride ziplines by a tail, a tongue or something they carry. */
+const HANDS_FREE = [8, 19, 20, 50, 52, 72, 79, 81, 84];
 const loader = new GLTFLoader().setMeshoptDecoder(MeshoptDecoder);
 loader.register((parser) => ({
   name: 'geometryOnly',
   beforeRoot() {
     // Node has no image decoder. Keep material factors and alpha modes.
     for (const material of parser.json.materials ?? []) {
-      delete material.normalTexture;
-      delete material.pbrMetallicRoughness.baseColorTexture;
+      for (const key of ['normalTexture', 'occlusionTexture', 'emissiveTexture', 'extensions']) delete material[key];
+      for (const key of ['baseColorTexture', 'metallicRoughnessTexture']) delete material.pbrMetallicRoughness[key];
     }
     return Promise.resolve();
   },
@@ -42,21 +50,23 @@ async function model(id: number) {
 async function checkZipline(runner: HeroTrack) {
   const rides: [number, string, [number, number, number], number?][] = [
     [4, 'finger_middle_0_R', [34, 4, 128]],
-    [8, 'mcginnisbody_5', [0, 0, 92], 2213],
-    [19, 'shivbody_1', [3, 0, 94], 563],
+    [8, 'mcginnisbody_5', [0, 0, 92], 3260],
+    [19, 'shivbody_1', [3, 0, 94], 2338],
     [20, 'tail_5', [0, 4, 97]],
     [50, 'frog_tongue_end', [42, 0, 141]],
     [52, 'darm_finger_middle_0_R', [-2, 1, 104]],
     [67, 'finger_middle_0_L', [10, 11, 90]],
     [69, 'finger_middle_0_L', [1, 1, 101]],
-    [72, 'punkgoatpunkgoat_model_1', [-13, -3, 98], 1600],
-    [81, 'unicornunicorn_body_6', [1, 2, 78], 5745],
+    [72, 'punkgoatpunkgoat_model_1', [-13, -3, 98], 2275],
+    [81, 'unicornunicorn_body_6', [1, 2, 78], 7822],
   ];
   for (const [heroId, name, ziplineOffset, vertex] of rides) {
     const gltf = await model(heroId);
     bindCloth(gltf);
     const { scene, animations } = gltf;
     const moves = new Uint16Array(160).fill(ON_GROUND).fill(ZIPLINE, 8, 144);
+    // A hand is on the cable once it has blended in. Whoever hangs by the body gets there within the opening clip.
+    const held = vertex === undefined ? 10 : 8 + animations.find((clip) => clip.name === 'zipline_start')!.duration * 32;
     const hero = { ...runner, heroId, ziplineOffset, ziplineApproaches: [{ start: 2, end: 8 }], moves, health: new Uint16Array(160).fill(100), motion: new Float32Array(640) };
     const animate = heroAnimator(scene, animations, hero, 1 / 32);
     const [forward, left, up] = ziplineOffset;
@@ -70,10 +80,10 @@ async function checkZipline(runner: HeroTrack) {
     const point = new THREE.Vector3();
     const before = new THREE.Vector3();
     for (const size of [1, 1.6]) {
-      for (const sample of [0, 4, 6.5, 8, 8.5, 10, 11.5, 16, 44.5, 86, 141, 146, 159, 44.5, 8, 0]) {
+      for (const sample of [0, 4, 6.5, 8, 8.5, 10, 11.5, 16, 44.5, 86, 120, 141, 146, 159, 44.5, 8, 0]) {
         animate({ sample, seconds: sample / 32, pitch: 40, turn: -50, sinceShot: Infinity, sinceCast: Infinity,
-          sinceDeath: Infinity, ability: '', meshMask: 2n, meshPhase: 0.5 }, size);
-        if (coat && hem && sample >= 8 && sample < 144) {
+          sinceDeath: Infinity, ability: '', meshMask: 2n }, size);
+        if (coat && hem && sample >= held && sample < 144) {
           const shoulder = coat.getWorldPosition(point).y;
           assert.ok(hem.getWorldPosition(point).y < shoulder - 0.5, 'jacket hangs below the inverted rider');
         }
@@ -82,7 +92,7 @@ async function checkZipline(runner: HeroTrack) {
           scene.updateMatrixWorld(true);
           grip.localToWorld(grip.getVertexPosition(vertex, point));
         } else grip.getWorldPosition(point);
-        if ((sample >= 2 && sample < 8) || (sample >= 144 && sample < 149)) {
+        if ((sample >= 2 && sample < held) || (sample >= 144 && sample < 149)) {
           if (heroId === 20) assert.ok(scene.getObjectByName('tail_4')!.scale.x < 1.4, 'tail stretched on transition');
           continue;
         }
@@ -177,7 +187,7 @@ async function checkThrow(runner: HeroTrack) {
   const replay = { tickRate: 64, ticksPerSample: 1, sampleCount: size, heroes: [hero], hits: [], shots: [],
     casts: [cast], projectiles: [flight] } as unknown as Replay;
   const timeline = heroTimeline(replay, 0);
-  const animate = heroAnimator(scene, animations, hero, 1 / 64);
+  const animate = heroAnimator(scene, animations, hero, 1 / 64, await readClips(4));
   const point = (joint: string) => scene.getObjectByName(joint)!.getWorldPosition(new THREE.Vector3());
   const arm = (tick: number) => {
     timeline.update(tick);
@@ -188,10 +198,11 @@ async function checkThrow(runner: HeroTrack) {
   assert.equal(timeline.update(11), undefined, 'pose interpolation does not fire the cast early');
   assert.equal(timeline.pose.sinceCast, Infinity);
   assert.equal(timeline.update(12), cast);
-  const release = arm(12);
-  assert.ok(release.angleTo(new THREE.Vector3(-3, 1, 20)) < 0.1, 'release follows the recorded trajectory');
+  assert.ok(arm(12).distanceTo(rest) < 0.05, 'the arm starts to move with the release');
+  const release = arm(20);
+  assert.ok(release.distanceTo(rest) > 0.1, 'throw with the clip of the ability');
   arm(40);
-  assert.ok(arm(12).distanceTo(release) < 1e-5 && arm(2).distanceTo(rest) < 1e-5, 'throw rewinds cleanly');
+  assert.ok(arm(20).distanceTo(release) < 1e-5 && arm(2).distanceTo(rest) < 1e-5, 'throw rewinds cleanly');
   for (const projectiles of [[], [flight, flight], [{ ...flight, hero: undefined }], [{ ...flight, start: 13 }]]) {
     const other = heroTimeline({ ...replay, projectiles }, 0);
     other.update(12);
@@ -207,20 +218,94 @@ async function checkThrow(runner: HeroTrack) {
   assert.equal(releaseAt(11.5)?.lead, 1 / 64, 'interpolate only between the last busy sample and the release');
 }
 
+/** Recorded feet are pulled to bones that run along with the ankles, whether or not the model has them. */
+function checkReach(library: ClipLibrary, heroId: number) {
+  const clip = library.clips.find((clip) => clip && /^(weapon_)?run_n$/.test(clip.name));
+  const run = clip && createPose(library.bones.length);
+  if (!run) return;
+  const point = (name: string) => {
+    const at = new THREE.Vector3();
+    for (let bone = library.bones.indexOf(name); bone >= 0; bone = library.parents[bone]) {
+      at.multiply(new THREE.Vector3().fromArray(run.scale, bone * 3)).applyQuaternion(new THREE.Quaternion().fromArray(run.rotation, bone * 4))
+        .add(new THREE.Vector3().fromArray(run.position, bone * 3));
+    }
+    return at;
+  };
+  for (const side of ['L', 'R']) {
+    if (!library.bones.includes(`leg_${side}_IKTARGET`) || !library.bones.includes(`ankle_${side}`)) continue;
+    for (const phase of [0, 0.3, 0.6]) {
+      sampleClip(library, clip, phase, run);
+      const gap = point(`leg_${side}_IKTARGET`).distanceTo(point(`ankle_${side}`));
+      assert.ok(gap < 0.2, `${heroId} runs with a foot ${gap}m from where the game wants it`);
+    }
+  }
+}
+
+/** Every hero has to answer to each kind of action with the clips the game has for it. */
+async function checkDeeds(scene: THREE.Object3D, clips: THREE.AnimationClip[], runner: HeroTrack) {
+  const moves = new Uint16Array(32);
+  const hero = { ...runner, moves, motion: new Float32Array(128), health: new Uint16Array(32).fill(100) };
+  const library = await readClips(hero.heroId);
+  const act = heroAnimator(scene, clips, hero, 1 / 32, library);
+  const stand: HeroPose = { sample: 8, seconds: 0.25, pitch: 0, turn: 0, sinceShot: Infinity, sinceCast: Infinity, ability: '', sinceDeath: Infinity };
+  const melee = { tick: 0, start: 0, lunge: 0.3, strike: 0.5, end: 1.2, light: false };
+  const deeds: [string, Partial<HeroPose>, number?][] = [
+    ['looks up', { pitch: -40 }], ['turns its aim', { turn: 60 }], ['shoots', { sinceShot: 0.08 }],
+    ['reloads', { reloadPhase: 0.4, reloadCycle: 0.4 }, RELOAD], ['parries', {}, PARRY],
+    ['punches', { melee: { ...melee, light: true } }], ['winds up', { melee }],
+    ['strikes', { seconds: 0.65, melee }], ['casts', { sinceCast: 0.1, ability: 'unknown' }],
+  ];
+  const joints: THREE.Bone[] = [];
+  scene.traverse((node) => { if (node instanceof THREE.Bone) joints.push(node); });
+  const spelling = new Map(joints.map(({ name }) => [name.toLowerCase(), name]));
+  for (const bone of library.bones) {
+    const name = spelling.get(bone.toLowerCase()) ?? bone;
+    assert.ok(library.bones.includes(name), `${hero.heroId} moves ${bone}, but the model calls it ${name}`);
+  }
+  checkReach(library, hero.heroId);
+  const places = joints.map(() => new THREE.Vector3());
+  const turns = joints.map(() => new THREE.Quaternion());
+  const place = new THREE.Vector3();
+  const hips = new THREE.Vector3();
+  const turn = new THREE.Quaternion();
+  const size = new THREE.Vector3();
+  for (const [deed, change, state = 0] of deeds) {
+    moves.fill(ON_GROUND);
+    act(stand);
+    scene.updateMatrixWorld(true);
+    joints.forEach((joint, i) => joint.matrixWorld.decompose(places[i], turns[i], size));
+    moves.fill(ON_GROUND | state);
+    act({ ...stand, ...change });
+    scene.updateMatrixWorld(true);
+    scene.getObjectByName('pelvis')!.getWorldPosition(hips);
+    let moved = 0;
+    joints.forEach((joint, i) => {
+      joint.matrixWorld.decompose(place, turn, size);
+      if (/^((spine|arm|hand|leg|ankle)_|head$)/.test(joint.name)) assert.ok(place.distanceTo(hips) < 3, `${hero.heroId} ${deed} with a loose ${joint.name}`);
+      moved = Math.max(moved, place.distanceTo(places[i]), turn.angleTo(turns[i]));
+    });
+    assert.ok(moved > 0.02, `${hero.heroId} ${deed} without moving`);
+  }
+}
+
+async function fallOf(heroId: number, scene: THREE.Object3D) {
+  const data = JSON.parse(await readFile(new URL(`../ragdolls/${heroId}.json`, directory), 'utf8'));
+  const fall = createFall(scene, data);
+  assert.ok(fall, `hero ${heroId} lacks a bone of its ragdoll`);
+  return { fall, bones: data.parts.map(({ bone }: { bone: string }) => scene.getObjectByName(bone)!) as THREE.Object3D[] };
+}
+
 export async function checkModels(runner: HeroTrack) {
   await checkThrow(runner);
   await checkMoves(runner);
   checkCloth(await model(4));
   await checkZipline(runner);
-  const reference = await model(REFERENCE_RIG);
   let loops = 0;
   let cycles = 0;
-  let opaque = 0;
+  const uniforms = heroUniforms(new THREE.Vector3(1, 0, 0));
   let falls = 0;
   let attached = 0;
-  let recoils = 0;
-  let mechanisms = 0;
-  let grips = 0;
+  let acting = 0;
   const files = (await readdir(directory)).filter((name) => /^\d+\.glb$/.test(name));
   assert.ok(files.length);
   const motion = new Float32Array(4);
@@ -239,6 +324,7 @@ export async function checkModels(runner: HeroTrack) {
       if (name === 'pelvis.quaternion') assert.ok(Math.abs(values.at(-1)!) > 0.99, `${file} lands on its side`);
     }
     const { scene, animations } = gltf;
+    assert.ok(weaponMuzzle(scene, hero.heroId), `${file} fires from nowhere`);
     scene.updateMatrixWorld(true);
     const dress = scene.getObjectByName('geistghost_4');
     if (file === '4.glb') assert.ok(dress instanceof THREE.SkinnedMesh);
@@ -284,6 +370,12 @@ export async function checkModels(runner: HeroTrack) {
         }
         mixer.stopAllAction();
       }
+      const { position: shown } = dress.geometry.attributes;
+      const rest = sharedGeometry!.attributes.position;
+      const moved = () => panel.filter((i) => position.fromBufferAttribute(shown, i).distanceTo(top.fromBufferAttribute(rest, i)) > 1e-6).length;
+      assert.ok(moved());
+      collide(0, true);
+      assert.equal(moved(), 0, 'distant cloth keeps no fold of its last solved pose');
     }
     scene.traverse((part) => {
       if (!(part instanceof THREE.Mesh)) return;
@@ -297,23 +389,16 @@ export async function checkModels(runner: HeroTrack) {
         }
       }
       const material = part.material as THREE.MeshStandardMaterial;
-      const blend = material.transparent;
-      const opacity = material.opacity;
-      prepareHeroMaterial(material, part.name);
-      if (blend || material.alphaTest) assert.equal(material.opacity, opacity);
-      else {
-        if (!opacity) opaque++;
-        assert.equal(material.opacity, 1, `${file} invisible ${part.name}`);
-        assert.equal(material.blending, THREE.NoBlending);
+      const [drawn] = heroLayers(material, part.geometry, uniforms);
+      if (!material.transparent) {
+        if (!material.alphaTest) assert.equal(drawn.uniforms.opacity.value, 1, `${file} invisible ${part.name}`);
+        assert.equal(drawn.blending, THREE.NoBlending);
       }
     });
     const pelvis = scene.getObjectByName('pelvis');
     const head = scene.getObjectByName('head');
     assert.ok(pelvis, file);
-    const clips = sharedClips(scene, animations, reference);
-    for (const native of animations) assert.ok(clips.includes(native), 'keep authored clips');
-    const shared = clips.slice(animations.length);
-    const animate = heroAnimator(scene, clips, hero, 1 / 32);
+    const animate = heroAnimator(scene, animations, hero, 1 / 32);
     if (['6.glb', '10.glb', '52.glb', '80.glb', '85.glb'].includes(file)) {
       const parts: [THREE.SkinnedMesh, number][] = [];
       scene.traverse((part) => {
@@ -337,12 +422,32 @@ export async function checkModels(runner: HeroTrack) {
       animate(pose);
       collide?.(0);
     }
-    if (shared.some((clip) => clip.name === 'death' || clip.name === 'settle')) {
-      animate({ ...pose, sinceDeath: 1 });
-      assert.ok(pelvis.getWorldPosition(position).y < 0.55, file);
-      assert.ok(head && head.getWorldPosition(top).y > 0 && top.y < 0.9, file);
-      falls++;
-    }
+    animate(pose);
+    const ground = new THREE.Group();
+    ground.rotation.x = -Math.PI / 2;
+    const place = new THREE.Group().add(toSource(scene, 1));
+    ground.add(place);
+    const { fall, bones } = await fallOf(hero.heroId, scene);
+    const origin = new THREE.Vector3();
+    const heights = (seconds: number) => {
+      fall.lie(seconds, place, origin);
+      return bones.map((bone) => bone.getWorldPosition(position).y * 0.0254);
+    };
+    ground.updateMatrixWorld(true);
+    const stood = bones.map((bone) => bone.getWorldPosition(position).y * 0.0254);
+    place.position.x = -10;
+    fall.hold();
+    place.position.x = 0;
+    fall.drop(false, origin, null, 0);
+    heights(0).forEach((height, i) => assert.ok(Math.abs(height - stood[i]) < 0.005, `${file} ${bones[i].name} jumps as the body falls`));
+    const lying = heights(4);
+    const hips = pelvis.getWorldPosition(position).y * 0.0254;
+    const skull = head ? head.getWorldPosition(top).y * 0.0254 : hips;
+    // The hips of large and round bodies stay higher up, with the head on the ground below them.
+    assert.ok(hips < 0.55 || skull < hips, file);
+    assert.ok(skull > 0 && skull < 0.9, file);
+    assert.ok(Math.min(...lying) > -0.1, `${file} sinks into the ground`);
+    falls++;
     const weapons: [THREE.SkinnedMesh, number[]][] = [];
     scene.traverse((mesh) => {
       if (!(mesh instanceof THREE.SkinnedMesh)) return;
@@ -355,31 +460,28 @@ export async function checkModels(runner: HeroTrack) {
     const right = scene.getObjectByName('hand_R');
     const left = scene.getObjectByName('hand_L') ?? right;
     if (right && left && weapons.length) {
-      motion.fill(0);
-      for (const sinceDeath of [0.06, 0.2, 2.99, 0.2]) {
-        animate({ ...pose, seconds: 0, sinceDeath, sinceShot: Infinity });
-        scene.updateMatrixWorld(true);
-        const a = right.getWorldPosition(new THREE.Vector3());
-        const b = left.getWorldPosition(new THREE.Vector3());
+      for (const sinceDeath of [0.06, 0.2, 4.99, 0.2]) {
+        fall.lie(sinceDeath, place, origin);
+        ground.updateMatrixWorld(true);
+        const a = right.getWorldPosition(new THREE.Vector3()).multiplyScalar(0.0254);
+        const b = left.getWorldPosition(new THREE.Vector3()).multiplyScalar(0.0254);
         let gap = Infinity;
+        let peak = 0;
         for (const [mesh, vertices] of weapons) {
           for (const i of vertices) {
-            mesh.localToWorld(mesh.getVertexPosition(i, position));
+            mesh.localToWorld(mesh.getVertexPosition(i, position)).multiplyScalar(0.0254);
             gap = Math.min(gap, position.distanceTo(a), position.distanceTo(b));
+            peak = Math.max(peak, position.y);
           }
         }
-        assert.ok(gap < 0.3, `${file} weapon ${gap}m from both hands at ${sinceDeath}s`);
+        // Most guns fall on their own, along with the hands at first.
+        assert.ok(gap < 0.3 || peak < 0.5, `${file} weapon ${gap}m from both hands and ${peak}m up at ${sinceDeath}s`);
       }
       attached++;
     }
-    if (shared.some((clip) => clip.name === 'shoot')) {
-      const arm = scene.getObjectByName('arm_upper_R')!;
-      animate({ ...pose, sinceShot: Infinity });
-      const rest = arm.quaternion.clone();
-      animate({ ...pose, sinceShot: 0.09 });
-      assert.ok(rest.angleTo(arm.quaternion) > 0.01, file);
-      recoils++;
-    }
+    fall.rise();
+    scene.removeFromParent();
+    scene.updateMatrixWorld(true);
     const ankles = ['ankle_L', 'ankle_R'].map((name) => scene.getObjectByName(name)!);
     const feet = ankles.map(() => new THREE.Vector3());
     const lastFeet = ankles.map(() => new THREE.Vector3());
@@ -411,22 +513,9 @@ export async function checkModels(runner: HeroTrack) {
         assert.ok(travel.x * motion[2] > 0 && (d % 2 === 0 || travel.z * motion[1] > 0), `${file} steps the wrong way, direction ${step}`);
       }
     }
-    const weapon = createWeaponMotion(scene);
-    if (weapon) {
-      mechanisms++;
-      hero.moves[0] = ON_GROUND | RELOAD;
-      motion[2] = 0;
-      for (const speed of [0, 300]) {
-        motion[1] = speed;
-        animate({ ...pose, sinceShot: Infinity, reloadPhase: 0.56, reloadCycle: 1.56 });
-        if (weapon.contact(position)) {
-          const hand = scene.getObjectByName('hand_L')!;
-          assert.ok(hand.getWorldPosition(top).distanceTo(position) < 0.01, `${file} reload grip at speed ${speed}`);
-          if (!speed) grips++;
-        }
-      }
-      hero.moves[0] = ON_GROUND;
-      animate(pose);
+    if (!UNRELEASED.includes(hero.heroId)) {
+      await checkDeeds(scene, animations, hero);
+      acting++;
     }
     for (const clip of animations) {
       if (/^(run_.*|sprint|idle|zipline)$/.test(clip.name)) {
@@ -448,7 +537,7 @@ export async function checkModels(runner: HeroTrack) {
       if (!clip.duration || (clip.name !== 'slide' && clip.name !== 'air')) continue;
       const end = prepareClip(clip).duration;
       const length = Math.ceil(end * 32) + 2;
-      const action = heroAnimator(scene, clips, {
+      const action = heroAnimator(scene, animations, {
         ...hero, motion: new Float32Array(length * 4), health: new Uint16Array(length).fill(100),
         moves: new Uint16Array(length).fill(clip.name === 'air' ? 0 : SLIDE),
       }, 1 / 32);
@@ -478,29 +567,15 @@ export async function checkModels(runner: HeroTrack) {
   }
   assert.ok(attached > 0);
   console.log(`${attached} weapon meshes checked through falls and rewind`);
-  assert.ok(grips > 0);
-  console.log(`${mechanisms} weapon mechanisms, ${grips} reload grips checked standing and running`);
-  console.log(`${opaque} zero-alpha opaque materials restored`);
+  console.log(`${acting} heroes checked aiming, shooting, reloading, parrying, striking and casting`);
   console.log(`${cycles} stride, idle and zipline loops checked`);
   console.log(`${loops} air and slide loop transitions checked`);
-  console.log(`${files.length} hero rigs checked in eight directions, ${falls} shared falls, ${recoils} shared recoils`);
+  console.log(`${files.length} hero rigs checked in eight directions, ${falls} falls`);
 }
 
-const castChecks: Record<string, [string, string, number]> = {
-  citadel_ability_tengu_airlift: ['airlift', 'wing_0_L', 0.75],
-  citadel_ability_rocket_barrage: ['barrage', 'rocketPackDoor_0', 0.75],
-  ability_familiar_ability01: ['naptime', 'head', 0.8],
-  ability_priest_weaponswap: ['swap', 'arm_upper_L', 0.1],
-  ability_werewolf_transformation: ['transform', 'arm_upper_R', 0.16],
-  ability_werewolf_frenzy: ['frenzy', 'arm_upper_R', 0.14],
-  ability_doorman_hotel: ['hotel', 'arm_upper_L', 0.7],
-};
-
 export async function checkSeeks(replay: Replay) {
-  const referenceRig = await model(REFERENCE_RIG);
   let count = 0;
   let changes = 0;
-  const signatures = new Map<string, number>();
   let quick = 0;
   let charged = 0;
   let canceled = 0;
@@ -518,17 +593,16 @@ export async function checkSeeks(replay: Replay) {
     const equip = createEquipment(scene);
     const variants: THREE.Mesh[] = [];
     scene.traverse((node) => {
-      if (node instanceof THREE.Mesh && node.visible && meshGroupBit(node.name)) variants.push(node);
+      if (node instanceof THREE.Mesh && node.userData.groups) variants.push(node);
     });
-    const ammo = variants.filter((part) => part.name.startsWith('ratkingammo_')).map((part) => meshGroupBit(part.name));
+    const ammo = variants.filter((part) => part.name.startsWith('ratkingammo_')).map((part) => BigInt(part.userData.groups));
     if (ammo.length && hero.meshGroups?.length) {
       for (const { tick, mask } of hero.meshGroups) {
         assert.equal(ammo.filter((bit) => bit & mask).length, 1, `tick ${tick} should show one ammunition variant`);
       }
       console.log(`  ${hero.meshGroups.length} equipment changes checked against ${ammo.length} ammunition variants`);
     }
-    const clips = sharedClips(scene, animations, referenceRig);
-    const animate = heroAnimator(scene, clips, hero, replay.ticksPerSample / replay.tickRate);
+    const animate = heroAnimator(scene, animations, hero, replay.ticksPerSample / replay.tickRate, await readClips(hero.heroId), replay.topologies);
     const hand = scene.getObjectByName('hand_R');
     const grip = scene.getObjectByName('weaponHand_R');
     const palm = scene.getObjectByName('attachHand_L');
@@ -539,6 +613,19 @@ export async function checkSeeks(replay: Replay) {
     const balloon = scene.getObjectByName('balloon_top');
     const jar = scene.getObjectByName('jar_root');
     const door = scene.getObjectByName('door_scale');
+    /** How often the hero held a prop. Its clips let go now and then, such as to reach for a zipline. */
+    const held = new Map<string, [number, number]>();
+    const hold = (prop: string, holds: boolean) => {
+      const count = held.get(prop) ?? held.set(prop, [0, 0]).get(prop)!;
+      count[Number(holds)]++;
+    };
+    const gap = (a: THREE.Object3D, b: THREE.Object3D) => a.getWorldPosition(new THREE.Vector3()).distanceTo(b.getWorldPosition(new THREE.Vector3()));
+    const fingers = scene.getObjectsByProperty('isBone', true).filter(({ name }) => /^(hand|finger_middle_0)_[LR]$/.test(name));
+    const cable = () => {
+      const [forward, left, up] = hero.ziplineOffset!;
+      const anchor = new THREE.Vector3(left, up, forward).multiplyScalar(0.0254);
+      return Math.min(...fingers.map((finger) => finger.getWorldPosition(new THREE.Vector3()).distanceTo(anchor)));
+    };
     const bones: THREE.Bone[] = [];
     scene.traverse((node) => { if (node instanceof THREE.Bone) bones.push(node); });
     assert.ok(bones.length);
@@ -553,29 +640,17 @@ export async function checkSeeks(replay: Replay) {
     };
     const check = (tick: number) => {
       seek(tick);
-      if (hero.heroId === 86 && hand && grip && timeline.state.health) {
-        const gap = hand.getWorldPosition(new THREE.Vector3()).distanceTo(grip.getWorldPosition(new THREE.Vector3()));
-        assert.ok(gap < 0.001, `tick ${tick} weapon lost its grip`);
-      }
-      if (palm && (jar || door) && timeline.state.health) {
+      if (timeline.state.health) {
         const mask = timeline.pose.meshMask ?? 0n;
-        const prop = jar ?? door!;
-        const active = !!(mask & (jar ? 2n : 6n));
-        if (active) {
-          const gap = palm.getWorldPosition(new THREE.Vector3()).distanceTo(prop.getWorldPosition(new THREE.Vector3()));
-          assert.ok(gap < (jar ? 0.001 : 0.3), `tick ${tick} detached equipment`);
-        }
+        const palmAt = palm?.getWorldPosition(new THREE.Vector3());
+        if (hero.heroId === 86 && hand && grip) hold('brush', gap(hand, grip) < 0.03);
+        if (palmAt && jar && (mask & 2n)) hold('jar', gap(palm!, jar) < 0.03);
+        if (palmAt && balloon && (mask & 2n)) hold('balloon', balloon.getWorldPosition(new THREE.Vector3()).y - palmAt.y > 0.5);
+        if (palmAt && bow && timeline.pose.alternateForm) hold('crossbow', Math.min(gap(hand!, bow), gap(palm!, bow)) < 0.6);
+        if (gun && mount && !timeline.pose.alternateForm) assert.ok(gap(gun, mount) < 0.001, `tick ${tick} gun separated from its mount`);
+        if (door && (mask & 2n)) hold('reload door', door.getWorldScale(new THREE.Vector3()).x > 0.5);
       }
-      if (balloon && palm && timeline.state.health && ((timeline.pose.meshMask ?? 0n) & 2n)) {
-        assert.ok(balloon.getWorldPosition(new THREE.Vector3()).y - palm.getWorldPosition(new THREE.Vector3()).y > 0.5,
-          `tick ${tick} balloon below the hand`);
-      }
-      if (bow && gun && mount) {
-        const held = timeline.pose.alternateForm ? bow : gun;
-        const gap = held.getWorldPosition(new THREE.Vector3()).distanceTo(mount.getWorldPosition(new THREE.Vector3()));
-        assert.ok(gap < 0.001, `tick ${tick} weapon separated from its mount`);
-      }
-      if (rifle) assert.equal(rifle.visible, !timeline.pose.alternateForm, `tick ${tick} wrong rifle visibility`);
+      if (rifle && timeline.state.health) assert.equal(timeline.pose.body, timeline.pose.alternateForm ? 'werewolf_transform' : undefined, `tick ${tick} wrong body`);
       const gear = variants.map((part) => part.visible);
       bones.forEach((bone, i) => reference[i].copy(bone.matrixWorld));
       seek(tick > replay.tickRate ? 0 : Math.min(replay.tickRate, (replay.sampleCount - 1) * replay.ticksPerSample));
@@ -588,6 +663,24 @@ export async function checkSeeks(replay: Replay) {
       });
       count++;
     };
+    const muzzle = weaponMuzzle(scene, hero.heroId);
+    if (hand && muzzle?.name.startsWith('muzzle')) {
+      const shots = replay.shots.filter((shot) => shot.hero === index);
+      const errors: number[] = [];
+      for (let i = 0; i < shots.length; i += Math.ceil(shots.length / 100)) {
+        seek(shots[i].tick + replay.ticksPerSample);
+        const { x, z } = muzzle.getWorldPosition(new THREE.Vector3()).sub(hand.getWorldPosition(new THREE.Vector3()));
+        // Too short to tell the direction of the barrel by.
+        if (!timeline.state.health || Math.hypot(x, z) < 0.15) continue;
+        const yaw = THREE.MathUtils.radToDeg(Math.atan2(x, z)) - timeline.pose.turn;
+        errors.push(Math.abs(THREE.MathUtils.euclideanModulo(yaw + 180, 360) - 180));
+      }
+      if (errors.length > 20) {
+        const error = errors.sort((a, b) => a - b)[errors.length >> 1];
+        assert.ok(error < 30, `${hero.hero} fires ${error.toFixed()} degrees off to the side`);
+        console.log(`  ${hero.hero}'s gun within ${error.toFixed()} degrees of the view in half of ${errors.length} shots`);
+      }
+    }
     for (const start of hero.airJumps ?? []) {
       assert.ok(hero.health[start] && !(hero.moves[start] & (ON_GROUND | ZIPLINE)), 'air jump must begin in flight');
       check(start * replay.ticksPerSample + 0.08 * replay.tickRate);
@@ -608,20 +701,6 @@ export async function checkSeeks(replay: Replay) {
     for (const cast of replay.casts) {
       if (cast.hero !== index || cast.ability.startsWith('upgrade_')) continue;
       check(Math.min(cast.tick + replay.tickRate * 0.1, (replay.sampleCount - 1) * replay.ticksPerSample));
-      const target = castChecks[cast.ability];
-      if (!target) continue;
-      const [kind, name, delay] = target;
-      assert.equal(castMotion(cast.ability), kind);
-      const bone = scene.getObjectByName(name);
-      if (!bone || animations.some((clip) => clip.name === cast.ability)) continue;
-      const at = cast.tick + delay * replay.tickRate;
-      seek(at);
-      if (timeline.pose.ability !== cast.ability || !timeline.state.health) continue;
-      const rotation = bone.quaternion.clone();
-      animate({ ...timeline.pose, ability: '', sinceCast: Infinity });
-      assert.ok(rotation.angleTo(bone.quaternion) > 0.01, `${cast.ability} has no effect on ${name} at ${at}`);
-      check(at);
-      signatures.set(kind, (signatures.get(kind) ?? 0) + 1);
     }
     for (let i = 1; i < replay.sampleCount - 1; i += 113) {
       if (hero.health[i]) check((i + 0.25) * replay.ticksPerSample);
@@ -637,22 +716,23 @@ export async function checkSeeks(replay: Replay) {
       if (hero.health[i] && (started & ZIPLINE)) {
         if (replay.matchId === '147726071' && hero.heroId === 67 && i * replay.ticksPerSample === 884) {
           assert.ok(hero.ziplineApproaches?.some(({ start, end }) => start * replay.ticksPerSample === 844 && end * replay.ticksPerSample === 884));
-          const [forward, left, up] = hero.ziplineOffset!;
-          const anchor = new THREE.Vector3(left, up, forward).multiplyScalar(0.0254);
-          const finger = scene.getObjectByName('finger_middle_0_L')!;
-          for (const tick of [872, 880, 884, 886, 888, 890, 900, 884]) {
+          for (const tick of [872, 880, 884, 886, 888, 889, 890, 900, 886]) {
             check(tick);
-            if (tick >= 884 && tick < 890) {
-              assert.ok(finger.getWorldPosition(new THREE.Vector3()).distanceTo(anchor) < 0.001, 'lost short ride at ' + tick);
-            }
+            if (tick > 884 && tick < 890) assert.ok(cable() < 0.15, 'lost short ride at ' + tick);
           }
         }
         const tick = i * replay.ticksPerSample;
-        if (hero.ziplineApproaches?.some((ride) => ride.end === i) && clips.some((clip) => clip.name === 'zipline')) {
-          assert.ok(seek(tick) > 0.999, 'incomplete zipline pose on attachment at ' + tick);
+        const settled = i + Math.ceil(replay.tickRate / 16 / replay.ticksPerSample);
+        if (hero.ziplineApproaches?.some((ride) => ride.end === i) && hero.moves[settled] & ZIPLINE && animations.some((clip) => clip.name === 'zipline')) {
+          assert.ok(seek(settled * replay.ticksPerSample) > 0.999, 'incomplete zipline pose after attachment at ' + tick);
         }
         check(tick);
         check(Math.min(i + 6, replay.sampleCount - 1) * replay.ticksPerSample);
+        const aboard = i + Math.round(replay.tickRate / replay.ticksPerSample);
+        if (!HANDS_FREE.includes(hero.heroId) && hero.moves.subarray(i, aboard + 1).every((state) => state & ZIPLINE)) {
+          seek(aboard * replay.ticksPerSample);
+          assert.ok(cable() < 0.3, `${hero.hero} rides ${cable()}m from the cable at ${tick}`);
+        }
         rides++;
       }
       if (hero.health[i] && (started & (MELEE_WINDUP | MELEE_LUNGE | MELEE))) {
@@ -683,8 +763,12 @@ export async function checkSeeks(replay: Replay) {
         check(Math.min(at + replay.tickRate / 2, (replay.sampleCount - 1) * replay.ticksPerSample));
       }
     }
+    for (const [prop, [open, holds]] of held) {
+      // The balloon and the door only come out during a clip.
+      assert.ok(holds > (/balloon|door/.test(prop) ? 0.25 : 0.9) * (open + holds), `${hero.hero} holds the ${prop} in ${holds} of ${open + holds} poses`);
+      console.log(`  ${prop} in place in ${holds} of ${open + holds} poses`);
+    }
   }
-  console.log('  verified cast poses', JSON.stringify(Object.fromEntries(signatures)));
   console.log(`${quick} quick strikes, ${charged} charged strikes, ${canceled} canceled windups, ${replay.hits.filter((h) => h.melee).length} melee hits`);
   console.log(`${jumps} double jumps, ${rides} zipline mounts and ${slides} slides checked on rewind`);
   console.log(`${rounds} mid-reload round transitions checked on rewind`);

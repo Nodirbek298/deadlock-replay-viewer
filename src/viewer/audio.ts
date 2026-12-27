@@ -1,6 +1,5 @@
 import { abilityId } from '../replay/ability.ts';
 import type { Playback } from '../replay/playback.ts';
-import { isPulseLaunch } from '../replay/pulseGrenade.ts';
 import { sampleHero } from '../replay/sample.ts';
 import type { HeroState } from '../replay/sample.ts';
 import { firstAtOrAfter } from '../replay/timeline.ts';
@@ -52,7 +51,7 @@ export function replaySounds(replay: Replay, selected: number, from: number, tic
   }
 
   eachEvent(replay.shots, from, tick, shot => {
-    if (isPulseLaunch(shot)) return;
+    if (shot.effect) return;
     const rate = 0.84 + ((shot.weapon ?? 0) % 13) * 0.025 + (shot.tick % 7) * 0.01;
     if (selected >= 0 && shot.hero === selected) return add('shot', 0.78, rate);
     nearby('nearby', shot, 1800, shot.hero < 0 ? 0.19 : 0.39, rate);

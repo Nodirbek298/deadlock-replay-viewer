@@ -7,7 +7,7 @@ import { abilityId, abilityIndex } from '../src/replay/ability.ts';
 import { deademParser, recordCooldown } from '../src/replay/deadem.ts';
 import { findFights } from '../src/replay/fights.ts';
 import { Playback } from '../src/replay/playback.ts';
-import { firstAtOrAfter, heroTimeline, lastAtOrBefore, trooperAttacks } from '../src/replay/timeline.ts';
+import { firstAtOrAfter, heroTimeline, lastAtOrBefore } from '../src/replay/timeline.ts';
 import { zoomAt } from '../src/replay/zoom.ts';
 import { formatClock, sampleHero } from '../src/replay/sample.ts';
 import type { HeroState } from '../src/replay/sample.ts';
@@ -16,51 +16,66 @@ import type { Cooldown, HeroTrack, Replay } from '../src/replay/types.ts';
 import { recordedStride } from '../src/replay/stride.ts';
 import { createLocomotion, strideOffsets } from '../src/animation/locomotion.ts';
 import { heroAnimator } from '../src/animation/animator.ts';
-import { castMotion, createGestures } from '../src/animation/combat.ts';
-import { applyLight } from '../src/viewer/lighting.ts';
-import { mapMeshes, orbitCutaway, prepareMapMesh } from '../src/viewer/map.ts';
+import { applyLight, coverage, thin } from '../src/viewer/lighting.ts';
+import { mapMeshes, orbitCutaway, packMapMesh, prepareMapMesh } from '../src/viewer/map.ts';
 import { createWalls } from '../src/viewer/walls.ts';
-import { createEquipment, meshGroupBit } from '../src/viewer/equipment.ts';
 import { footContacts, grounded } from '../src/viewer/heroModel.ts';
-import { damageTaken, damageTimeline, reduction } from '../src/viewer/damage.ts';
-import { createHits } from '../src/viewer/hits.ts';
-import { createShots, matchImpacts } from '../src/viewer/shots.ts';
-import { checkLightning, checkLightningEffects } from './lightningCheck.ts';
+import { damageCounters, damageReport, damageTimeline, reduction, sumShares } from '../src/viewer/damage.ts';
+import { flightAt, flightsOf, matchHits } from '../src/viewer/bullets.ts';
+import { createShots } from '../src/viewer/shots.ts';
+import { checkLightning } from './lightningCheck.ts';
+import { checkParts } from './partsCheck.ts';
+import { checkSight } from './sightCheck.ts';
 import { checkWarps } from './warpCheck.ts';
+import { checkBones } from './boneCheck.ts';
+import { checkBullets, weapons } from './bulletCheck.ts';
 import { checkShots } from './shotCheck.ts';
+import { checkFalls } from './fallCheck.ts';
 import { checkFlights } from './flightCheck.ts';
 import { checkAbsorption } from './absorptionCheck.ts';
 import { checkAudio } from './audioCheck.ts';
 import { checkRecording } from './recordingCheck.ts';
+import { checkRecipes, checkRecorded } from './recipeCheck.ts';
 import { checkCharges } from './chargeCheck.ts';
 import { checkCombatData, checkUltimate } from './combatDataCheck.ts';
 import { checkIcons, checkReplayIcons } from './iconCheck.ts';
 import { checkHits } from './hitCheck.ts';
 import { checkParticles, checkLifetime } from './particleCheck.ts';
-import { checkTroopers } from './trooperCheck.ts';
+import { checkTasks, testLibrary } from './taskCheck.ts';
+import { checkFigures, checkUnits } from './unitCheck.ts';
+import { checkMapDraw } from './mapDrawCheck.ts';
+import { checkMapLoad } from './mapLoadCheck.ts';
+import { checkTextures } from './textureCheck.ts';
 import { checkLocomotion } from './locomotionCheck.ts';
+import { checkMapMaterials } from './mapMaterialCheck.ts';
 import { checkMuzzles } from './muzzleCheck.ts';
 import { checkSnow } from './snowCheck.ts';
+import { checkGrade } from './gradeCheck.ts';
 import { checkShoulder } from './shoulderCheck.ts';
 import { checkCamps, checkMinimap } from './minimapCheck.ts';
 import { checkCamera } from './cameraCheck.ts';
 import { checkDashTrails } from './dashTrailsCheck.ts';
 import { switchPlayer } from '../src/replay/spectator.ts';
-import { stackNameplates } from '../src/viewer/vitals.ts';
+import { isLowHealth } from '../src/viewer/vitals.ts';
 import { checkTransport } from './transportCheck.ts';
 import { checkBeamWidth, checkZiplines } from './ziplineCheck.ts';
 import { checkStamina } from './staminaCheck.ts';
 import { checkDelayedHits } from './delayedHitCheck.ts';
-import { checkModifierVisuals } from './modifierVisualCheck.ts';
 import { checkTransactions } from './transactionCheck.ts';
 import { checkModifiers } from './modifierCheck.ts';
 import { checkObjectives } from './objectiveCheck.ts';
 import { checkPulses, checkPulseEffects } from './pulseCheck.ts';
 import { checkPickups } from './pickupCheck.ts';
+import { checkEffects, checkEffectStream } from './effectCheck.ts';
+import { checkBodies } from './bodyCheck.ts';
+import { checkEffectsPlay } from './effectPlayCheck.ts';
+import { checkPlates } from './plateCheck.ts';
 import { checkAssets } from './assetCheck.ts';
 import { checkFieldCache, compareFieldReads } from './fieldCheck.ts';
 import { checkUpgrades } from './upgradeCheck.ts';
 import { checkKillData } from './killDataCheck.ts';
+import { checkHeroes } from './heroCheck.ts';
+import { checkPlayerData, checkPlayerState } from './playerDataCheck.ts';
 import { checkHeroStats, checkInvestment } from './heroStatsCheck.ts';
 import { checkAirJumps } from './airJumpCheck.ts';
 import { checkDashTiming } from './dashTimingCheck.ts';
@@ -69,31 +84,44 @@ import { checkModels, checkSeeks } from './poses.ts';
 function surface(name: string) {
   const material = new THREE.MeshStandardMaterial({ name });
   const geometry = new THREE.PlaneGeometry(128, 128);
-  geometry.setAttribute('color', new THREE.Float32BufferAttribute([1, 1, 1, 0.5, 0.25, 0, 0, 0, 0, 1, 1, 1], 3));
+  geometry.setAttribute('color', new THREE.Float32BufferAttribute([1, 1, 1, 0.5, 0.25, 0, 0, 0, 0, 2, 1, 1], 3));
   return new THREE.Mesh(geometry, material);
 }
 const focus = new THREE.Vector2();
 const shader = { uniforms: {} as Record<string, THREE.IUniform>, vertexShader: THREE.ShaderLib.standard.vertexShader, fragmentShader: THREE.ShaderLib.standard.fragmentShader };
-const shoulder = new THREE.Vector2();
-const cutaway = orbitCutaway(focus, shoulder);
+const hole = { value: 0 };
+const cutaway = orbitCutaway(focus, undefined, undefined, hole);
 cutaway(shader);
 assert.ok(shader.fragmentShader.includes('#include <clipping_planes_fragment>'));
 assert.ok(shader.fragmentShader.includes('vViewPosition.z < orbitFocus.x'));
-assert.equal(shader.uniforms.shoulderCut.value, shoulder);
-assert.ok(shader.fragmentShader.includes('vViewPosition.z < shoulderCut.x'));
+assert.equal(shader.uniforms.holeDepth, hole);
 focus.set(320, 75);
 assert.equal(shader.uniforms.orbitFocus.value, focus, 'camera changes update the map without recompiling');
-const bridge = surface('stone');
-const shrine = surface('shrine_sapphire_book_cover');
-const base = new THREE.Group().add(shrine);
-base.position.y = 7900;
-const map = new THREE.Group().add(surface('shrine_amber_main'), surface('shrine_sapphire_book_cover'), bridge, base);
-assert.deepEqual(mapMeshes(map), [bridge, shrine]);
-assert.deepEqual(map.children, [bridge, base]);
+
+const stone = surface('stone');
+assert.ok(shader.fragmentShader.includes(coverage('kept')), 'walls thin out smoothly, not in a pattern of holes');
+let rest = 0;
+stone.onAfterRender = () => { rest++; };
+thin(stone, () => hole.value > 0);
+const draw = (depth: number) => {
+  hole.value = depth;
+  const { onBeforeRender, onAfterRender, material } = stone;
+  (onBeforeRender as () => void)();
+  const during = material.alphaToCoverage;
+  (onAfterRender as () => void)();
+  return [during, material.alphaToCoverage];
+};
+assert.deepEqual([draw(60), draw(0)], [[true, false], [false, false]], 'and only while they are drawn, so that they keep their shaders and shadows');
+assert.equal(rest, 2, 'a map surface still draws the rest of its stretches');
+const map = new THREE.Group().add(surface('voting_machine_npr'), stone);
+assert.deepEqual(mapMeshes(map), [stone]);
+assert.deepEqual(map.children, [stone]);
+
 const lit = { uniforms: {} as Record<string, THREE.IUniform>, vertexShader: THREE.ShaderLib.standard.vertexShader, fragmentShader: THREE.ShaderLib.standard.fragmentShader };
 applyLight(lit);
-assert.ok(lit.uniforms.bakedLight && lit.fragmentShader.includes('reflectedLight.indirectDiffuse ='), 'the baked light replaces the ambient light');
-assert.notEqual(orbitCutaway(focus, shoulder, new THREE.DataTexture()).cacheKey(), cutaway.cacheKey(), 'snowy streets need their own sampler layout');
+assert.ok(lit.uniforms.lightColor && lit.fragmentShader.includes('reflectedLight.indirectDiffuse ='), 'the baked light replaces the ambient light');
+assert.ok(lit.uniforms.lightmap && lit.vertexShader.includes('vLight = _light;'), 'walls and streets take theirs from the lightmap');
+assert.notEqual(orbitCutaway(focus, new THREE.DataTexture()).cacheKey(), cutaway.cacheKey(), 'snowy streets need their own sampler layout');
 const beamMesh = surface('shrine_sapphire_light_beams');
 Object.assign(beamMesh.material, { transparent: true, depthWrite: false, userData: { additive: true, tintedGlow: true } });
 prepareMapMesh(beamMesh);
@@ -107,11 +135,31 @@ assert.equal(createWalls(surface('stone'))(rayOrigin, down, 12), 4);
 const leaves = surface('park_tree_leaves_01');
 leaves.material.alphaTest = 0.5;
 assert.equal(createWalls(leaves)(rayOrigin, down, 12), 12, 'leaf cards do not obstruct the camera');
-const { normal, position } = beamMesh.geometry.attributes as Record<string, THREE.BufferAttribute>;
-for (const attribute of [normal, position]) attribute.onUploadCallback();
-assert.ok(!normal.array.length && position.array.length, 'the walls still need the positions after an upload');
+beamMesh.geometry.rotateX(0.7).translate(300, -200, 50);
+const before = beamMesh.geometry.clone().attributes;
+packMapMesh(beamMesh);
+const { spot, position, uv: placed, color: paint } = beamMesh.geometry.attributes as Record<string, THREE.BufferAttribute>;
+const { spotGrid, uvGrid, paintLow, paintRange } = beamMesh.material.userData.uniforms;
+const near = (actual: number, expected: number, step: number, what: string) => assert.ok(Math.abs(actual - expected) <= step, `${what}: ${actual} for ${expected}`);
+const corner = new THREE.Vector3();
+for (let i = 0; i < position.count; i++) {
+  corner.fromBufferAttribute(position, i).multiplyScalar(spotGrid.value.w).add(spotGrid.value);
+  const code = spot.array[i * 4 + 3], [s, t] = [code % 256 / 127 - 1, (code >> 8) / 127 - 1], facing = new THREE.Vector3(1 - Math.abs(s) - Math.abs(t), s, t).normalize();
+  for (let k = 0; k < 3; k++) {
+    near(corner.getComponent(k), before.position.getComponent(i, k), 0.002, 'a vertex stays in its place');
+    near(facing.getComponent(k), before.normal.getComponent(i, k), 0.006, 'and faces the same way');
+  }
+  for (let k = 0; k < 2; k++) near(placed.getComponent(i, k) * uvGrid.value.z + uvGrid.value.getComponent(k), before.uv.getComponent(i, k), 1e-5, 'its texture');
+  for (let k = 0; k < 4; k++) {
+    near(paint.getComponent(i, k) * paintRange.value + paintLow.value.getComponent(k), k < 3 ? before.color.getComponent(i, k) : 0, paintRange.value / 500, 'paint above 1 stays bright and glows nowhere by itself');
+  }
+}
+position.onUploadCallback();
+assert.ok(!position.array.length, 'only the graphics card keeps them');
+checkMapMaterials();
 console.log('map materials ok');
 await checkAssets();
+await checkHeroes();
 checkFieldCache();
 
 const state = {} as HeroState;
@@ -146,8 +194,8 @@ const synthetic: Replay = {
   projectiles: [],
 };
 
-for (const speed of [0.25, 0.5, 1, 2, 4, 8]) {
-  const player = new Playback(synthetic);
+for (const speed of [0.25, 0.5, 1, 1.5, 2, 4, 8, 16]) {
+  const player = new Playback({ ...synthetic, sampleCount: 6 });
   player.toggle();
   player.advance(100, speed);
   assert.equal(player.advance(115.625, speed), speed);
@@ -222,23 +270,7 @@ const equipment = heroTimeline({ ...synthetic, heroes: [{ ...hero, meshGroups: [
 ] }] }, 0);
 for (const tick of [0, 4, 8, 6, 0]) {
   equipment.update(tick);
-  assert.equal(equipment.pose.meshPhase, tick === 6 ? 0.5 : 0);
-  const mask = equipment.pose.meshMask!;
-  const full = tick < 4 || tick >= 8;
-  assert.equal(!!(mask & meshGroupBit('ratkingammo_full')), full);
-  assert.equal(!!(mask & meshGroupBit('ratkingammo_17')), !full);
-  assert.equal(mask & meshGroupBit('ratkingratking_banner_model_1'), 0n);
-}
-assert.equal(meshGroupBit('ratkingrattyguard_g_model'), 1n << 38n);
-
-const variants = new THREE.Group();
-const items = ['mcginnisturret_carry', 'mcginnishealing_canister_1', 'mcginnishealing_canister_2', 'mcginnisgun',
-  'chessmasterchessmaster_hero_picker_1', 'punkgoatpunkgoat_head_jitter01', 'punkgoatpunkgoat_bat_jitter'].map((name) => Object.assign(new THREE.Mesh(), { name }));
-variants.add(...items);
-const equip = createEquipment(variants);
-for (const mask of [undefined, 43n, 51n, 75n, 43n, 51n, undefined]) {
-  equip({ ...equipment.pose, meshMask: mask, sinceDeath: Infinity });
-  assert.deepEqual(items.map((item) => item.visible), [mask === 51n, mask === 75n, mask === 75n, true, false, false, false]);
+  assert.equal(equipment.pose.meshMask, tick < 4 || tick >= 8 ? 183240753217n : 183240753409n);
 }
 checkLocomotion();
 const viewHero = { ...hero, view: Float32Array.of(350, 356, 90, 20, 4, 62, 50, 45, 90, 0, 0, 0) };
@@ -255,31 +287,19 @@ assert.equal(zoomAt(scope, 104, 64), 0);
 assert.ok(zoomAt(scope, 100, 64) < 0);
 assert.equal(zoomAt(scope, 64, 64), 0);
 checkSnow();
-checkShoulder();
+checkGrade();
+await checkShoulder();
+await checkFalls();
 checkMinimap();
 checkBeamWidth();
 checkCamera();
 checkDashTiming();
 checkAirJumps();
+checkPlayerState();
 checkHeroStats();
 checkTransport();
-const plates = [60, 63, 210].map((x) => ({ x, bottom: 120, width: 70, height: 20, center: { y: 1 } }));
-stackNameplates(plates);
-assert.deepEqual(plates.map((box) => box.bottom), [120, 98, 120], 'separate overlapping nameplates');
-plates[1].x = 140;
-plates[1].bottom = 120;
-stackNameplates(plates);
-assert.ok(plates.every((box) => box.center.y === 1), 'restore the head anchor after separation');
-for (const box of plates) box.bottom = 26;
-plates[1].x = 60;
-stackNameplates(plates, [{ top: 0, bottom: 40, left: 0, right: 160 } as DOMRect]);
-assert.deepEqual(plates.map((box) => box.bottom), [84, 62, 26], 'move a crowded stack below the roster');
-stackNameplates(plates, [], [{ top: 58, bottom: 100, left: 0, right: 160 } as DOMRect]);
-assert.deepEqual(plates.map((box) => box.bottom), [56, 34, 26], 'keep both labels above the timers');
-const targetBar = { x: 244, bottom: 135, width: 117, height: 25 };
-stackNameplates([targetBar], [{ top: 0, bottom: 108, left: 0, right: 600 } as DOMRect],
-  [{ top: 117, bottom: 139, left: 170, right: 211 } as DOMRect]);
-assert.ok(targetBar.x - targetBar.width / 2 > 211, 'a narrow gap beside health must not hide the target portrait');
+assert.deepEqual([[0, 700], [140, 700], [141, 700], [205, 2050], [287, 2050], [288, 2050], [300, 3000]]
+  .map(([health, maxHealth]) => isLowHealth({ health, maxHealth })), [false, true, false, true, true, false, true]);
 const lineup = [{ ...hero, team: 0, slot: 1 }, { ...hero, team: 1, slot: 0 }, { ...hero, team: 0, slot: 0 }];
 assert.equal(switchPlayer(lineup, -1, 'next'), 2);
 assert.equal(switchPlayer(lineup, 2, 'previous'), 0);
@@ -288,7 +308,11 @@ assert.equal(switchPlayer(lineup, 0, 'team'), 1, 'short roster falls back to its
 assert.equal(switchPlayer(lineup, 1, 'team'), 2);
 assert.equal(switchPlayer(lineup, 1, 'next'), 1, 'a lone player stays selected');
 checkDashTrails();
-await checkTroopers();
+await checkUnits();
+checkMapDraw();
+checkBones();
+await checkMapLoad();
+await checkTextures();
 const timeline = heroTimeline({ ...synthetic, casts: events }, 0);
 assert.equal(timeline.update(4), events[1], 'the label shows the latest use');
 assert.equal(timeline.pose.ability, 'dash', 'an item does not interrupt the cast');
@@ -303,8 +327,6 @@ assert.deepEqual(timeline.pose, forward);
 timeline.update(0);
 assert.equal(timeline.pose.ability, '');
 assert.equal(timeline.pose.sinceCast, Infinity);
-assert.equal(castMotion('unknown_ability'), 'generic');
-assert.equal(castMotion('citadel_ability_tier2boss_rocket_barrage'), 'generic');
 const form = heroTimeline({ ...synthetic, heroes: [{ ...hero, alternateForm: [
   { tick: 2, active: true }, { tick: 8, active: false },
 ] }] }, 0);
@@ -312,14 +334,16 @@ for (const tick of [0, 2, 5, 8, 5, 1]) {
   form.update(tick);
   assert.equal(form.pose.alternateForm, tick >= 2 && tick < 8);
 }
+const changed = heroTimeline({ ...synthetic, heroes: [{ ...hero, bodies: [{ tick: 2, body: 'wolf' }, { tick: 12, body: undefined }] }] }, 0);
+for (const tick of [1, 7.5, 12, 7.5]) {
+  changed.update(tick);
+  assert.equal(changed.pose.body, tick === 7.5 ? 'wolf' : undefined, 'heroes die in their own body');
+}
 const barrage = 'citadel_ability_rocket_barrage';
 const salvo = heroTimeline({ ...synthetic, casts: [{ tick: 0, hero: 0, ability: barrage }],
   projectiles: [1, 2, 20].map((start) => ({ start, team: hero.team, ability: barrage, radius: 5, pos: new Float32Array(3) })),
 }, 0);
-salvo.update(0);
-assert.equal(salvo.pose.sinceRocket, Infinity);
 salvo.update(5);
-assert.equal(salvo.pose.sinceRocket, 1 / 64);
 assert.equal(salvo.pose.channelSeconds, 2 * synthetic.ticksPerSample / 64);
 const charged = heroTimeline({
   ...synthetic,
@@ -412,7 +436,7 @@ console.log('fights ok');
 const timers: Record<number, Cooldown[]> = {};
 const abilityFields = { m_nSubclassID: 123, m_flCooldownStart: 50, m_flCooldownEnd: 55,
   m_flChargeRechargeStart: 50, m_flChargeRechargeEnd: 65, m_iRemainingCharges: 1 };
-const abilityEntity = { getField: (key: keyof typeof abilityFields) => abilityFields[key] } as Entity;
+const abilityEntity = { class: { name: 'Ability' }, getField: (key: keyof typeof abilityFields) => abilityFields[key] } as Entity;
 recordCooldown(timers, abilityEntity, 0, 50, 1 / 64);
 recordCooldown(timers, abilityEntity, 2, 50 + 2 / 64, 1 / 64);
 assert.deepEqual(timers[123], [{ tick: 0, ready: 320, duration: 320 }], 'only store timer changes');
@@ -467,10 +491,11 @@ const run = new THREE.AnimationClip('run_n', 1, [
 const left = new THREE.AnimationClip('run_w', 1, [
   new THREE.VectorKeyframeTrack('pelvis.position', [0], [0.2, 1.4, 0]),
 ]);
-const recoil = new THREE.AnimationClip('shoot', 0.3, [
-  new THREE.VectorKeyframeTrack('spine_1.position', [0], [0, 0, 0]),
-  new THREE.QuaternionKeyframeTrack('spine_1.quaternion', [0], [0, 0, 0, 1]),
-]);
+const upper = testLibrary([
+  ['aim_weapon_idle', 1, true, { spine_1: [[0, 1], [[0, -1.5, 0], [0, 1.5, 0]]] }],
+  ['aim_weapon_idle_down', 1, true, { spine_1: [[0], [[1.5, 0, 0]]] }],
+  ['shoot_idle', 0.3, true, { spine_1: [[0, 1], [[-0.2, 0, 0], [0, 0, 0]]] }],
+], ['pelvis', 'spine_1']);
 const runner = {
   ...hero,
   health: new Uint16Array(16).fill(100),
@@ -489,25 +514,25 @@ assert.equal(offsets[6], offsets[5]);
 assert.equal(offsets[7], offsets[6]);
 assert.ok(Math.abs(offsets[15] + 15 / 32 - cyclic.stridePhase[15] / 65536) < 0.001);
 console.log('stride decoding ok');
+checkRecipes();
 
-const animate = heroAnimator(rig, [run, left, recoil], runner, 1 / 32);
+const animate = heroAnimator(rig, [run, left], runner, 1 / 32, upper);
 const pose = { sample: 7, seconds: 7 / 32, pitch: 16, turn: 10, sinceShot: 0.02, sinceCast: Infinity, ability: '', sinceDeath: Infinity };
 animate(pose);
 assert.ok(pelvis.position.distanceTo(new THREE.Vector3(0, 1.4, 0)) < 1e-5, 'Y up, no accumulated root travel');
 assert.ok(Math.abs(spine.position.y - 0.3) < 1e-6, 'additive recoil preserves bone length');
 const aimed = spine.quaternion.clone();
+assert.ok(aimed.angleTo(new THREE.Quaternion()) > 0.1, 'aim up from the hips');
 let previousX = pelvis.position.x;
 for (let frame = 14; frame < 30; frame++) {
   animate({ ...pose, sample: frame / 2, seconds: frame / 64, sinceShot: Infinity });
   assert.ok(Math.abs(pelvis.position.x - previousX) < 0.025, 'interrupted turn stays continuous');
   previousX = pelvis.position.x;
 }
-animate({ ...pose, sinceDeath: 1 });
-assert.ok(rig.rotation.x < -1, 'fall when there is no death clip');
 animate(pose);
-assert.ok(Math.abs(rig.rotation.x) < 1e-6 && aimed.angleTo(spine.quaternion) < 1e-5, 'rewind restores aim');
+assert.ok(aimed.equals(spine.quaternion), 'rewind restores aim');
 animate(pose);
-assert.ok(aimed.angleTo(spine.quaternion) < 1e-5, 'no drift on pause');
+assert.ok(aimed.equals(spine.quaternion), 'no drift on pause');
 const slide = new THREE.AnimationClip('slide', 1, [
   new THREE.VectorKeyframeTrack('pelvis.position', [0, 1], [0, 0.3, 0, 0, 1.3, 0]),
 ]);
@@ -541,83 +566,8 @@ heel.position.y = toe.position.y = 0.6;
 contact({ sample: 0, sinceDeath: Infinity });
 assert.equal(shadow.visible, false, 'hide contact while the foot is raised');
 
-const windup = { ...runner, moves: new Uint16Array(16).fill(ON_GROUND | WINDUP) };
-windup.moves.fill(ON_GROUND | CHANNEL, 7);
-const cast = new THREE.AnimationClip('cast', 1, [
-  new THREE.VectorKeyframeTrack('spine_1.position', [0, 1], [0, 0.3, 0, 0, 1.3, 0]),
-]);
-const weaponCast = heroAnimator(rig, [run, cast], runner, 1 / 32);
-for (const sinceCast of [0.1, 0.6]) {
-  weaponCast({ ...pose, sinceCast, ability: 'citadel_ability_chrono_kinetic_carbine' });
-  assert.ok(Math.abs(spine.position.y - 0.3) < 1e-6, 'weapon casts keep aim through the full cast clip');
-}
-const useAbility = heroAnimator(rig, [run, cast], windup, 1 / 32);
-useAbility({ ...pose, sample: 6, seconds: 6 / 32 });
-const prepared = spine.position.y;
-assert.ok(prepared > 0.3, 'windup is visible before the release event');
-useAbility({ ...pose, sample: 15, seconds: 15 / 32, sinceCast: 2, ability: 'beam' });
-assert.ok(spine.position.y > prepared, 'a long channel outlasts the original release clip');
-const arm = new THREE.Bone();
-const elbow = new THREE.Bone();
-const hand = new THREE.Bone();
-arm.name = 'arm_upper_R';
-elbow.name = 'arm_lower_R';
-hand.name = 'hand_R';
-elbow.position.set(0, -0.4, 0);
-hand.position.set(0, -0.35, 0);
-arm.add(elbow);
-elbow.add(hand);
-const gestures = createGestures(new THREE.Group().add(arm));
-const tip = new THREE.Vector3();
-gestures.apply(castMotion('citadel_ability_storm_cloud'), { ...pose, sinceCast: 4, channelSeconds: 7 });
-assert.ok(hand.getWorldPosition(tip).y > 0.4, 'arms stay up through a sustained cast');
-gestures.restore();
-gestures.apply(castMotion('ability_artist_tether'), { ...pose, sinceCast: 1, channelSeconds: 2 });
-assert.ok(hand.getWorldPosition(tip).z > 0.65, 'tether reaches forward');
-gestures.restore();
-assert.ok(arm.quaternion.equals(new THREE.Quaternion()) && elbow.quaternion.equals(new THREE.Quaternion()));
-const freeArm = arm.clone();
-const freeHand = freeArm.children[0].children[0];
-freeArm.name = 'arm_upper_L';
-freeArm.children[0].name = 'arm_lower_L';
-freeHand.name = 'hand_L';
-const finger = new THREE.Bone();
-finger.name = 'finger_index_1_L';
-finger.position.x = 0.04;
-freeHand.add(finger);
-const strike = createGestures(new THREE.Group().add(freeArm));
-strike.apply('generic', pose, { punch: 1, extension: 0, guard: 0 });
-const ready = freeHand.getWorldPosition(tip).z;
-strike.restore();
-strike.apply('generic', pose, { punch: 1, extension: 1, guard: 0 });
-assert.ok(freeHand.getWorldPosition(tip).z > ready + 0.25, 'the hand drives forward at the strike');
-assert.ok(finger.rotation.z > 1, 'the fist closes');
-strike.restore();
-assert.ok(finger.quaternion.equals(new THREE.Quaternion()));
-assert.equal(freeHand.position.length(), 0.35);
-strike.apply('generic', { ...pose, reloadPhase: 0.2 }, undefined, 1);
-const lowered = freeHand.getWorldPosition(tip).y;
-strike.restore();
-strike.apply('generic', { ...pose, reloadPhase: 0.65 }, undefined, 1);
-assert.ok(freeHand.getWorldPosition(tip).y > lowered + 0.2, 'reload brings the hand back up');
-strike.restore();
-strike.apply('generic', pose, { punch: 0, extension: 0, guard: 1 });
-assert.ok(freeHand.getWorldPosition(tip).x < 0, 'parry brings the arm across the body');
-strike.restore();
-const cylinder = new THREE.Bone();
-cylinder.name = 'cylinder';
-const revolver = createGestures(new THREE.Group().add(cylinder));
-revolver.apply('generic', { ...pose, reloadPhase: 0.5, reloadCycle: 1.4 }, undefined, 1);
-assert.ok(Math.abs(cylinder.rotation.x - Math.PI / 3) < 0.001);
-revolver.restore();
-assert.ok(cylinder.quaternion.equals(new THREE.Quaternion()));
-const fighting = createLocomotion(runner, 1 / 32, new Map());
-const swing = { tick: 0, start: 0, lunge: 0.16, strike: 0.28, end: 0.6, light: false };
-const released = fighting({ ...pose, seconds: 0.32, melee: swing }, 0);
-const interrupted = fighting({ ...pose, seconds: 0.32, melee: { ...swing, strike: Infinity } }, 0);
-assert.equal(released.extension, 1);
-assert.equal(interrupted.extension, 0);
 console.log('animation ok');
+checkTasks();
 
 const names = abilityIndex(['SYNTH_PLASMA_FLUX', 'ability_bookworm_knightcharge', 'upgrade_containment',
   'citadel_ability_tier2boss_rocket_barrage', 'ability_item_pickup_effects']);
@@ -632,50 +582,68 @@ const world = new THREE.Group();
 const actors = [0, 1].map(() => ({ group: new THREE.Group(), model: null }));
 actors[1].group.position.set(100, 0, 0);
 checkHits();
+checkBullets();
+checkPlates();
 checkDelayedHits();
+checkEffects();
+checkBodies();
 checkLifetime();
 checkAudio();
-checkRecording();
+await checkRecording();
 checkUltimate();
 await checkIcons();
+await checkSight();
+checkParts();
 const hit = { tick: 2, attacker: 1, victim: 0, damage: 18 };
-const report = damageTaken({ ...synthetic, heroes: [{ ...hero, health: Uint16Array.of(100, 50, 0, 100) }, hero], incoming: [
+const fight = { ...synthetic, heroes: [{ ...hero, health: Uint16Array.of(100, 50, 0, 100) }, hero], incoming: [
   { tick: 2, attacker: -1, victim: 0, damage: 3, kind: 'Trooper' },
   { tick: 3, attacker: -1, victim: 0, damage: 6, kind: 'Medic trooper' },
   { tick: 4, attacker: 1, victim: 0, damage: 7, preDamage: 14, kind: 'Gun damage' },
   { tick: 5, attacker: 0, victim: 1, damage: 80, kind: 'Gun damage' },
   { tick: 7, attacker: 1, victim: 0, damage: 5, kind: 'Gun damage' },
-  { tick: 7, attacker: 1, victim: 0, damage: 4, kind: 'Ability', ability: 'blast' },
+  { tick: 7, attacker: 1, victim: 0, damage: 4, kind: 'Ability', ability: 'blast', type: 'spirit' },
+  { tick: 14, attacker: 1, victim: 0, damage: 0, preDamage: 7, kind: 'Gun damage' },
 ], absorptions: [
   { ...hit, tick: 9, amount: 23.75, damage: 0 },
   { ...hit, tick: 10, amount: 4.5, damage: 0 },
   { ...hit, tick: 11, victim: 1, amount: 200, damage: 0 },
-  { ...hit, tick: 12, amount: 7, damage: 0 },
-] }, 0);
+  { ...hit, tick: 14, amount: 7, damage: 0 },
+] } satisfies Replay;
+const report = damageReport(fight, 0);
 const taken = (...args: Parameters<typeof report>) => report(...args).rows;
-assert.equal(report(7, 'previous').recent, 25, 'the health bar uses this life regardless of the panel filter');
-assert.equal(report(12).recent, 0, 'respawn clears recent damage');
+const counters = damageCounters(fight.incoming.filter(({ victim, damage }) => victim === 0 && damage > 0), synthetic.tickRate);
+const counted = (tick: number) => counters(tick).map(({ source, total }) => [source, total]);
+assert.deepEqual([1, 4, 7].map(counted), [[], [[1, 7], ['Medic trooper', 6], ['Trooper', 3]], [[1, 16], ['Medic trooper', 6], ['Trooper', 3]]]);
+assert.deepEqual(counted(131), [[1, 16]], 'a source leaves the count two seconds after its last hit');
 assert.equal(report(8).absorbed, 0);
 assert.equal(report(9).absorbed, 23.75);
-assert.equal(report(12).absorbed, 7);
-assert.equal(report(12, 'previous').absorbed, 28.25);
-assert.equal(report(12, 'match').absorbed, 35.25);
-assert.equal(report(10 + 30 * synthetic.tickRate, 'recent').absorbed, 11.5);
-assert.equal(report(9, 'recent').absorbed, 23.75);
+assert.equal(report(14).absorbed, 7);
+assert.equal(report(13).absorbed, 28.25);
+assert.equal(report(14, 600).absorbed, 35.25);
+assert.equal(report(10 + 30 * synthetic.tickRate, 30).absorbed, 11.5);
+assert.equal(report(9, 30).absorbed, 23.75);
 assert.deepEqual(taken(1), []);
 assert.equal(taken(4).length, 3);
-assert.equal(reduction(taken(4)[0]), 50);
-assert.equal(reduction(taken(7)[0]), 0, 'incomplete pre-damage history cannot give a percentage');
+assert.equal(reduction(taken(4)[0].damage, taken(4)[0].preDamage), 50);
+assert.deepEqual([[97, 100], [96, 100], [105, 100], [0, 7], [0, 0]].map(([damage, before]) => reduction(damage, before)),
+  [0, 4, -5, 100, 0], 'the game leaves out changes of 3% and less');
+assert.equal(reduction(taken(7)[0].damage, taken(7)[0].preDamage), 0, 'incomplete pre-damage history cannot give a percentage');
 assert.deepEqual(taken(8).map((r) => [r.kind, r.count, r.damage]), [
   ['Gun damage', 2, 12], ['Medic trooper', 1, 6], ['Ability', 1, 4], ['Trooper', 1, 3],
 ]);
+assert.deepEqual(sumShares(taken(8)), { weapon: { damage: 21, before: NaN }, spirit: { damage: 4, before: NaN }, pure: 0 });
 assert.equal(taken(9), taken(11), 'preserve last life until respawn');
-assert.deepEqual(taken(12), [], 'new life');
-assert.deepEqual(taken(8, 'previous'), [], 'first life has no preceding life');
-assert.equal(taken(12, 'previous')[0].damage, 12, 'previous life ends before respawn');
-assert.equal(taken(12, 'match').length, 4);
-assert.deepEqual(taken(8 + 30 * synthetic.tickRate, 'recent'), [], 'recent window expires');
-assert.equal(taken(7, 'recent')[0].damage, 12, 'recent window rewinds');
+assert.equal(taken(9), taken(13), 'preserve last life until the next one takes a hit');
+assert.deepEqual(taken(14).map((r) => [r.kind, r.count, r.damage, r.preDamage]), [['Gun damage', 1, 0, 7]],
+  'a hit that shields took whole starts the new life');
+assert.deepEqual([7, 8, 13, 14].map(tick => report(tick).ended), [false, true, true, false]);
+assert.equal(report(13, 0, false, true).ended, false, 'the full report runs on after death');
+assert.equal(damageReport({ ...fight, incoming: fight.incoming.slice(0, -1) }, 0)(40 * synthetic.tickRate, 30).rows.length, 4,
+  'periods count back from the death');
+assert.equal(taken(14, 600).length, 4);
+assert.deepEqual(taken(15 + 30 * synthetic.tickRate, 30), [], 'recent window expires');
+assert.equal(taken(7, 30)[0].damage, 12, 'recent window rewinds');
+assert.deepEqual(taken(7, 0, true).map((r) => [r.kind, r.victim, r.damage]), [['Gun damage', 1, 80]], 'damage dealt');
 assert.equal(taken(7)[0].damage, 12, 'rewind and aggregate same-tick hits');
 const damageAt = damageTimeline({ ...synthetic, heroes: [hero, hero], hits: [
   hit, { ...hit, tick: 4, damage: 7 }, { ...hit, tick: 8, damage: 40 },
@@ -688,129 +656,38 @@ assert.deepEqual(damageAt(8).map((n) => [n.amount, n.anchor.x]), [[40, 5000], [2
 assert.equal(damageAt(66).length, 1, 'expired totals cannot shrink into a later partial sum');
 assert.equal(damageAt(72).length, 0);
 assert.equal(damageAt(3)[0].amount, 18, 'rewind rebuilds the exact partial sum');
-const beam = { tick: 0, attacker: 0, victim: 1, damage: 5, beam: 'drain' as const };
-const links = createHits({ ...synthetic, heroes: [hero, hero], hits: [beam, { ...beam, tick: 4 }] }, world, actors, () => '#fff');
-const lines = (world.children[0] as THREE.Mesh).geometry as THREE.InstancedBufferGeometry;
-links.update(1, 52);
-const segments = lines.instanceCount;
-assert.ok(segments > 1);
-links.update(5, 52);
-assert.equal(lines.instanceCount, segments, 'damage pulses share a beam');
-links.update(60, 52);
-assert.equal(lines.instanceCount, 0, 'expired beams disappear');
-links.update(5, 52);
-assert.equal(lines.instanceCount, segments, 'rewind restores the beam');
 
-const contactWorld = new THREE.Group();
 const meleeReplay = { ...synthetic, heroes: [hero, hero], hits: [{ tick: 4, attacker: 0, victim: 1, damage: 50, melee: true }] };
 const stagger = heroTimeline(meleeReplay, 1);
 stagger.update(6);
 assert.equal(stagger.pose.sinceMeleeHit, 2 / 64);
 stagger.update(2);
 assert.equal(stagger.pose.sinceMeleeHit, Infinity);
-const impacts = createHits(meleeReplay, contactWorld, actors, () => '#fff');
-const contactSparks = (contactWorld.children[0] as THREE.Mesh).geometry as THREE.InstancedBufferGeometry;
-impacts.update(5, 52);
-assert.ok(contactSparks.instanceCount > 1, 'melee contact emits a burst');
-const point = contactSparks.getAttribute('instanceEnd').getX(0);
-impacts.update(20, 52);
-assert.equal(contactSparks.instanceCount, 0);
-impacts.update(5, 52);
-assert.equal(contactSparks.getAttribute('instanceEnd').getX(0), point);
 const fx = new THREE.Group();
 const shots = createShots({
   ...synthetic,
-  shots: [{ tick: 0, hero: 0, team: 0, weapon: 1, x: 0, y: 0, z: 0, pitch: 0, yaw: 0 }],
-  hits: [{ ...beam, impact: { weapon: 2, x: 500, y: 100, z: 0 } }],
   projectiles: [{ team: 0, start: 0, radius: 7, ability: 'ability_artist_homingbrush',
     pos: Float32Array.of(0, 0, 0, 0, 100, 0, 100, 100, 0) }],
 }, fx, () => '#fff');
-shots.update(1);
 const paths = (fx.children[0] as THREE.Mesh).geometry as THREE.InstancedBufferGeometry;
-assert.equal(paths.getAttribute('instanceEnd').getY(0), 0, 'unrelated damage cannot steer a shot');
 shots.update(8);
 assert.ok(paths.instanceCount > 1, 'curved trails use the recorded path');
 assert.ok(paths.getAttribute('instanceEnd').array.every(Number.isFinite));
-const rangeWorld = new THREE.Group().rotateX(-Math.PI / 2);
 const barrier = surface('stone');
 barrier.position.z = -200;
 const trace = createWalls(barrier);
 const bullet = { ...synthetic, shots: [{ tick: 0, hero: 0, team: 0, weapon: 1, x: 0, y: 0, z: 0, pitch: 0, yaw: 90 }] };
-const unit = { team: 0, start: 0, handle: 7, pos: new Int16Array(8) };
-const fired = trooperAttacks({ ...bullet, shots: [{ ...bullet.shots[0], tick: 3, hero: -1, trooper: unit.handle }] });
-assert.equal(fired(unit, 4).sinceShot, 1 / bullet.tickRate);
-assert.equal(fired({ ...unit, handle: 8 }, 4).sinceShot, Infinity, 'stacked allies must not share recoil');
-assert.equal(fired({ ...unit, start: 10 }, 100).sinceShot, Infinity, 'a new life starts without recoil');
-assert.equal(fired(unit, 2).sinceShot, Infinity, 'rewind before firing');
-const barrel = new THREE.Object3D();
-barrel.position.set(15, 24, 8);
-const gun = { object: barrel, muzzle: barrel, rearExtent: 0, animate() {} };
-const blocked = createShots(bullet, rangeWorld, () => '#fff', [{ model: gun, group: rangeWorld, timeline }]);
-rangeWorld.add(barrel);
-const tracers = (rangeWorld.children[0] as THREE.Mesh).geometry as THREE.InstancedBufferGeometry;
-let tests = 0;
-blocked.setWalls((origin, direction, far) => {
-  tests++;
-  return trace(origin, direction, far);
-});
-blocked.update(2);
-assert.equal(tracers.getAttribute('instanceEnd').getY(0), 200, 'map hit in the rotated world');
-assert.ok(Math.abs(tracers.getAttribute('instanceEnd').getX(0)) < 0.001, 'the barrel does not redirect the hit');
-assert.equal(tracers.getAttribute('instanceStart').getX(0), 15);
-const flash = new THREE.Matrix4();
-(rangeWorld.children[1] as THREE.InstancedMesh).getMatrixAt(0, flash);
-assert.deepEqual(new THREE.Vector3().setFromMatrixPosition(flash), barrel.position);
-barrel.position.x = 20;
-blocked.update(1);
-assert.equal(tracers.getAttribute('instanceStart').getX(0), 20, 'the flash follows the animated weapon on rewind');
-barrel.visible = false;
-blocked.update(1);
-assert.equal(tracers.getAttribute('instanceStart').getX(0), 0, 'a culled weapon uses the demo origin');
-blocked.update(4);
-assert.ok(tracers.getAttribute('instanceStart').getY(0) > 0, 'the tracer tail catches up to the wall');
-blocked.update(5);
-assert.equal(tracers.instanceCount, 0);
-blocked.update(2);
-assert.equal(tests, 1, 'rewinding reuses the static hit');
-blocked.setWalls(null);
-blocked.update(2);
-assert.ok(tracers.getAttribute('instanceEnd').getY(0) > 200, 'unloading the map clears cached hits');
-const confirmed = createShots({ ...bullet, hits: [{ ...beam, impact: { weapon: 1, x: 0, y: 350, z: 0 } }] }, rangeWorld, () => '#fff');
-confirmed.setWalls(() => assert.fail('a confirmed hit determines its own range'));
-confirmed.update(3);
-const delayedHit = { tick: 20, attacker: 0, victim: 1, damage: 30, impact: { weapon: 1, x: 0, y: 1200, z: 0 } };
-const delayedReplay = { ...bullet, hits: [delayedHit] };
-const transit = new THREE.Group();
-const delayed = createShots(delayedReplay, transit, () => '#fff');
-delayed.setWalls(() => assert.fail('a unique delayed hit determines the endpoint'));
-const tracer = (transit.children[0] as THREE.Mesh).geometry as THREE.InstancedBufferGeometry;
-for (const [at, y] of [[10, 600], [20, 1200], [21, 1200], [10, 600]]) {
-  delayed.update(at);
-  assert.equal(tracer.instanceCount, 1);
-  assert.equal(tracer.getAttribute('instanceEnd').getY(0), y, 'the tracer arrives on the damage tick');
-}
-const closeHit = { ...delayedHit, impact: { ...delayedHit.impact, y: 12 } };
-assert.ok(!matchImpacts({ ...delayedReplay, hits: [closeHit] }).some(Boolean), 'nearby damage cannot claim a much earlier shot');
-const again = { ...bullet.shots[0], tick: 6 };
-assert.ok(!matchImpacts({ ...delayedReplay, shots: [...bullet.shots, again] }).some(Boolean), 'two possible shots');
-assert.ok(!matchImpacts({ ...delayedReplay, hits: [delayedHit, { ...delayedHit, tick: 23 }] }).some(Boolean), 'two possible hits');
-assert.ok(!matchImpacts({ ...delayedReplay, hits: [{ ...delayedHit, tick: 50 }] }).some(Boolean), 'stale shot');
-assert.ok(!matchImpacts({ ...delayedReplay, shots: [{ ...again, yaw: 60 }] }).some(Boolean), 'wrong direction');
+const local = (v: THREE.Vector3) => new THREE.Vector3(v.x, v.z, -v.y);
+const mapHit = (from: THREE.Vector3, way: THREE.Vector3, far: number) => trace(local(from), local(way), far);
+const [stopped] = flightsOf(bullet, 0, { speed: 6400 }, [], new THREE.Vector3(15, 24, 8), mapHit);
+const landed = flightAt(stopped, stopped.time, new THREE.Vector3());
+assert.ok(Math.abs(landed.y - 200) < 0.01 && Math.abs(landed.x) < 0.01, 'map hit in the rotated world, not redirected by the barrel');
+assert.ok(stopped.landings[0].normal.y < -0.99, 'the wall faces the bullet');
 const winds = new THREE.Group();
 const traveler = { ...pose, ability: 'mirage_teleport', sinceCast: 1, channelSeconds: 2 };
-const wind = createShots(synthetic, winds, () => '#fff', [{ model: null, group: new THREE.Group(), timeline: { pose: traveler } }]);
-const windTrails = (winds.children[0] as THREE.Mesh).geometry as THREE.InstancedBufferGeometry;
-wind.update(64);
-const gust = windTrails.getAttribute('instanceStart').getX(0);
-assert.ok(windTrails.instanceCount > 0);
-traveler.sinceCast = 2;
-wind.update(128);
-assert.equal(windTrails.instanceCount, 0, 'canceled travel does not keep playing');
-traveler.sinceCast = 1;
-wind.update(64);
-assert.equal(windTrails.getAttribute('instanceStart').getX(0), gust, 'travel effects rewind with the cast');
+createShots(synthetic, winds, () => '#fff', [{ model: null, group: new THREE.Group(), timeline: { pose: traveler } }]).update(64);
+assert.equal(((winds.children[0] as THREE.Mesh).geometry as THREE.InstancedBufferGeometry).instanceCount, 0, 'travel plays from its recorded effects');
 checkFlights();
-checkLightningEffects();
 checkPulseEffects();
 const portals = new THREE.Group();
 const crossing = createShots({ ...synthetic, projectiles: [
@@ -842,22 +719,26 @@ testShots.update(2);
 assert.ok(trails.instanceCount > 0, 'pickups have a flight path');
 testShots.update(7);
 assert.ok(!trails.instanceCount && instances.every((mesh) => !mesh.count), 'pickups end without an explosion');
+testShots.update(42);
+assert.ok(trails.instanceCount > 0, 'rockets have a flight path');
 testShots.update(49);
-assert.ok(trails.instanceCount > 0, 'rocket impact emits sparks');
+assert.ok(!trails.instanceCount && instances.every((mesh) => !mesh.count), 'the explosion plays from its recorded effect');
 const vertices = () => trails.getAttribute('instanceStart').array.slice(0, trails.instanceCount * 6);
-const sparks = vertices();
 testShots.update(82);
 assert.ok(trails.instanceCount > 6, 'lightning arcs extend beyond the trail');
+const arcs = vertices();
 testShots.update(109);
 assert.ok(!trails.instanceCount && instances.every((mesh) => !mesh.count), 'effects expire');
-testShots.update(49);
-assert.deepEqual(vertices(), sparks, 'rewind restores the same spark trajectories');
+testShots.update(82);
+assert.deepEqual(vertices(), arcs, 'rewind restores the same arcs');
 console.log('combat effects ok');
 
 const demoPath = process.argv[2];
 if (demoPath) {
   const started = performance.now();
   const replay = await compareFieldReads(async () => deademParser.parse(await openAsBlob(demoPath), () => {}));
+  // A cut demo keeps its match's id, but the numbers recorded for that match are of the whole of it.
+  if (replay.startTick !== undefined && replay.firstTick! > 1000) delete replay.matchId;
   const seconds = ((performance.now() - started) / 1000).toFixed(1);
 
   const { lastTick } = new Playback(replay);
@@ -884,9 +765,14 @@ if (demoPath) {
   console.log(`  ${phases} paired animation samples`);
   assert.ok(replay.sampleCount > 100);
   assert.equal(replay.ticksPerSample, 1, 'retain camera, combat and resource changes on every replay tick');
+  for (const { tick, hero, ability } of replay.casts) {
+    if (ability !== 'citadel_ability_tengu_stone_form') continue;
+    const view = replay.heroes[hero].camera?.back?.[0].find((op) => op.tick >= tick && !op.to);
+    assert.ok(view && view.tick - tick < 6 * replay.tickRate, 'the camera returns when Stone Form ends');
+  }
   assert.equal(replay.unitStride * replay.ticksPerSample, 1, 'retain lane trooper movement and health on every tick');
   if (replay.matchId === '149213230' || replay.matchId === '147726071') {
-    const [heroId, tick, health] = replay.matchId === '149213230' ? [86, 4559, 49] : [80, 25477, 26];
+    const [heroId, tick, health] = replay.matchId === '149213230' ? [86, 4556, 50] : [80, 25473, 26];
     const target = replay.heroes.findIndex(h => h.heroId === heroId);
     const life = heroTimeline(replay, target);
     for (const offset of [-1, -0.1, 0, 1, -1, 0]) {
@@ -909,7 +795,10 @@ if (demoPath) {
     assert.equal(h.souls.length, replay.sampleCount);
     if (h.balance) {
       assert.equal(h.balance.length, replay.sampleCount);
-      assert.ok(h.balance.every((amount, i) => amount <= h.souls[i]), 'spendable balance excludes purchases');
+      // The scoreboard's net worth trails the pawn by a few ticks, and stops while the player is away.
+      const behind = Math.floor(replay.tickRate / 5);
+      const away = h.connection?.[0]?.tick ?? Infinity;
+      assert.ok(h.balance.every((amount, i) => i >= away || h.souls.subarray(i, i + behind).some(worth => amount <= worth)), 'spendable balance excludes purchases');
     }
     if (h.unlocked) {
       assert.equal(h.unlocked.length, replay.sampleCount);
@@ -924,7 +813,9 @@ if (demoPath) {
   }
   for (const kill of replay.kills) {
     assert.ok(kill.tick <= lastTick + replay.ticksPerSample);
-    assert.ok(replay.heroes[kill.victim]);
+    const { health, connection } = replay.heroes[kill.victim];
+    assert.ok(!health[kill.tick], 'dead on the tick of the kill');
+    assert.ok(health[kill.tick - 1] || connection?.length, 'alive until the kill');
   }
   assert.ok(replay.objectives.length > 0);
   assert.ok(replay.objectives.every((o) => Number.isFinite(o.yaw)));
@@ -945,11 +836,11 @@ if (demoPath) {
   checkTransactions(replay);
   checkInvestment(replay);
   checkModifiers(replay);
-  checkModifierVisuals(replay);
   checkObjectives(replay);
   checkPickups(replay);
   checkStamina(replay);
   checkKillData(replay);
+  checkPlayerData(replay);
   checkUpgrades(replay);
   checkZiplines(replay);
   checkCombatData(replay);
@@ -960,6 +851,8 @@ if (demoPath) {
   checkPulses(replay);
   checkCharges(replay);
   checkParticles(replay);
+  checkEffectStream(replay);
+  await checkEffectsPlay(replay);
   const sounds = replay.movementSounds ?? [];
   assert.ok(sounds.every((event, i) => replay.heroes[event.hero] && (!i || event.tick >= sounds[i - 1].tick)));
   if (replay.matchId === '149213230') assert.equal(sounds.length, 937);
@@ -970,22 +863,21 @@ if (demoPath) {
   assert.equal(new Set(swings.map((s) => s.tick + ':' + s.handle)).size, swings.length);
   assert.ok(swings.every((s, i) => [s.x, s.y, s.z].every(Number.isFinite) && (!i || swings[i - 1].tick <= s.tick)));
   console.log(' ', sounds.length, 'movement sounds,', swings.length, 'trooper swings');
-  const endpoints = matchImpacts(replay);
+  const endpoints = matchHits(replay, weapons).map((matched) => matched?.[0]);
   const delayedCount = endpoints.filter((h, i) => h && h.tick - replay.shots[i].tick >= replay.ticksPerSample).length;
   assert.ok(endpoints.every((h, i) => !h || (h.attacker === replay.shots[i].hero && h.tick >= replay.shots[i].tick)));
   console.log(`  ${endpoints.filter(Boolean).length} bullet impacts matched, ${delayedCount} delayed by at least one sample`);
-  const fired = trooperAttacks(replay);
   const handles = new Set(replay.units.map((unit) => unit.handle));
   const soldiers = replay.shots.filter((shot) => shot.trooper !== undefined);
   assert.ok(soldiers.every((shot) => shot.hero < 0));
   const matched = soldiers.filter((shot) => handles.has(shot.trooper!)).length;
   console.log(`  ${matched}/${soldiers.length} trooper shots associated with a sampled unit`);
-  for (const unit of replay.units) assert.equal(fired(unit, unit.start * replay.unitStride * replay.ticksPerSample - 1).sinceShot, Infinity);
   assert.ok(replay.units.length > 100 && replay.units.every((u) => u.pos.length % 4 === 0 && u.pos.length > 0));
+  await checkFigures(replay);
   assert.ok(replay.projectiles.length > 10 && replay.projectiles.every((p) => p.pos.length % 3 === 0 && p.pos.every(Number.isFinite)));
   const uses = replay.casts.filter((c) => !c.ability.startsWith('upgrade_'));
-  const gestures = uses.filter((c) => castMotion(c.ability) !== 'generic');
-  console.log(`  ${gestures.length}/${uses.length} casts with classified motion, ${replay.hits.filter((h) => h.beam).length} beam hits, ${replay.projectiles.filter((p) => p.ability).length} identified projectiles`);
+  await checkRecorded(replay);
+  console.log(`  ${uses.length} casts, ${replay.hits.filter((h) => h.beam).length} beam hits, ${replay.projectiles.filter((p) => p.ability).length} identified projectiles`);
   console.log('replay ok');
   await checkSeeks(replay);
 } else {

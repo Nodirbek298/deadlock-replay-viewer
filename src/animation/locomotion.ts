@@ -1,28 +1,38 @@
 import * as THREE from 'three';
 
-import { CHANNEL, DASH, DUCKED, MANTLE, MELEE, ON_GROUND, PARRY, RELOAD, SLIDE, SPRINT, WINDUP, ZIPLINE } from '../replay/types.ts';
+import { DASH, DUCKED, MANTLE, MELEE, ON_GROUND, PARRY, RELOAD, SLIDE, SPRINT, ZIPLINE } from '../replay/types.ts';
 import type { HeroPose } from '../replay/timeline.ts';
 import type { HeroTrack } from '../replay/types.ts';
 import { add } from './clips.ts';
 
 // Units per second, from the spread of hero speeds in a match.
 const IDLE_BELOW = 60;
+// How long a turn, a change of speed or a raised hand takes to show.
 const FADE = 0.15;
 // The recorded clips are already one server tick in at the first flagged sample.
 const LEAD = 1 / 64;
-// The game blends out of a one-shot clip this long after its exit marker.
-const EXIT_FADE = 0.18;
+// The blends of the game's animation graph, in seconds.
+const LANDING = 0.05;
+const STEP_OFF = 0.5;
+const RECOVER = 0.2;
+const SLIDE_BLEND = 0.1;
+// A jump or an air dash gives way to the fall over the last of its clip. Out of a dash or off a zipline, a jump does so from the top.
+const FALL = 0.2;
+const TOP_FALL = 0.3;
+// When a mantle without a marker of its own gives way, by the height of its clip.
+const MANTLE_EXITS: Record<string, number> = { mantle_32: 0.4, mantle_64: 0.5, mantle_96: 0.6, mantle_128: 0.7 };
 // Rising faster than this, in units per second, is a jump and not a step off a ledge.
 const JUMP_RISE = 80;
 // How long the gun stays up after a dash, slide or reload before the relaxed sprint.
 const SPRINT_DELAY = 1.8;
 /** Marks the spare copy of a one-shot clip. */
-export const AGAIN = '_again';
+const AGAIN = '_again';
 const DIRECTIONS = ['n', 'nw', 'w', 'sw', 's', 'se', 'e', 'ne'];
 // The rear diagonals of these heroes are named the wrong way round: their planted feet move against the run.
 const REVERSED_DIAGONALS = new Set([20, 58]);
 // Mo & Krill, Ivy and Vyper have left and right swapped in the names of their crouched steps.
 const MIRRORED_CROUCH = new Set([18, 20, 58]);
+const GREY_TALON = 17;
 
 // Match repeated native phases gradually. A missing frame or a loop boundary must never reverse a stride.
 export function strideOffsets(hero: HeroTrack, duration: number, sampleSeconds: number) {
@@ -50,23 +60,119 @@ export function strideOffsets(hero: HeroTrack, duration: number, sampleSeconds: 
   return offsets;
 }
 
-interface Play {
-  action: THREE.AnimationAction;
-  /** Sample at which the clip was at zero. */
-  start: number;
-  /** Sample at which something else took over. */
-  end: number;
+// What poses the whole body in place of the hero's own movement.
+const AWAIT = 1;
+const REEL = 2;
+const RIDE = 3;
+const TUMBLE = 4;
+const GETUP = 8;
+const KNOCKED = { small: 5, medium: 6, large: 7 };
+/** The clip that opens each of them, the one that follows and the blend between the two in seconds. */
+const STAGES: { [stage: number]: { open: string[]; loop?: string[]; blend?: number } } = {
+  [AWAIT]: { open: ['zipline_await'] },
+  [REEL]: { open: ['zipline_reel'] },
+  [RIDE]: { open: ['zipline_start'], loop: ['zipline'], blend: 0.3 },
+  [TUMBLE]: { open: ['knockdown_air_start'], loop: ['knockdown_air', 'knockdown_medium'], blend: 0.1 },
+  [KNOCKED.small]: { open: ['knockdown_small', 'knockdown_medium_start'] },
+  [KNOCKED.medium]: { open: ['knockdown_medium_start'], loop: ['knockdown_medium'], blend: 0 },
+  [KNOCKED.large]: { open: ['knockdown_large_start'], loop: ['knockdown_large'], blend: 0.05 },
+  [GETUP]: { open: ['knockdown_large_getup'] },
+};
+const BOOST_BLEND = 0.3;
+// A boost cuts the opening of a ride short at its marker, more gently.
+const EARLY_BOOST_BLEND = 0.5;
+// A long knockdown ends with this many seconds of getting up.
+const GETUP_TIME = 1;
+// Landing from a tumble joins the clip on the ground this far in.
+const LANDED = 0.3;
+// The longest blend of all.
+const LONGEST = Math.max(EARLY_BOOST_BLEND, STEP_OFF);
+
+/** Blend into a stage, in seconds, as the game's animation graph has it. Zero is the hero's own movement. */
+function stageBlend(from: number, to: number) {
+  if (to === GETUP) return 0.1;
+  if (to >= TUMBLE) return 0.05;
+  if (!to) return from >= TUMBLE ? 0.2 : 0.1;
+  if (from === RIDE) return 0.2;
+  return to === RIDE && from && from < RIDE ? 0.05 : 0.1;
 }
 
-/** The one-shot clip of every sample: dashes, jumps, slides, mantles and the way out of them. */
-function oneShots(hero: HeroTrack, moves: Uint16Array, mode: (flags: number) => number, sampleSeconds: number, actions: Map<string, THREE.AnimationAction>) {
-  const { health, motion, pos } = hero;
+function bodyStages(hero: HeroTrack, sampleSeconds: number, actions: Map<string, THREE.AnimationAction>) {
+  const { moves, health, stances = [], ziplineApproaches = [] } = hero;
+  const stages = new Uint8Array(moves.length);
+  const has = (stage: number) => [...STAGES[stage].open, ...STAGES[stage].loop ?? []].some((name) => actions.has(name));
+  const set = (stage: number, i: number) => { if (health[i] && has(stage)) stages[i] = stage; };
+  for (const { start, latch = Infinity, end } of ziplineApproaches) {
+    for (let i = start; i < end; i++) set(i < latch ? AWAIT : REEL, i);
+  }
+  for (let i = 0; i < moves.length; i++) if (moves[i] & ZIPLINE) set(RIDE, i);
+  for (const { kind, start, end, due = end } of stances) {
+    if (kind === 'frozen' || kind === 'boosted') continue;
+    for (let i = start; i < end; i++) {
+      const rising = kind === 'large' && (due - i) * sampleSeconds <= GETUP_TIME;
+      set(moves[i] & ON_GROUND ? (rising ? GETUP : KNOCKED[kind]) : TUMBLE, i);
+    }
+  }
+  return stages;
+}
+
+interface Play {
+  action: THREE.AnimationAction;
+  /** Clock at which the clip was at zero. */
+  start: number;
+  /** Sample from which the clip holds still while something else takes over. */
+  end: number;
+  /** Sample up to which the clip waits in the pose it fades into. */
+  settle: number;
+  loop: boolean;
+  part?: 'slide' | 'body' | 'ride' | 'stage';
+}
+
+/**
+ * The clips that play over the stride at every sample: dashes, jumps, slides, mantles, the way out of them and the stages.
+ * `runs` has the first sample of the clip or way of moving that each sample is part of, and `fades` how many samples
+ * that one takes to blend in over whatever showed before it.
+ */
+function plannedClips(hero: HeroTrack, stages: Uint8Array, mode: (flags: number) => number, clock: (sample: number) => number,
+  sampleSeconds: number, actions: Map<string, THREE.AnimationAction>) {
+  const { moves, health, motion, pos } = hero;
   const plays: (Play | undefined)[] = new Array(moves.length);
-  const span = FADE / sampleSeconds;
-  const windows = new Float32Array(moves.length).fill(span);
+  const reach = LONGEST / sampleSeconds;
+  const fades = new Float32Array(moves.length);
+  const runs = new Int32Array(moves.length);
   const airJumps = new Set(hero.airJumps);
+  const wallJumps = new Set(hero.wallJumps);
+  const boosts = hero.stances?.filter(({ kind }) => kind === 'boosted') ?? [];
   const pick = (...names: string[]) => names.map((name) => actions.get(name)).find((action) => action);
   const rise = (from: number, to: number) => pos ? pos[to * 3 + 2] - pos[from * 3 + 2] : 0;
+
+  const fade = (i: number, seconds: number) => fades[i] = Math.max(1, seconds / sampleSeconds);
+
+  /** Blend from sample i - 1 into a clip, in seconds. */
+  function clipBlend(i: number, name: string) {
+    if (name === 'slide_start') return SLIDE_BLEND;
+    if (name === 'slide_end') return RECOVER;
+    // The game cuts to these at once. Two ticks keep the cut from showing as a jerk.
+    if (mode(moves[i - 1]) && !(moves[i - 1] & DASH && name.startsWith('jump'))) return 0.03;
+    return name.startsWith('mantle') ? 0.1 : 0.05;
+  }
+
+  /** Blend from sample i - 1 into the hero's own movement, in seconds. */
+  function ownBlend(i: number) {
+    const was = mode(moves[i - 1]);
+    const now = mode(moves[i]);
+    const from = plays[i - 1]?.action.getClip().name;
+    const falling = from ? /^(jump|dash_air)/.test(from) : !was;
+    if (now === SLIDE) return SLIDE_BLEND;
+    if (now === ON_GROUND) return falling ? LANDING : RECOVER;
+    return falling || was === SLIDE ? FALL : from ? TOP_FALL : STEP_OFF;
+  }
+
+  function airDash(forward: number, left: number, back: number) {
+    const angle = Math.abs(Math.atan2(left, forward)) * 180 / Math.PI;
+    const side = angle < 30 ? 'forward' : angle > back ? 'back' : left > 0 ? 'left' : 'right';
+    return pick(`dash_air_${side}`, 'dash_air_forward');
+  }
 
   function begin(i: number) {
     const flags = moves[i];
@@ -83,48 +189,143 @@ function oneShots(hero: HeroTrack, moves: Uint16Array, mode: (flags: number) => 
       return pick(...nearest.map((step) => `mantle_${step}`));
     }
     if (now === SLIDE) return before === SLIDE ? undefined : pick('slide_start');
+    // The game picks the side of a kick by where it sends the hero, and of a dash by its push alone.
+    if (wallJumps.has(i)) return airDash(motion[i * 4 + 1], motion[i * 4 + 2], 135);
     if ((flags & DASH) && !(was & DASH)) {
       if (now === ON_GROUND) return pick('dash');
-      // The burst takes a few ticks to turn the old velocity.
-      const turned = Math.min(i + Math.round(0.06 / sampleSeconds), moves.length - 1);
-      const forward = motion[turned * 4 + 1];
-      const left = motion[turned * 4 + 2];
-      const side = Math.abs(left) > Math.abs(forward) ? (left > 0 ? 'left' : 'right') : forward < 0 ? 'back' : 'forward';
-      return pick(`dash_air_${side}`, 'dash_air_forward');
+      const next = Math.min(i + 1, moves.length - 1);
+      const turn = (motion[(i - 1) * 4] - motion[next * 4]) * Math.PI / 180;
+      const forward = motion[i * 4 - 3], left = motion[i * 4 - 2];
+      return airDash(motion[next * 4 + 1] - forward * Math.cos(turn) + left * Math.sin(turn),
+        motion[next * 4 + 2] - forward * Math.sin(turn) - left * Math.cos(turn), 120);
     }
-    if (now === ON_GROUND) return before === SLIDE ? pick('slide_end') : undefined;
+    if (now === ON_GROUND) {
+      if (before !== SLIDE) return;
+      let first = i - 1;
+      while (moves[first - 1] & SLIDE) first--;
+      // Only a dash that ran into a slide ends in getting up. The others go straight into the stride.
+      return moves[first - 1] & DASH ? pick('slide_end') : undefined;
+    }
     if (airJumps.has(i)) return pick('jump_air');
-    if (before === ZIPLINE) return pick('jump_zipline', 'jump');
+    // Whoever jumps off is ducked or sprinting at once. Whoever is dropped at the end of the line is neither.
+    if (before === ZIPLINE) return flags & (DUCKED | SPRINT) ? pick('jump_zipline', 'jump') : undefined;
     const next = health[i + 2] ? i + 2 : i;
-    if (before === ON_GROUND && rise(i - 1, next) > JUMP_RISE * (next - i + 1) * sampleSeconds) return pick('jump');
+    if (before === ON_GROUND && rise(i - 1, next) > JUMP_RISE * (next - i + 1) * sampleSeconds) {
+      return pick(...(was & DASH ? ['jump_dash'] : []), 'jump');
+    }
   }
 
   let play: Play | undefined;
-  let latest: THREE.AnimationAction | undefined;
   let end = 0;
-  for (let i = 1; i < moves.length; i++) {
-    const now = mode(moves[i]);
-    let action = health[i] && health[i - 1] ? begin(i) : undefined;
-    if (action) {
-      if (action === latest) action = actions.get(action.getClip().name + AGAIN) ?? action;
-      latest = action;
-      play = { action, start: i - LEAD / sampleSeconds, end: i };
-      const { name, duration, userData } = action.getClip();
-      // Dashes and jumps open with their fastest motion, which a full fade would swallow.
-      const fade = Math.max(1, Math.round((/^(dash|jump)/.test(name) && !plays[i - 1] ? 0.03 : 0.09) / sampleSeconds));
-      for (let k = Math.max(0, Math.ceil(i - span)); k < i + span && k < moves.length; k++) {
-        windows[k] = Math.min(windows[k], Math.max(fade, k < i ? fade + i - k : k - i));
-      }
-      // Clips with an exit marker give way to the stride. The others lead into a loop of their own.
-      end = play.start + Math.min(duration, (userData.exit as number ?? Infinity) + EXIT_FADE) / sampleSeconds;
+  let fall = 0;
+  let atTop = false;
+  let shown = 0;
+  /** Clock from which the last slide lets a cable reel the hero in without a wait, and the sample at which it no longer shows. */
+  let free = Infinity;
+  let gone = 0;
+  function start(i: number, action: THREE.AnimationAction, seconds: number, options: Partial<Play> = {}) {
+    const cut = plays[i - 1];
+    const recent = plays.slice(Math.max(0, i - Math.ceil(reach)), i).map((other) => other?.action);
+    if (recent.includes(action)) {
+      // The last use is still fading out, at a time of its own.
+      const { name, duration, tracks, blendMode, userData } = action.getClip();
+      const copy = actions.get(name + AGAIN) ?? action.getMixer().clipAction(new THREE.AnimationClip(name, duration, tracks, blendMode));
+      copy.getClip().userData = userData;
+      actions.set(name + AGAIN, copy);
+      if (recent.lastIndexOf(copy) < recent.lastIndexOf(action)) action = copy;
     }
-    const flying = play && /^(jump|dash_air)/.test(play.action.getClip().name);
-    const sliding = play && play.action === actions.get('slide_start');
-    if (!health[i] || i >= end || now === ZIPLINE || (flying && now === ON_GROUND) || !!sliding !== (now === SLIDE)) play = undefined;
+    const length = fade(i, seconds);
+    shown = i + length;
+    // Two rolls blended while both turn can flip over in a single frame, so neither moves until the second has taken over.
+    play = { action, start: clock(i) - LEAD / sampleSeconds, end: i, settle: cut ? i + length : i, loop: false, ...options };
+    // Three clips at once can flip over too. One replaced before it has faded in never shows.
+    if (cut && cut.settle > i) {
+      fades[runs[i - 1]] = shown - runs[i - 1];
+      for (let k = i - 1; plays[k] === cut; k--) plays[k] = play;
+    }
+  }
+
+  /** Notes what shows from sample i on, and how it blends in. */
+  function show(i: number) {
     plays[i] = play;
+    const same = health[i] && health[i - 1] && play === plays[i - 1] && (play || mode(moves[i]) === mode(moves[i - 1]));
+    runs[i] = same ? runs[i - 1] : i;
+    if (same) return;
+    const length = fades[i] || fade(i, ownBlend(i));
+    const { name, userData } = play?.action.getClip() ?? {};
+    if (name?.startsWith('slide')) {
+      free = play!.start + (userData!.exit as number) / sampleSeconds;
+      gone = Infinity;
+    } else {
+      gone = Math.min(gone, i + length);
+      if (!play && mode(moves[i]) === SLIDE) free = Infinity;
+    }
+  }
+
+  let stage = 0;
+  let next = Infinity;
+  let boosted = false;
+  for (let i = 0; i < moves.length; i++) {
+    const now = mode(moves[i]);
+    const before = stage;
+    if (stages[i] === AWAIT && i < gone - 1 && clock(i) >= free) {
+      for (let k = i; stages[k] === AWAIT; k++) stages[k] = REEL;
+    }
+    stage = stages[i];
+    if (stage) {
+      const { open, loop, blend = 0 } = STAGES[stage];
+      const boost = stage === RIDE && boosts.some((stance) => i >= stance.start && i < stance.end) && actions.has('zipline_boosted');
+      const part = stage === RIDE ? 'ride' : 'stage';
+      const cycle = (seconds: number) => {
+        // The clip before it in the same stage plays on.
+        play!.end = Infinity;
+        next = Infinity;
+        start(i, boost ? actions.get('zipline_boosted')! : pick(...loop!)!, seconds, { part, settle: i, loop: true });
+      };
+      if (stage !== before) {
+        const opening = pick(...open);
+        const action = opening ?? (boost ? actions.get('zipline_boosted')! : pick(...loop!)!);
+        const { duration } = action.getClip();
+        start(i, action, stageBlend(before, stage), { part, loop: !opening });
+        if (before === TUMBLE && stage !== GETUP) play!.start -= LANDED * duration / sampleSeconds;
+        next = opening && loop && pick(...loop) ? play!.start + (duration - blend) / sampleSeconds : Infinity;
+      } else if (boost && next !== Infinity && (clock(i) - play!.start) * sampleSeconds >= (play!.action.getClip().userData.exit as number)) {
+        cycle(EARLY_BOOST_BLEND);
+      } else if (clock(i) >= next) cycle(blend);
+      else if (next === Infinity && boost !== boosted) cycle(BOOST_BLEND);
+      boosted = boost;
+      show(i);
+      play!.end = i + 1;
+      continue;
+    }
+    if (before) {
+      play = undefined;
+      fade(i, stageBlend(before, 0));
+    }
+    const action = health[i] && health[i - 1] ? begin(i) : undefined;
+    if (action) {
+      const { name, duration, userData } = action.getClip();
+      const part = name === 'slide_start' ? 'slide' : /^(dash|mantle)/.test(name) ? 'body' : undefined;
+      start(i, action, before ? stageBlend(before, 0) : clipBlend(i, name), { part });
+      fall = /^(jump|dash_air)/.test(name) ? FALL : 0;
+      atTop = name.startsWith('jump') && name !== 'jump_air' && !!(before || moves[i - 1] & DASH);
+      const exit = part === 'slide' ? duration - SLIDE_BLEND : (userData.exit as number | undefined) ?? MANTLE_EXITS[name] ?? duration - fall;
+      end = play!.start + exit / sampleSeconds;
+    }
+    if (!health[i] || now === ZIPLINE || (fall && now === ON_GROUND) || (play?.part === 'slide') !== (now === SLIDE)) play = undefined;
+    const topped = atTop && i >= shown && rise(i - 1, i) <= 0;
+    if (play && (topped || clock(i) >= end)) {
+      if (fall) {
+        // A jump that never rose began to blend out the moment it came in.
+        fade(i, topped && i > shown ? TOP_FALL : FALL);
+        play.end = Infinity;
+      }
+      play = undefined;
+    }
+    show(i);
     if (play) play.end = i + 1;
   }
-  return { plays, windows };
+  return { plays, runs, fades };
 }
 
 export function createLocomotion(hero: HeroTrack, sampleSeconds: number, actions: Map<string, THREE.AnimationAction>) {
@@ -132,11 +333,15 @@ export function createLocomotion(hero: HeroTrack, sampleSeconds: number, actions
   const crouch = actions.get('crouch');
   const compass = (gait: string) => {
     const clips = DIRECTIONS.map((dir) => actions.get(`${gait}_${dir}`));
-    if (gait === 'crouch') return MIRRORED_CROUCH.has(hero.heroId) ? clips.map((_, k) => clips[(8 - k) % 8]) : clips;
+    if (gait === 'crouch') {
+      // His step to the left travels forward and left, and the other way round.
+      if (hero.heroId === GREY_TALON) [clips[1], clips[2]] = [clips[2], clips[1]];
+      return MIRRORED_CROUCH.has(hero.heroId) ? clips.map((_, k) => clips[(8 - k) % 8]) : clips;
+    }
     if (REVERSED_DIAGONALS.has(hero.heroId)) [clips[3], clips[5]] = [clips[5], clips[3]];
     return clips;
   };
-  const runs = compass('run').map((run) => run ?? idle);
+  const strides = compass('run').map((run) => run ?? idle);
   const sprints = compass('sprint');
   const crouches = compass('crouch');
   const strideLength = actions.get('run_n')?.getClip().duration || 0.6;
@@ -144,7 +349,7 @@ export function createLocomotion(hero: HeroTrack, sampleSeconds: number, actions
   const offsets = strideOffsets(hero, strideLength, sampleSeconds);
   const sprint = actions.get('sprint');
   const air = actions.get('air');
-  let moves = hero.moves;
+  const { moves } = hero;
   const started = new Uint32Array(moves.length);
   const slide = actions.get('slide');
   const zipline = actions.get('zipline');
@@ -155,19 +360,16 @@ export function createLocomotion(hero: HeroTrack, sampleSeconds: number, actions
     return flags & ON_GROUND;
   };
   const span = FADE / sampleSeconds;
-  const shortMounts = new Map<number, { start: number; end: number }>();
-  if (zipline && hero.ziplineApproaches?.length) {
-    moves = moves.slice();
-    for (const approach of hero.ziplineApproaches) {
-      const { start, end } = approach;
-      for (let i = Math.max(start, end - Math.ceil(span)); i < end; i++) moves[i] |= ZIPLINE;
-      if (end - start < span) {
-        for (let i = start; i < start + span; i++) shortMounts.set(i, approach);
-      }
-    }
-  }
-  const { plays, windows } = oneShots(hero, moves, mode, sampleSeconds, actions);
-  const intro = actions.has('slide_start') ? actions.get('slide_start')!.getClip().duration - LEAD : 0;
+  const stages = bodyStages(hero, sampleSeconds, actions);
+  const frozen = hero.stances?.filter(({ kind }) => kind === 'frozen') ?? [];
+  /** Samples the clips have been running. They stop while something holds the hero still. */
+  const clock = (sample: number) => {
+    let time = sample;
+    for (const { start, end } of frozen) time -= THREE.MathUtils.clamp(sample - start, 0, end - start);
+    return time;
+  };
+  const { plays, runs, fades } = plannedClips(hero, stages, mode, clock, sampleSeconds, actions);
+  const intro = actions.has('slide_start') ? Math.max(0, actions.get('slide_start')!.getClip().duration - SLIDE_BLEND - LEAD) : 0;
   const land = actions.get('land');
   const landings = new Int32Array(moves.length).fill(-1);
   const relaxed = new Uint8Array(moves.length);
@@ -176,14 +378,12 @@ export function createLocomotion(hero: HeroTrack, sampleSeconds: number, actions
   for (let i = 1; i < moves.length; i++) {
     if (moves[i] & (DASH | SLIDE | RELOAD | MELEE)) busy = i;
     relaxed[i] = Number((i - busy) * sampleSeconds > SPRINT_DELAY);
-    if (!health[i]) airborne = 0;
+    if (health[i]) landings[i] = landings[i - 1];
+    if (!health[i] || stages[i] > RIDE) airborne = 0;
     else if (!mode(moves[i]) && !(moves[i] & MANTLE)) {
       airborne++;
-      landings[i] = landings[i - 1];
-    }
-    else {
-      const soft = airborne * sampleSeconds < 0.3 || mode(moves[i]) !== ON_GROUND;
-      landings[i] = airborne && !soft ? i : landings[i - 1];
+    } else {
+      if (airborne * sampleSeconds >= 0.3 && mode(moves[i]) === ON_GROUND) landings[i] = i;
       airborne = 0;
     }
   }
@@ -201,118 +401,98 @@ export function createLocomotion(hero: HeroTrack, sampleSeconds: number, actions
     previous.set(current, i);
   }
 
-  return ({ sample, seconds, melee, sinceDeath, sinceShot = Infinity, calm = 1 }: HeroPose, fall: number) => {
+  return ({ sample, seconds, sinceShot = Infinity, calm = 1 }: HeroPose) => {
     const a = Math.floor(sample);
+    const time = clock(sample);
+    const standing = seconds - (sample - time) * sampleSeconds;
     const b = health[a + 1] ? a + 1 : a;
     const stride = THREE.MathUtils.lerp(motion[a * 4 + 3], motion[b * 4 + 3], sample - a);
     const offset = offsets ? THREE.MathUtils.lerp(offsets[a], offsets[b], sample - a) : 0;
     const phase = (stride / strideLength + offset) % 1;
-    let lean = 0;
     let body = 0;
     let sliding = 0;
+    let riding = 0;
+    let staged = 0;
+    let settled = 0;
+    let aloft = 0;
+    let moving = 0;
     let grounded = 0;
-    let twist = 0;
     let guard = 0;
-    let windup = 0;
-    let channel = 0;
     let reload = 0;
     // A shot after the reload ends takes precedence over its fading pose.
     const shot = Math.round(sample - sinceShot / sampleSeconds);
     const reloadCutoff = shot >= 0 && !(moves[shot] & RELOAD) ? shot : -1;
-    // Fit a short reach to the recorded latch, then grow the blend window back to normal.
-    const mount = shortMounts.get(a);
-    const blend = mount ? Math.min(span, Math.max(sample, mount.end) - mount.start)
-      : THREE.MathUtils.lerp(windows[a], windows[b], sample - a);
-    let j = a;
-    for (let i = a; i > sample - blend - 1; i--) {
-      if (i === j - 1 && health[i]) j = i;
-      const share = (Math.min(sample, i + 1) - Math.max(sample - blend, i)) / blend;
-      if (share <= 0) continue;
-      const forward = motion[j * 4 + 1];
-      const left = motion[j * 4 + 2];
-      const speed = Math.hypot(forward, left);
-      const weight = share * (1 - fall);
-      const flags = moves[j];
-      const elapsed = (sample - started[j]) * sampleSeconds;
-      const current = mode(flags);
-      if (current === ZIPLINE) {
-        add(zipline, weight, elapsed);
-        continue;
-      }
-      if (flags & WINDUP) windup += weight;
-      if (flags & CHANNEL) channel += weight;
-      if ((flags & RELOAD) && j > reloadCutoff) reload += weight;
-      if (flags & PARRY) {
-        guard += weight;
-        lean -= 8 * weight;
-      }
-      const play = plays[j];
-      if (current === ON_GROUND && !play) grounded += share;
-      if (play) {
-        const name = play.action.getClip().name;
-        if (name === 'slide_start') sliding += weight;
-        if (/^(dash|mantle)/.test(name)) body += weight;
-        // Two rolls blended while both turn can flip over in a single frame, so the old one holds still.
-        const until = plays[a] && plays[a] !== play ? play.end : sample;
-        add(play.action, weight, (Math.min(sample, until) - play.start) * sampleSeconds, false);
-        continue;
-      }
-      if (flags & DASH) {
-        lean += weight * 25 * forward / Math.max(1, speed);
-        twist += weight * 18 * left / Math.max(1, speed);
-      }
-      if (current === SLIDE) {
-        sliding += weight;
-        add(slide, weight, Math.max(0, elapsed - intro));
-      } else if (current !== ON_GROUND) {
-        add(air ?? idle, weight, air ? elapsed : seconds);
-        if (flags & MANTLE) lean += 24 * weight;
-        else if (!air) lean += 9 * weight;
-      } else if (speed < IDLE_BELOW) {
-        const low = (flags & DUCKED) ? crouch : undefined;
-        add(low ?? idle, weight, seconds);
-        if ((flags & DUCKED) && !low) lean += 18 * weight;
-      } else {
-        const running = weight * THREE.MathUtils.smoothstep(speed, IDLE_BELOW, 170);
-        const ducked = !!(flags & DUCKED);
-        add((ducked ? crouch : undefined) ?? idle, weight - running, seconds);
-        if (ducked && !crouch) lean += 18 * (weight - running);
-        const sector = Math.atan2(left, forward) * 4 / Math.PI + 8;
-        const lo = Math.floor(sector);
-        const relax = !ducked && (flags & SPRINT) && relaxed[j] ? calm * THREE.MathUtils.smoothstep(speed, 210, 270) : 0;
-        // Heroes without a relaxed set of their own have one forward sprint at most.
-        const fast = !ducked && !sprints[0] && (flags & SPRINT) && !(flags & DASH) ? THREE.MathUtils.smoothstep(forward / speed, 0.65, 0.9) : 0;
-        if (!sprint && !sprints[0]) lean += 12 * fast * running;
-        add(sprint, running * fast, phase * (sprint?.getClip().duration ?? 0));
-        for (const k of [lo, lo + 1]) {
-          const share = running * (sprint ? 1 - fast : 1) * (1 - Math.abs(sector - k));
-          const run = (ducked ? crouches[k % 8] : undefined) ?? runs[k % 8];
-          const easy = sprints[k % 8] ? relax : 0;
-          add(sprints[k % 8], share * easy, phase * (sprints[k % 8]?.getClip().duration ?? 0));
-          add(run, share * (1 - easy), run === idle ? seconds : phase * (run?.getClip().duration ?? 0));
+    for (let i = a, rest = 1; rest > 0;) {
+      const first = runs[i];
+      const play = plays[i];
+      const kept = health[first - 1] ? rest * Math.max(0, 1 - (sample - first) / fades[first]) : 0;
+      // Within one way of moving, the speed and direction are the mean of the last samples.
+      for (let j = i, older = rest - kept; older > 0; j--) {
+        const left = play || j === first ? 0 : (rest - kept) * Math.max(0, 1 - (sample - j) / span);
+        const weight = older - left;
+        older = left;
+        if (j >= landings[a]) settled += weight;
+        if (play) {
+          if (play.part === 'ride') riding += weight;
+          else if (play.part === 'stage') staged += weight;
+          else if (play.part === 'slide') sliding += weight;
+          else if (play.part === 'body') body += weight;
+          const until = play === plays[a] ? sample : Math.min(sample, play.end);
+          add(play.action, weight, (clock(Math.max(play.settle, until)) - play.start) * sampleSeconds, play.loop);
+          continue;
+        }
+        const forward = motion[j * 4 + 1];
+        const sideways = motion[j * 4 + 2];
+        const speed = Math.hypot(forward, sideways);
+        const flags = moves[j];
+        const elapsed = (time - clock(started[j])) * sampleSeconds;
+        const current = mode(flags);
+        if (current === ON_GROUND && j >= landings[a]) grounded += weight;
+        if (current === SLIDE) {
+          sliding += weight;
+          add(slide, weight, Math.max(0, elapsed - intro));
+        } else if (current !== ON_GROUND) {
+          aloft += weight;
+          add(air ?? idle, weight, air ? elapsed : standing);
+        } else if (speed < IDLE_BELOW) {
+          add(((flags & DUCKED) ? crouch : undefined) ?? idle, weight, standing);
+        } else {
+          const running = weight * THREE.MathUtils.smoothstep(speed, IDLE_BELOW, 170);
+          moving += running;
+          const ducked = !!(flags & DUCKED);
+          add((ducked ? crouch : undefined) ?? idle, weight - running, standing);
+          const sector = Math.atan2(sideways, forward) * 4 / Math.PI + 8;
+          const lo = Math.floor(sector);
+          const relax = !ducked && (flags & SPRINT) && relaxed[j] ? calm * THREE.MathUtils.smoothstep(speed, 210, 270) : 0;
+          // Heroes without a relaxed set of their own have one forward sprint at most.
+          const fast = !ducked && !sprints[0] && (flags & SPRINT) && !(flags & DASH) ? THREE.MathUtils.smoothstep(forward / speed, 0.65, 0.9) : 0;
+          add(sprint, running * fast, phase * (sprint?.getClip().duration ?? 0));
+          for (const k of [lo, lo + 1]) {
+            const share = running * (sprint ? 1 - fast : 1) * (1 - Math.abs(sector - k));
+            const run = (ducked ? crouches[k % 8] : undefined) ?? strides[k % 8];
+            const easy = sprints[k % 8] ? relax : 0;
+            add(sprints[k % 8], share * easy, phase * (sprints[k % 8]?.getClip().duration ?? 0));
+            add(run, share * (1 - easy), run === idle ? standing : phase * (run?.getClip().duration ?? 0));
+          }
         }
       }
+      rest = kept;
+      i = first - 1;
+    }
+    // Neither the hands nor the gun do anything of their own under a clip that poses the whole body.
+    const free = Math.max(0, 1 - riding - staged);
+    for (let i = a, older = free; older > 0; i--) {
+      const left = health[i - 1] ? free * Math.max(0, 1 - (sample - i) / span) : 0;
+      const flags = moves[i];
+      const weight = older - left;
+      older = left;
+      if ((flags & RELOAD) && i > reloadCutoff) reload += weight;
+      if (flags & PARRY) guard += weight;
     }
 
     const landed = (sample - landings[a]) * sampleSeconds;
-    if (land && landings[a] >= 0 && landed < land.getClip().duration) {
-      add(land, (1 - fall) * Math.min(1, grounded / Math.max(1e-6, Math.min(1, (sample - landings[a]) / blend))), landed, false);
-    }
+    if (land && landings[a] >= 0 && settled && landed < land.getClip().duration) add(land, grounded / settled, landed, false);
 
-    let punch = 0;
-    let extension = 0;
-    if (melee && !(moves[a] & ZIPLINE)) {
-      const { start, lunge, strike, end, light } = melee;
-      const smooth = THREE.MathUtils.smoothstep;
-      const peak = Math.max(strike + 0.035, start + 0.085);
-      const enter = Math.min(light ? 0.065 : 0.22, peak - start);
-      punch = smooth(seconds - start, 0, enter) * smooth(end - seconds, 0, light ? 0.31 : 0.22) * (1 - guard);
-      extension = smooth(seconds - peak, light ? -0.12 : -0.2, 0);
-      const drive = smooth(seconds - lunge, 0, 0.12);
-      twist += punch * (light ? 12 - 22 * extension : 27 - 45 * extension);
-      lean += punch * (light ? 7 * extension : -7 + 12 * drive + 12 * extension);
-    }
-    const riding = Number.isFinite(sinceDeath) ? 0 : THREE.MathUtils.clamp(zipline?.weight ?? 0, 0, 1);
-    return { body, sliding, lean, twist, guard, windup, channel, reload, punch, extension, riding };
+    return { body, sliding, aloft, moving, guard, reload, riding, staged };
   };
 }

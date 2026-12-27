@@ -1,8 +1,11 @@
 import assert from 'node:assert/strict';
 import type { CModifierTableEntry } from '@deademx/deadlock/proto';
 import { pickupModifiers } from '../src/replay/pickupModifiers.ts';
+import { pullWay } from '../src/replay/pull.ts';
+import pickupParticles from '../src/replay/pickupParticles.json' with { type: 'json' };
 import { lastAtOrBefore } from '../src/replay/timeline.ts';
 import type { Pickup, Replay } from '../src/replay/types.ts';
+import unitModels from '../src/replay/unitModels.json' with { type: 'json' };
 
 function checkReplacement() {
   const point: Pickup = { kind: 'snack', x: 0, y: 0, z: 0, states: [
@@ -22,8 +25,33 @@ function checkReplacement() {
   assert.equal(point.states[2].collector, undefined, 'a different pickup handle cannot claim the replacement');
 }
 
+function checkPull() {
+  const { pull } = Object.values(pickupParticles).find((pickup) => 'pull' in pickup && pickup.pull.side === 200) as { pull: Parameters<typeof pullWay>[0] };
+  const way = pullWay(pull, [0, 0, 0], () => [500, 0, 50], 100, 160, 64);
+  assert.deepEqual([way.length, way[0]], [61, [100, 0, 0, 0, 0, 0]]);
+  assert.ok(Math.min(...way.map((row) => row[1])) < -20, 'an orb first backs away from whom it goes to');
+  assert.ok(way[25][2] > 20 && way[25][3] > 0, 'and swings out to the side and up');
+  const [, x, y, z] = way.at(-1)!;
+  assert.ok(Math.hypot(500 - x, y, 50 - z) < 1, 'and gets there within a second');
+}
+
+function checkProps({ props = [], matchId }: Replay) {
+  const known = new Set(Object.values(unitModels.models).map(({ name }) => name));
+  const standing = new Map<string, number>();
+  for (const { model, x, y, z, tick, until } of props) {
+    assert.ok(known.has(model), `${model} has a model`);
+    const place = [model, x, y, z].join();
+    assert.ok(tick >= (standing.get(place) ?? 0), `${model} stands once at ${place}`);
+    standing.set(place, until ?? Infinity);
+  }
+  if (matchId !== '149213230') return;
+  assert.deepEqual([props.length, props.filter(({ until }) => until).length, standing.size], [853, 200, 675]);
+}
+
 export function checkPickups(replay: Replay) {
   checkReplacement();
+  checkPull();
+  checkProps(replay);
   const { pickups = [], mapSpawns, clock, matchId } = replay;
   for (const pickup of pickups) {
     assert.ok([pickup.x, pickup.y, pickup.z].every(Number.isFinite));

@@ -108,15 +108,18 @@ export function bindCloth({ scene, animations }: Pick<GLTF, 'scene' | 'animation
   });
 }
 
+/** Whether these are the vertices of a garment that is moved apart from the skeleton. */
+export const isGarment = (geometry: THREE.BufferGeometry) => panels.has(geometry);
+
 export function createClothCollision(model: THREE.Object3D) {
-  const collisions: ((slide: number) => void)[] = [];
+  const collisions: ((slide: number, distant: boolean) => void)[] = [];
   model.traverse((mesh) => {
     if (!(mesh instanceof THREE.SkinnedMesh)) return;
     const panel = panels.get(mesh.geometry);
     if (panel) collisions.push(garment(model, mesh, panel));
   });
-  if (collisions.length) return (slide = 0) => {
-    for (const collide of collisions) collide(slide);
+  if (collisions.length) return (slide = 0, distant = false) => {
+    for (const collide of collisions) collide(slide, distant);
   };
 }
 
@@ -142,10 +145,12 @@ function garment(model: THREE.Object3D, mesh: THREE.SkinnedMesh, panel: Seam[]) 
     const rest = new THREE.Vector3().fromBufferAttribute(position, i);
     const bind = mesh.getVertexPosition(i, new THREE.Vector3());
     const weights = [];
+    // Half floats have no getComponent of their own.
+    const numbers = new THREE.Vector4().fromBufferAttribute(skinIndex as THREE.BufferAttribute, i);
     for (let j = 0; j < 4; j++) {
       const weight = skinWeight.getComponent(i, j);
       if (!weight) continue;
-      const bone = skinIndex.getComponent(i, j);
+      const bone = numbers.getComponent(j);
       if (!joints.has(bone)) joints.set(bone, new THREE.Matrix4());
       weights.push({ matrix: joints.get(bone)!, weight });
     }
@@ -243,10 +248,25 @@ function garment(model: THREE.Object3D, mesh: THREE.SkinnedMesh, panel: Seam[]) 
     }
   }
 
-  let onFloor = false;
-  return (slide: number) => {
-    if (!segments.length && !slide && !onFloor) return;
-    onFloor = slide > 0;
+  function upload() {
+    output.clearUpdateRanges();
+    output.addUpdateRange(start * 3, count * 3);
+    output.needsUpdate = true;
+  }
+
+  let moved = false;
+  /** Cloth too `distant` to tell hangs as its bones leave it. */
+  return (slide: number, distant: boolean) => {
+    if (distant || (!segments.length && !slide)) {
+      if (!moved) return;
+      moved = false;
+      for (const { vertices, rest } of points) {
+        for (const index of vertices) output.setXYZ(index, rest.x, rest.y, rest.z);
+      }
+      upload();
+      return;
+    }
+    moved = true;
     mesh.updateWorldMatrix(true, false);
     local.copy(mesh.matrixWorld).invert();
     for (const leg of segments) {
@@ -340,7 +360,7 @@ function garment(model: THREE.Object3D, mesh: THREE.SkinnedMesh, panel: Seam[]) 
     for (const { vertices, rest, skin, posed, fixed, fade } of points) {
       if (fixed || (segments.length && !fade)) continue;
       point.copy(rest);
-      if ((segments.length || slide) && Math.abs(skin.determinant()) > 1e-5) {
+      if (Math.abs(skin.determinant()) > 1e-5) {
         point.copy(posed);
         const lift = Math.max(0, 0.025 - model.position.y - point.y) * slide;
         point.y += lift;
@@ -349,8 +369,6 @@ function garment(model: THREE.Object3D, mesh: THREE.SkinnedMesh, panel: Seam[]) 
       }
       for (const index of vertices) output.setXYZ(index, point.x, point.y, point.z);
     }
-    output.clearUpdateRanges();
-    output.addUpdateRange(start * 3, count * 3);
-    output.needsUpdate = true;
+    upload();
   };
 }

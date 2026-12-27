@@ -3,7 +3,9 @@ import { firstAtOrAfter, replayEffects } from './timeline.ts';
 import type { Fight } from './fights.ts';
 import type { ActiveEffect, ItemTransaction, Kill, Objective, Replay } from './types.ts';
 
-const MARKER_LEAD_SECONDS = 3;
+// The game's citadel_replay_marker_time_offset and citadel_replay_prev_marker_threshold.
+const MARKER_LEAD_SECONDS = 5;
+const PREVIOUS_MARKER_SECONDS = 2;
 
 export type ReplayEvent =
   | { tick: number; kill: Kill }
@@ -46,39 +48,72 @@ export function replayEvents(replay: Replay, fights: Fight[], filter: string, he
 
 export class Playback {
   readonly replay: Replay;
+  readonly firstTick: number;
   readonly lastTick: number;
-  tick = 0;
+  private readonly startTick: number;
+  tick: number;
   playing = false;
   loopStart?: number;
   loopEnd?: number;
   private previous?: number;
+  private landed?: number;
 
   constructor(replay: Replay) {
     this.replay = replay;
     this.lastTick = (replay.sampleCount - 1) * replay.ticksPerSample;
+    this.firstTick = Math.min(replay.firstTick ?? 0, this.lastTick);
+    this.startTick = Math.max(this.firstTick, Math.min(replay.startTick ?? 0, this.lastTick));
+    this.tick = this.startTick;
+  }
+
+  /** How far a tick is along the timeline, from 0 to 1. */
+  progress(tick: number) {
+    return (tick - this.firstTick) / Math.max(1, this.lastTick - this.firstTick);
   }
 
   clockAt(tick: number) {
-    const sample = Math.floor(Math.max(0, Math.min(tick, this.lastTick)) / this.replay.ticksPerSample);
+    const sample = Math.floor(Math.max(this.firstTick, Math.min(tick, this.lastTick)) / this.replay.ticksPerSample);
     return formatClock(this.replay.clock[sample]);
   }
 
   seek(tick: number) {
-    this.tick = Math.max(0, Math.min(tick, this.lastTick));
-    this.previous = undefined;
+    this.tick = Math.max(this.firstTick, Math.min(tick, this.lastTick));
+    this.previous = this.landed = undefined;
     if (this.loopStart !== undefined && this.loopEnd !== undefined &&
         (this.tick < this.loopStart || this.tick > this.loopEnd)) this.clearLoop();
     if (this.tick === this.lastTick) this.playing = false;
   }
 
   seekMarker(event: ReplayEvent) {
-    const lead = !this.playing && ('effect' in event || 'transaction' in event) ? 0 : MARKER_LEAD_SECONDS * this.replay.tickRate;
-    this.seek(event.tick - lead);
+    this.land(event, this.leadFor([event]));
   }
 
-  seekEvent(events: ReplayEvent[], direction: -1 | 1) {
-    const index = direction < 0 ? firstAtOrAfter(events, this.tick) - 1 : firstAtOrAfter(events, this.tick, false);
-    if (events[index]) this.seek(events[index].tick);
+  private leadFor(events: ReplayEvent[]) {
+    const still = !this.playing && events.some((event) => 'effect' in event || 'transaction' in event);
+    return still ? 0 : MARKER_LEAD_SECONDS * this.replay.tickRate;
+  }
+
+  private land(event: ReplayEvent, lead: number) {
+    this.seek(event.tick - lead);
+    this.landed = this.tick;
+  }
+
+  /** The event a press of Previous or Next goes to, given the playback speed. */
+  adjacentEvent(events: ReplayEvent[], direction: -1 | 1, speed: number): ReplayEvent | undefined {
+    const lead = this.leadFor(events);
+    if (direction > 0) return events[firstAtOrAfter(events, this.tick + lead, false)];
+    let from = this.tick;
+    if (this.playing) {
+      const grace = PREVIOUS_MARKER_SECONDS * this.replay.tickRate * Math.max(1, speed);
+      const since = this.tick - (this.landed ?? -Infinity);
+      from -= since >= 0 && since < grace ? since : grace;
+    }
+    return from > this.firstTick ? events[firstAtOrAfter(events, from + lead) - 1] : undefined;
+  }
+
+  seekEvent(events: ReplayEvent[], direction: -1 | 1, speed: number) {
+    const event = this.adjacentEvent(events, direction, speed);
+    if (event) this.land(event, this.leadFor(events));
   }
 
   step(direction: -1 | 1) {
@@ -110,7 +145,7 @@ export class Playback {
   toggle() {
     if (!this.playing) {
       if (this.tick === this.loopEnd && this.loopStart !== undefined) this.tick = this.loopStart;
-      else if (this.tick === this.lastTick) this.tick = 0;
+      else if (this.tick === this.lastTick) this.tick = this.startTick;
     }
     this.playing = !this.playing;
     this.previous = undefined;

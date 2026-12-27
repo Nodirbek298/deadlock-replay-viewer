@@ -151,14 +151,16 @@ export function createZiplineGrip(model: THREE.Object3D, hero: HeroTrack, clip: 
       reach?.restore();
       fist?.restore();
     },
-    apply(weight: number, size: number) {
-      reach?.apply(model.localToWorld(point.copy(anchor)), weight);
-      model.position.copy(anchor).multiplyScalar((1 / size - 1) * weight);
-      if (!grip) return;
+    /** A recorded pose holds the cable by itself, which leaves only the size of the hero to allow for. */
+    apply(riding: number, size: number, weight = riding) {
+      if (weight) reach?.apply(model.localToWorld(point.copy(anchor)), weight);
+      model.position.copy(anchor).multiplyScalar((1 / size - 1) * riding);
+      if (!grip || !weight) return;
       fist?.close(0.78 * weight);
       model.worldToLocal(grip.localToWorld(point.copy(offset)));
       // Avoid pulling the whole body with the hand as it reaches up or lets go.
-      point.sub(rest).clampLength(0, 0.24).multiplyScalar(weight ** 6).add(rest);
+      const slip = point.sub(rest).length();
+      point.multiplyScalar(weight ** 6 * (1 - THREE.MathUtils.smoothstep(slip, 0.12, 0.24))).add(rest);
       model.position.addScaledVector(point.sub(anchor), -weight);
     },
   };

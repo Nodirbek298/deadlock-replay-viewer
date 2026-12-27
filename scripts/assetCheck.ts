@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { readFile } from 'node:fs/promises';
+import { readdir, readFile } from 'node:fs/promises';
 
 import { loadAsset } from '../src/viewer/assets.ts';
 import { readGlb, splitMap } from './split-map.ts';
@@ -8,7 +8,7 @@ import { readGlb, splitMap } from './split-map.ts';
 const sha256 = (data: string | Uint8Array) => createHash('sha256').update(data).digest('hex');
 
 export async function checkAssets() {
-  const url = 'game/map.glb';
+  const url = 'game/map-1.glb';
   const page = 'https://example.org/viewer/';
   const stored = new Map<string, Response>();
   const store = {
@@ -19,7 +19,7 @@ export async function checkAssets() {
   };
   let served = 'one';
   let downloads = 0;
-  const { caches, fetch } = globalThis;
+  const { caches, fetch, setTimeout } = globalThis;
   const replace = (cache: unknown) => Object.defineProperty(globalThis, 'caches', { value: cache, configurable: true, writable: true });
   globalThis.fetch = async () => (downloads++, new Response(served));
   const read = async (known: Record<string, string>) => {
@@ -39,29 +39,66 @@ export async function checkAssets() {
     assert.deepEqual([...stored.keys()], [`${page}${url}?v=${two[url]}`], 'files of earlier versions are dropped');
     replace({ open: async () => { throw new Error('storage blocked'); } });
     assert.equal(await read(two), 'two', 'blocked storage falls back to the network');
-    globalThis.fetch = async () => new Response('', { status: 404 });
+    globalThis.setTimeout = ((run: () => void) => setTimeout(run)) as typeof setTimeout;
+    const serve = (...replies: (number | string)[]) => {
+      downloads = 0;
+      globalThis.fetch = async () => {
+        const reply = replies[Math.min(downloads++, replies.length - 1)];
+        if (reply === 'offline') throw new TypeError('Failed to fetch');
+        return typeof reply === 'number' ? new Response('', { status: reply }) : new Response(reply);
+      };
+    };
+    serve('offline', 503, 'three');
+    assert.equal(await read({}), 'three', 'a dropped connection and a server error are tried again');
+    serve('offline');
     await assert.rejects(read({}));
+    assert.equal(downloads, 3, 'gives up after three attempts');
+    serve(404);
+    await assert.rejects(read({}));
+    assert.equal(downloads, 1, 'a missing file is not asked for again');
   } finally {
     replace(caches);
-    globalThis.fetch = fetch;
+    Object.assign(globalThis, { fetch, setTimeout });
   }
 
   const contents = (glb: Buffer) => {
     const { json, bytes } = readGlb(glb);
     return json.meshes[0].primitives.map(({ material, attributes, extensions }: any) => {
-      const { name, pbrMetallicRoughness, normalTexture, ...rest } = json.materials[material];
-      const images = [pbrMetallicRoughness?.baseColorTexture, normalTexture].map((texture) => {
+      const { name, pbrMetallicRoughness, normalTexture, emissiveTexture, occlusionTexture, ...rest } = json.materials[material];
+      const { baseColorTexture, metallicRoughnessTexture } = pbrMetallicRoughness ?? {};
+      const images = [baseColorTexture, metallicRoughnessTexture, normalTexture, emissiveTexture, occlusionTexture].map((texture) => {
         if (!texture) return '';
         const { source, extensions } = json.textures[texture.index];
         return sha256(bytes(json.images[source ?? extensions.EXT_texture_webp.source].bufferView));
       });
-      return JSON.stringify([name, rest.alphaMode, rest.doubleSided, Object.keys(attributes), images,
+      return JSON.stringify([name, rest, Object.keys(attributes), images,
         sha256(bytes(extensions.KHR_draco_mesh_compression.bufferView))]);
     });
   };
-  const map = await readFile(new URL('../public/game/map.glb', import.meta.url));
-  const parts = await splitMap(map);
-  assert.deepEqual(parts.flatMap(contents).sort(), contents(map).sort(), 'the parts hold exactly the map');
-  assert.ok(parts[0].length < map.length / 2, 'the first part is under half of the map');
+  const folder = new URL('../public/game/', import.meta.url);
+  const names = (await readdir(folder)).filter((name) => /^map.*\.glb$/.test(name)).sort();
+  const parts = await Promise.all(names.map((name) => readFile(new URL(name, folder))));
+  const first = readGlb(parts[0]).json;
+  assert.deepEqual(names, parts.map((_, i) => `map-${i + 1}.glb`), 'the viewer loads the parts in the order of their names');
+  assert.ok(parts.every(({ length }) => length <= 95 * 2 ** 20), 'GitHub takes every part');
+  assert.ok(parts[0].length < parts.reduce((sum, { length }) => sum + length, 0) / 2, 'the first part is under half of the map');
+  assert.ok(first.materials.some(({ name }: any) => /winter_christmas_tree/.test(name)), 'the first part tells the season');
+  const shops = parts.map((part) => readGlb(part).json).flatMap(({ materials, meshes, accessors }: any) => meshes[0].primitives
+    .filter(({ material }: any) => materials[material].name === 'shop_01').map(({ attributes }: any) => accessors[attributes.POSITION]));
+  assert.ok(shops.length && shops.every(({ min, max }) => min[0] < -8000 && max[0] > 8000), 'props with bones stand in their places, not in the middle of the map');
+  const lit = parts.map((part) => readGlb(part).json).flatMap(({ materials, meshes }: any) => meshes[0].primitives
+    .filter(({ attributes }: any) => '_LIGHT' in attributes).map(({ material }: any) => materials[material].name));
+  assert.ok(lit.length > 200 && lit.some((name) => /asphalt/.test(name)), 'streets and walls know their place in the lightmap');
+  const { overlayLight } = await import('./light.mjs' as string);
+  // An overlay half a unit over one of two floors, with a wall through it.
+  const { lights, offer } = overlayLight(Float32Array.of(10, 10, 0.5, 20, 10, 0.5, 10, 20, 0.5));
+  const triangle = Uint32Array.of(0, 1, 2);
+  offer(Float32Array.of(0, 0, -5, 100, 0, -5, 0, 100, -5), Float32Array.of(0.9, 0.9, 0.9, 0.9, 0.9, 0.9), triangle);
+  offer(Float32Array.of(12, 0, 0, 12, 0, 100, 12, 100, 0), Float32Array.of(0.8, 0.8, 0.8, 0.8, 0.8, 0.8), triangle);
+  offer(Float32Array.of(0, 0, 0, 100, 0, 0, 0, 100, 0), Float32Array.of(0.5, 0.1, 0.6, 0.1, 0.5, 0.2), triangle);
+  assert.deepEqual([...lights].map((c) => Math.round(c * 1000)), [510, 110, 520, 110, 510, 120], 'overlays are lit as the surface they lie on');
+  const halves = await splitMap(parts[0]);
+  assert.ok(halves.length > 1);
+  assert.deepEqual(halves.flatMap(contents).sort(), contents(parts[0]).sort(), 'the parts hold exactly the map');
   console.log('asset store and map parts ok');
 }

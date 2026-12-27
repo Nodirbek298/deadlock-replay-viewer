@@ -1,0 +1,327 @@
+import assert from 'node:assert/strict';
+import { readdirSync, readFileSync } from 'node:fs';
+import { gunzipSync } from 'node:zlib';
+import * as THREE from 'three';
+
+import { effectRecorder, flightAt, ORPHANED, SETUP, SHOWN, SLIDING, UNIT_BEAMS, WALKER_BEAM, WALLED } from '../src/replay/effects.ts';
+import { abilityId } from '../src/replay/ability.ts';
+import modifierParticles from '../src/replay/modifierParticles.json' with { type: 'json' };
+import type { Replay } from '../src/replay/types.ts';
+import { createEffectDraw } from '../src/viewer/effectDraw.ts';
+import type { Material, Sheet } from '../src/viewer/effectDraw.ts';
+import attachments from '../src/viewer/effectAttachments.json' with { type: 'json' };
+import { compileEffect, Compiler, POINT_SIZE, ROW, STEP, System, systemsOf } from '../src/viewer/effectSim.ts';
+import type { CompiledSystem, SystemData } from '../src/viewer/effectSim.ts';
+
+const FX = 'public/game/fx';
+const index: { effects: Record<string, string>; sheets: Record<string, Sheet>; materials: Record<string, Material> } = JSON.parse(readFileSync(`${FX}/index.json`, 'utf8'));
+
+function checkSlides() {
+  const recorder = effectRecorder(() => [10, 0, 0, 90, 0], () => true, () => 3, () => true);
+  recorder.slide('slide 1', 77n, 101, 5);
+  recorder.slide('slide 1', 77n, 101, 6);
+  recorder.slide('slide 1', 78n, 101, 6);
+  recorder.drop('slide 1', 7);
+  recorder.slide('slide 1', 78n, 101, 8);
+  recorder.drop('slide 1', 9);
+  const stream = recorder.finish();
+  assert.deepEqual([[...stream.tick], [...stream.stop], [...stream.cut]], [[5, 8], [7, 9], [0, 0]], 'one effect for each slide, whose dust settles after it');
+  assert.deepEqual([[...stream.point], [...stream.anchor]], [[0, SLIDING, 0, SLIDING], [0, 0, 0, 0]], 'under the hero and led by how it moves');
+  for (const id of Object.values(modifierParticles.slides)) assert.ok(index.effects[BigInt(id).toString(36)], `effect ${id}`);
+}
+
+function checkRecorder() {
+  type Packet = Parameters<ReturnType<typeof effectRecorder>['record']>[0];
+  const places: Record<number, number[]> = { 101: [10, 0, 0, 90, 0], 202: [0, 50, 0, 0, 0], 404: [7, 0, 0, 0, 0] };
+  const pawns: Record<number, number> = { 101: 3 };
+  const recorder = effectRecorder((handle) => places[handle], (handle) => handle in pawns, (handle) => pawns[handle] ?? -1, (handle) => !!places[handle]);
+  const send = (tick: number, packet: object) => recorder.record({ index: 5, ...packet } as Packet, tick);
+  send(1, { createParticle: { particleNameIndex: 77n, entityHandle: 101 } });
+  send(1, { updateParticleTransform: { controlPoint: 1, position: { x: 1, y: 2, z: 3 } } });
+  send(1, { updateParticleTransform: { controlPoint: 1, position: { x: 4, y: 5, z: 6 } } });
+  send(2, { updateParticleTransform: { controlPoint: 1, position: { x: 4, y: 5, z: 6 } } });
+  send(3, { updateParticleEnt: { controlPoint: 0, entityHandle: 202, attachment: 2, fallbackPosition: { x: 0, y: 50, z: 9 } } });
+  recorder.sample(3);
+  places[202] = [0, 60, 0, 0, 5];
+  recorder.sample(4);
+  recorder.sample(5);
+  send(6, { updateParticleShouldDraw: { shouldDraw: false } });
+  send(8, { destroyParticle: { destroyImmediately: true } });
+  send(9, { updateParticleTransform: { controlPoint: 1, position: { x: 0, y: 0, z: 0 } } });
+  send(10, { createParticle: { particleNameIndex: 78n, entityHandle: 0xffffff } });
+  recorder.beam('guardian', 79n, 202, 5, [1, 1, 1], 12);
+  recorder.beam('guardian', 79n, 202, 5, [2, 2, 2], 13);
+  recorder.beam('guardian', 79n, 202, 5, undefined, 14);
+  send(20, { createParticle: { particleNameIndex: 80n, entityHandle: 303 } });
+  recorder.sample(20);
+  places[303] = [0, 0, 0, 0, 0];
+  recorder.sample(21);
+  send(30, { type: 9 });
+  delete places[303];
+  recorder.sample(31);
+  send(40, { createParticle: { particleNameIndex: 81n, entityHandle: 404 } });
+  recorder.sample(40);
+  pawns[404] = 4;
+  send(41, { index: 6, createParticle: { particleNameIndex: 82n, entityHandle: 404, controlPointConfiguration: 'tier2' } });
+  send(41, { index: 6, updateParticleEnt: { controlPoint: 0, entityHandle: 101, attachment: 9 } });
+  send(41, { index: 6, updateParticleEnt: { controlPoint: 1, entityHandle: 404, attachment: 8 } });
+  recorder.hold('modifier 1', 'poison', 83n, 404, 42);
+  recorder.hold('modifier 1', 'poison', 83n, 404, 43);
+  recorder.hold('rocket', 'fire', 84n, 404, 43, 6);
+  recorder.link('link 1', 'poison', 85n, 101, 404, 43);
+  recorder.drop('modifier 1', 44);
+  recorder.drop('link 1', 45);
+  recorder.sample(46);
+  places[505] = [1, 2, 3, 180, 0];
+  recorder.meet(505);
+  delete places[505];
+  send(47, { createParticle: { particleNameIndex: 86n, entityHandle: 505 } });
+  const stream = recorder.finish();
+  assert.deepEqual([...stream.effect].map((i) => stream.ids[i]), [77, 78, 79, 80, 81, 82, 83, 84, 85, 86].map((id) => id.toString(36)));
+  assert.deepEqual([[...stream.tick], [...stream.stop], [...stream.cut]], [[1, 10, 12, 20, 40, 41, 42, 43, 43, 47], [8, -1, 14, 31, -1, -1, 44, -1, 45, -1], [1, 0, 0, ORPHANED, 0, 0, 0, 0, 0, 0]],
+    'an effect without an end of its own goes with its owner, even once its index is free');
+  const rows = (i: number) => Array.from({ length: stream.first[i + 1] - stream.first[i] }, (_, k) => {
+    const row = stream.first[i] + k;
+    return [stream.at[row], stream.point[row], stream.anchor[row], stream.attachment[row], ...stream.place.subarray(row * 3, row * 3 + 3)];
+  });
+  assert.deepEqual(rows(0), [[1, 0, 0, 0, 0, 0, 0], [1, 1, -1, 0, 4, 5, 6], [3, 0, 1, 2, 0, 0, 9], [6, SHOWN, -1, 0, 0, 0, 0]],
+    'one row for each change, the owner standing in until a message places the effect');
+  assert.deepEqual(rows(1), [], 'an index is used again for another effect');
+  assert.deepEqual(rows(2).map(([tick, point]) => [tick, point]), [[12, 0], [12, 1], [13, 1]]);
+  assert.deepEqual([[...stream.anchors], [...stream.heroes]], [[101, 202, 303, 404], [3, -1, -1, 4]], 'a pawn that is seen before its hero is known still becomes that hero');
+  assert.deepEqual(stream.tracks.map(({ anchor, rows }) => [anchor, ...rows]), [[1, 3, 0, 50, 0, 0, 0, 4, 0, 60, 0, 0, 5], [2, 21, 0, 0, 0, 0, 0]], 'only movement the replay lacks is followed');
+  assert.deepEqual(rows(3), [[20, 0, 2, 0, 0, 0, 0]], 'an owner that arrives after its effect still carries it from the start');
+  assert.deepEqual(rows(9), [[47, 0, -1, 0, 1, 2, 3]], 'an effect of something that went in the same tick stays where that was');
+  assert.deepEqual([...stream.turns].map(Math.round), [0, 0, 1, 0]);
+  assert.deepEqual(stream.setups, ['tier2', 'preview']);
+  assert.deepEqual(rows(5), [[41, SETUP, 3, 0, 0, 0, 0], [41, 0, 0, 9, 0, 0, 0], [41, 1, 3, 8, 0, 0, 0]], 'the control points of a named setup');
+  assert.deepEqual(rows(6), [[42, 0, 3, 0, 0, 0, 0], [42, SETUP, 3, 1, 0, 0, 0]]);
+  assert.deepEqual(rows(7), [[43, 0, 3, 0, 0, 0, 0], [43, 5, -1, 0, 1, 0, 0], [43, SETUP, 3, 1, 0, 0, 0], [43, 2, -1, 0, 6, 6, 6]], 'a projectile emits, as wide as it is');
+  assert.deepEqual(rows(8), [[43, 0, 0, 9, 0, 0, 0], [43, 1, 3, 8, 0, 0, 0]], 'strung between the attachments that the demo uses between the same two');
+
+  const beside = effectRecorder(() => [100, 0, 0, 90, 0], () => true, () => 0, () => true);
+  beside.record({ index: 1, createParticle: { particleNameIndex: 87n, entityHandle: 0xffffff } } as Packet, 1);
+  beside.record({ index: 1, updateParticleEnt: { controlPoint: 0, entityHandle: 101, attachment: 0, offsetPosition: { x: 0, y: 45, z: 15 } } } as Packet, 1);
+  assert.deepEqual([...beside.finish().place].map(Math.round), [-45, 0, 15], 'an offset turns with the entity it is from');
+
+  const tornado = effectRecorder(() => [0, 0, 0, 0, 0], () => true, () => 0, () => true);
+  tornado.hold('modifier 1', 'cast', BigInt(Object.values(modifierParticles.attached).find((id) => index.effects[BigInt(id).toString(36)] === 'abilities/mirage/mirage_tornado')!), 1, 5);
+  const { point, place } = tornado.finish();
+  const size = point.lastIndexOf(1) * 3;
+  assert.ok(size > point.indexOf(SETUP) * 3, 'the size of a tornado comes after what its file sets up');
+  assert.deepEqual([...place.subarray(size, size + 3)].map(Math.round), [157, 20, 315]);
+}
+
+function checkAbilities() {
+  const recorder = effectRecorder((handle) => handle === 101 ? [0, 0, 0, 0, 0] : undefined, () => false, () => -1, (handle) => handle === 101);
+  recorder.beam('hyper', 91n, 101, 46, [100, 0, 0], 2, [1, 2, 3]);
+  recorder.beam('hyper', 91n, 101, 46, undefined, 6);
+  recorder.zap(101, [1, 2, 3], 4);
+  const stream = recorder.finish();
+  const rows = [0, 1].map((i) => Array.from({ length: stream.first[i + 1] - stream.first[i] }, (_, k) => {
+    const row = stream.first[i] + k;
+    return [stream.at[row], stream.point[row], stream.attachment[row], ...stream.place.subarray(row * 3, row * 3 + 3)];
+  }));
+  assert.deepEqual(rows[0], [[2, 0, 46, 0, 0, 0], [2, 2, 0, 1, 2, 3], [2, 3, 0, 0, 0, 0], [2, 1, WALLED, 100, 0, 0]], 'the Hyper Beam ends at the wall in its way');
+  assert.deepEqual(rows[1].at(-1), [4, 1, 0, 1, 2, 3]);
+}
+
+/** A grenade flies from the hand of who throws it to where its first pulse is. */
+function checkBullets() {
+  const recorder = effectRecorder((handle) => handle === 101 ? [0, 0, 0, 0, 0] : undefined, () => false, () => -1, () => true);
+  const grenade = { hero: 0, team: 0 as const, x: 0, y: 0, z: 60, pitch: -45, yaw: 90 };
+  assert.ok(!recorder.launch({ ...grenade, tick: 1, weapon: abilityId('citadel_weapon_chrono_set') }, 101, 64, false), 'guns have tracers of their own');
+  for (const tick of [2, 80]) assert.ok(recorder.launch({ ...grenade, tick, weapon: abilityId('citadel_ability_chrono_pulse_grenade') }, 101, 64, false));
+  const spot = [0, 0, 0], effect = Object.entries(index.effects).find(([, path]) => path === 'abilities/chrono/chrono_time_bomb_aoe')![0];
+  const id = [...effect].reduce((sum, digit) => sum * 36n + BigInt(parseInt(digit, 36)), 0n);
+  flightAt({ anchor: 0, tick: 2, from: [0, 0, 60], way: [0, 1600 * Math.SQRT1_2, 1600 * Math.SQRT1_2], fall: 800 }, 49, 64, spot);
+  assert.ok(spot[1] > 800 && spot[2] > 600, 'on an arc');
+  for (let tick = 2; tick < 600; tick++) {
+    if (tick === 50) {
+      recorder.record({ index: 5, createParticle: { particleNameIndex: id, entityHandle: 0xffffff } } as Parameters<typeof recorder.record>[0], tick);
+      recorder.record({ index: 5, updateParticleTransform: { controlPoint: 0, position: { x: spot[0], y: spot[1], z: spot[2] } } } as Parameters<typeof recorder.record>[0], tick);
+    }
+    recorder.land(tick, 64);
+  }
+  const { flights, stop } = recorder.finish();
+  assert.deepEqual([flights.map(({ struck }) => !!struck), [...stop]], [[true, false], [50, 400, -1]], 'one that strikes nothing flies on until its time is up');
+}
+
+export function checkEffects() {
+  checkSlides();
+  checkRecorder();
+  checkAbilities();
+  checkBullets();
+  const mapped = { type: 'RANDOM_UNIFORM', flRandomMin: 2, flRandomMax: 3, map: 'MULT', flMultFactor: 0 };
+  const { now } = new System(compileEffect(() => ({ emit: [], op: [] }) as unknown as SystemData, 'mapped')!, 1, { world: { eye: [0, 0, 0], ground: () => undefined }, bodies: [] });
+  const value = new Compiler().num(mapped)({ seed: 1, now, time: 0 } as System, 0);
+  assert.ok(value >= 2 && value <= 3, 'a random input keeps none of the mapping it had before');
+  const systems: Record<string, SystemData> = {};
+  for (const file of readdirSync(`${FX}/systems`)) if (/^(abilities-(familiar|inferno|shiv|tengu)|generic|trooper|npc-tier2boss|weapon_fx-npc)\.bin$/.test(file)) Object.assign(systems, JSON.parse(gunzipSync(readFileSync(`${FX}/systems/${file}`)).toString()));
+  for (const { id } of [...UNIT_BEAMS.values(), { id: WALKER_BEAM.aim }, { id: WALKER_BEAM.fire }]) assert.ok(index.effects[id.toString(36)], `effect ${id}`);
+
+  const asked = new Set<string>();
+  const texture = new THREE.Texture();
+  const draw = createEffectDraw(new THREE.Group().rotateX(-Math.PI / 2), {
+    sheets: index.sheets, materials: index.materials,
+    get(name) {
+      asked.add(name);
+      return texture;
+    },
+  }, new THREE.Fog(0, 1, 2), () => {});
+  const camera = new THREE.PerspectiveCamera(70, 1.6, 1, 10000);
+  camera.position.set(-300, 120, 0);
+  camera.lookAt(0, 50, 0);
+  camera.updateMatrixWorld();
+  draw.aim(camera);
+
+  const known = new Map<string, CompiledSystem>();
+  const world = { eye: [-300, 0, 120], ground: (_x: number, _y: number, z: number, reach: number) => z >= 0 && z <= reach ? 0 : undefined };
+  const unseen = { hitboxes: [[0, 0, 0, 0, 0, 5, 8]], bones: new Float32Array(12) };
+  const start = (system: CompiledSystem) => {
+    const root = new System(system, 42, { world, bodies: [unseen] });
+    for (let point = 0; point < 8; point++) root.setPoint(point, point * 150, 0, 60);
+    root.settle();
+    return root;
+  };
+  const state = (system: System): number[] => [system.count, ...system.now.subarray(0, system.count * ROW), ...system.children.flatMap(state)];
+  for (const [path, ticks] of [
+    ['generic/headshot', 4], ['generic/sprint', 30], ['trooper/trooper_death_sn', 12], ['trooper/trooper_sapphire_damage', 3], ['weapon_fx/npc/t1_guardian_beam', 40],
+    ['npc/tier2boss/tier2boss_electric_beam_charge', 40], ['npc/tier2boss/tier2boss_laser_beam', 40], ['abilities/inferno/inferno_fire_bomb_explode', 12],
+  ] as const) {
+    const system = compileEffect((name) => systems[name], `particles/${path}.vpcf`, known);
+    assert.ok(system, path);
+    const once = start(system), again = start(system);
+    for (let i = 0; i < ticks; i++) {
+      for (const root of [once, again]) {
+        root.step(STEP);
+        root.settle();
+      }
+      again.part = 0.3;
+      draw.fill([again], 1);
+    }
+    const seen = state(once);
+    assert.ok(seen.every(Number.isFinite), `${path} stays finite`);
+    assert.deepEqual(state(again), seen, `${path} looks the same however often a moment is drawn`);
+    draw.fill([once], 1);
+    assert.ok(draw.quads > 0 && draw.batches <= 3, `${path} draws ${draw.quads} quads in ${draw.batches} batches`);
+    for (const part of systemsOf(system)) for (const name of draw.texturesOf(part)) assert.ok(asked.add(name));
+  }
+  // Rem asleep on an ally's back, who holds a candle.
+  const rem = start(compileEffect((name) => systems[name], 'particles/abilities/familiar/familiar_tagalong_entity.vpcf', known)!);
+  for (let i = 0; i < 40; i++) {
+    rem.step(STEP);
+    rem.settle();
+  }
+  const find = (system: System, name: string): System | undefined => system.system.path.endsWith(`/${name}.vpcf`) ? system : system.children.map((child) => find(child, name)).find(Boolean);
+  const [body, flame] = ['familiar_tagalong_entity_model', 'familiar_tagalong_entity_candle_flame'].map((name) => find(rem, name)!);
+  assert.equal(body.count, 1);
+  assert.ok(flame.count > 0);
+  const { muzzle_fx: wick } = attachments['heroes_wip-familiar-familiar_wip'];
+  const candle = Math.hypot(...[0, 1, 2].map((k) => body.points[POINT_SIZE + k] - body.now[k]));
+  assert.ok(Math.abs(candle - Math.hypot(...wick) * 0.6) < 1, `the candle is ${candle} from her feet`);
+
+  // Ivy's vine hangs between two allies and does not fall off them.
+  const vine = start(compileEffect((name) => systems[name], 'particles/abilities/tengu/tengu_tether_beam_vines_straight_cable.vpcf', known)!);
+  for (let i = 0; i < 300; i++) {
+    vine.step(STEP);
+    vine.settle();
+  }
+  const heights = Array.from({ length: vine.count }, (_, i) => vine.now[i * ROW + 2]);
+  assert.equal(heights.length, 9);
+  assert.ok(Math.min(...heights) < 55 && Math.min(...heights) > -20, `the vine hangs down to ${Math.min(...heights)}`);
+
+  const files = new Set(readdirSync(`${FX}/textures`));
+  for (const name of asked) assert.ok(files.has(`${name}.webp`), `texture ${name}`);
+  draw.dispose();
+}
+
+/** What the demo names has to be there to be played. */
+export function checkEffectStream(replay: Replay) {
+  const { ids, effect, tick, stop, first, point, anchor, anchors, heroes, setups } = replay.effects!;
+  assert.ok(effect.length > 10000);
+  assert.deepEqual(ids.filter((id) => !index.effects[id]), [], 'every effect of the demo is exported');
+  for (let i = 0; i < effect.length; i++) {
+    assert.ok(!i || tick[i] >= tick[i - 1]);
+    assert.ok(stop[i] < 0 || stop[i] >= tick[i]);
+  }
+  assert.equal(first[effect.length], anchor.length);
+  assert.ok(anchor.every((i) => i < anchors.length));
+  const lost = Array.from(effect.keys()).filter((i) => !point.subarray(first[i], first[i + 1]).some((at) => at === 0 || at === SETUP));
+  assert.ok(lost.length <= 5, `${lost.length} effects are nowhere`);
+  assert.deepEqual([...new Set(heroes)].filter((i) => i >= 0).sort((a, b) => a - b), replay.heroes.map((_, i) => i), 'effects follow every hero');
+  assert.ok(setups.length > 0);
+
+  const { attached } = modifierParticles as { attached: Record<string, string> };
+  // One of them names a file that the game does not have.
+  assert.ok(Object.values(attached).filter((id) => !index.effects[BigInt(id).toString(36)]).length <= 1, 'the effects of modifiers are exported');
+  const starting = new Map<string, number[]>();
+  effect.forEach((kind, i) => {
+    const name = index.effects[ids[kind]].split('/').at(-1)!;
+    const list = starting.get(name);
+    if (list) list.push(i);
+    else starting.set(name, [i]);
+  });
+  /** Whether an effect hangs from all of these heroes over the same time. */
+  const shows = (names: string[], from: number, to: number, on: number[]) => names.some((name) => starting.get(name)?.some((i) => {
+    if (Math.abs(tick[i] - from) > 8 || Math.abs(stop[i] - to) > 8) return false;
+    const held = Array.from(anchor.subarray(first[i], first[i + 1]), (at) => heroes[at]);
+    return on.every((hero) => held.includes(hero));
+  }));
+  for (const event of replay.modifiers ?? []) {
+    const names = STATUSES[`${event.phase ?? ''}${event.ability}`];
+    assert.ok(names && shows(names, event.tick, event.end, [event.to]), `${event.ability} at ${event.tick} has its effect`);
+  }
+  /** Whether an effect of that name starts within some ticks, on that hero. */
+  const starts = (names: RegExp) => {
+    const at = new Set<number>(), on = new Set<string>();
+    for (const [name, list] of starting) {
+      if (!names.test(name)) continue;
+      for (const i of list) {
+        at.add(tick[i]);
+        for (const held of anchor.subarray(first[i], first[i + 1])) if (heroes[held] >= 0) on.add(`${tick[i]} ${heroes[held]}`);
+      }
+    }
+    return (from: number, within: number, hero = -1, before = within) => Array.from({ length: before + within + 1 }, (_, k) => from - before + k)
+      .some((when) => hero < 0 ? at.has(when) : on.has(`${when} ${hero}`));
+  };
+  const contact = starts(/melee.*impact|melee_impact|parry/), flash = starts(/muzzle_flash|weapon_firing/), travel = starts(/^mirage_teleport/), burst = starts(/explo|impact/);
+  assert.ok(replay.hits.every((hit) => !hit.melee || contact(hit.tick, 4)), 'every melee hit has its impact');
+  const fired = replay.shots.filter(({ hero }) => hero >= 0);
+  // Violet's brush flicks a few ticks before its paint flies. Abilities that throw something also count as shots, without a flash.
+  const flashed = fired.filter((shot) => flash(shot.tick, 2, shot.hero, 8)).length;
+  assert.ok(flashed > fired.length * 0.94, `${flashed} of ${fired.length} shots have their muzzle flash`);
+  assert.ok(replay.casts.every((cast) => cast.ability !== 'mirage_teleport' || travel(cast.tick, 8, cast.hero)), 'travel has its wind');
+  for (const { ability, start, pos } of replay.projectiles) {
+    if (!/rocket_barrage/.test(ability ?? '')) continue;
+    assert.ok(burst((start + pos.length / 3 - 1) * replay.ticksPerSample, 8), 'every rocket has its explosion');
+  }
+  for (const link of replay.links ?? []) assert.ok(shows(LINKS[link.ability] ?? [], link.tick, link.end, [link.from, link.to]), `${link.ability} at ${link.tick} has its line`);
+}
+
+/** What the game shows on a hero for as long as a status lasts. */
+const STATUSES: Record<string, string[]> = {
+  citadel_ability_sticky_bomb: ['bebop_sticky_bomb_debuff'],
+  ability_ratking_ratarmor: ['ratking_ratshield_start'],
+  ability_bookworm_knightbarrier: ['bookworm_shield'],
+  ability_flame_dash: ['inferno_flame_dash', 'inferno_flame_dash_tag_enemy'],
+  citadel_ability_chrono_pulse_grenade: ['tech_resist_debuff'],
+  warningability_warden_lock_down: ['warden_keep_out_debuff'],
+  immobilizedability_warden_lock_down: ['warden_lockdown_root'],
+  ability_afterburn: ['inferno_afterburn_debuff'],
+  citadel_ability_storm_cloud: ['gigawatt_storm_cloud_cast_enemy'],
+  ability_doorman_bomb: ['doorman_bell_debuff'],
+  ability_priest_flashbang: ['priest_flashbang_burn'],
+  mirage_fire_beetles: ['mirage_fire_beetles_debuff'],
+  upgrade_toxic_bullets: ['burning_bullets_tgt'],
+  upgrade_spirit_burn: ['spirit_burn_debuff'],
+};
+/** What it strings between two of them. */
+const LINKS: Record<string, string[]> = {
+  ability_artist_tether: ['artist_immobilize_buildup'],
+  ability_life_drain: ['ghost_life_drain'],
+  citadel_ability_hook: ['bebop_hook_retrieve'],
+  citadel_ability_tangotether: ['tengu_tether'],
+  citadel_ability_bull_heal: ['abrams_siphon_life_debuff'],
+  citadel_ability_tengu_airlift: ['tengu_airlift_grab'],
+};

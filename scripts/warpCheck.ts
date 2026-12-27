@@ -1,8 +1,10 @@
 import assert from 'node:assert/strict';
 
-import * as THREE from 'three';
-import { createTimeWalls } from '../src/viewer/timeWalls.ts';
+import { SHOWN } from '../src/replay/effects.ts';
 import type { Replay } from '../src/replay/types.ts';
+
+/** particles/abilities/chrono/chrono_time_wall.vpcf */
+const WALL = 'xgaw4pi3oej5';
 
 export function checkWarps(replay: Replay) {
   const walls = replay.timeWalls ?? [];
@@ -27,27 +29,19 @@ export function checkWarps(replay: Replay) {
     : [14218, 14570, -368.625, 1344.28125, 454.75]);
   assert.deepEqual([wall.pitch, wall.yaw, wall.roll].map(Math.round), first ? [11, -61, 0] : [0, -35, 0]);
   assert.deepEqual([wall.depth, wall.width, wall.height].map(Math.round), [20, 315, 157]);
-  const world = new THREE.Group();
-  const draw = createTimeWalls(replay, world, () => '#4d8df0');
-  const active = (tick: number) => {
-    draw(tick);
-    return world.children.filter(mesh => mesh.visible).length;
-  };
-  const mesh = world.children[0] as THREE.Mesh<THREE.BoxGeometry, THREE.ShaderMaterial>;
-  assert.deepEqual(mesh.position.toArray(), [wall.x, wall.y, wall.z]);
-  assert.deepEqual(mesh.scale.toArray(), [wall.depth, wall.width, wall.height]);
-  const normal = new THREE.Vector3(1, 0, 0).applyQuaternion(mesh.quaternion);
-  const yaw = THREE.MathUtils.degToRad(wall.yaw), pitch = THREE.MathUtils.degToRad(wall.pitch);
-  assert.ok(normal.distanceTo(new THREE.Vector3(Math.cos(pitch) * Math.cos(yaw), Math.cos(pitch) * Math.sin(yaw), -Math.sin(pitch))) < 1e-6);
-  draw((wall.tick + wall.end) / 2);
-  assert.equal(mesh.material.uniforms.remaining.value, 0.5);
-  assert.deepEqual([wall.tick - 1, wall.tick, wall.end - 1, wall.end, wall.end + 31, wall.tick].map(active),
-    [0, 1, 1, 0, 0, 1], 'the cleanup delay must not extend the wall');
-  assert.equal(mesh.material.uniforms.age.value, 0, 'rewind resets the effect clock');
+  const { ids, effect, tick, first: rows, at, point, place } = replay.effects!;
+  const shown = [...effect.keys()].filter((i) => ids[effect[i]] === WALL);
+  assert.deepEqual(shown.map((i) => tick[i]), walls.map((w) => w.tick), 'the game sends an effect for every wall');
+  for (const [k, i] of shown.entries()) {
+    const last = rows[i + 1] - 1;
+    assert.deepEqual([point[last], place[last * 3], at[last]], [SHOWN, 0, Math.floor(walls[k].end)], 'the effect is hidden when the wall ends');
+    const row = [...point.slice(rows[i], rows[i + 1])].indexOf(0) + rows[i];
+    assert.equal(at[row], tick[i]);
+    assert.ok(Math.hypot(place[row * 3] - walls[k].x, place[row * 3 + 1] - walls[k].y) < 1);
+  }
   if (!first) {
     const upgraded = walls.find((w) => w.tick === 60029)!;
     assert.deepEqual([upgraded.width, upgraded.height].map(Math.round), [485, 220]);
     assert.equal(upgraded.end, 60766.28125);
-    assert.deepEqual([60766, 60767, 60766].map(active), [1, 0, 1]);
   }
 }

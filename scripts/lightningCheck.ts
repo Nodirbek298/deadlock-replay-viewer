@@ -1,43 +1,6 @@
 import assert from 'node:assert/strict';
 
-import * as THREE from 'three';
-import { createShots } from '../src/viewer/shots.ts';
-import { createHits } from '../src/viewer/hits.ts';
 import type { Replay } from '../src/replay/types.ts';
-
-export function checkLightningEffects() {
-  const group = new THREE.Group();
-  const ball = {
-    team: 1, ability: 'citadel_ability_lightning_ball', radius: 200, start: 5, pos: Float32Array.of(10, 0, 0, 20, 0, 0),
-    pulses: [
-      { tick: 6, from: [10, 0, 0], to: [355, 10, 0], damage: 7, absorbed: 0 },
-      { tick: 7, from: [20, 0, 0], to: [0, 120, 0], damage: 0, absorbed: 9 },
-    ],
-  };
-  const replay = { tickRate: 64, ticksPerSample: 1, heroes: [], shots: [], hits: [], projectiles: [ball],
-    unitHits: [{ tick: 6, projectilePulse: true, x: 355, y: 10, z: 0 }] } as unknown as Replay;
-  const draw = createShots(replay, group, () => '#fff');
-  const lines = (group.children[0] as THREE.Mesh).geometry as THREE.InstancedBufferGeometry;
-  const [, orbs, impacts] = group.children as THREE.InstancedMesh[];
-  const trace = (tick: number) => {
-    draw.update(tick);
-    return lines.getAttribute('instanceStart').array.slice(0, lines.instanceCount * 6);
-  };
-  assert.ok(!trace(5.8).includes(355));
-  const hit = trace(6);
-  assert.equal(hit[0], 10, 'the bolt starts at the recorded damage source before movement');
-  assert.ok(hit.includes(355), 'damage can reach past the particle radius');
-  trace(6.9);
-  assert.equal(orbs.count, 1);
-  const last = trace(7);
-  assert.ok(last.includes(120) && last.includes(355), 'removal tick can still carry a pulse');
-  assert.equal(orbs.count + impacts.count, 0, 'no explosion on removal');
-  assert.equal(trace(14).length, 0);
-  assert.deepEqual(trace(6), hit);
-  const other = new THREE.Group();
-  createHits(replay, other, [], () => '#fff').update(6, 64);
-  assert.equal(((other.children[0] as THREE.Mesh).geometry as THREE.InstancedBufferGeometry).instanceCount, 0);
-}
 
 export function checkLightning(replay: Replay) {
   const balls = replay.projectiles.filter(p => p.ability === 'citadel_ability_lightning_ball');

@@ -1,0 +1,271 @@
+import {
+  ADDITIVE, CACHE_READ, CACHE_WRITE, FOLLOW, MASK, MASK_BLEND, MASK_CONSTANT, MASK_SCALE, MODEL_SPACE, SAMPLE, TWO_BONE_IK,
+} from '../replay/recipe.ts';
+import type { PoseTask, PoseTasks } from '../replay/recipe.ts';
+import { createPose, mixRotation, sampleClip } from './library.ts';
+import type { BonePose, ClipLibrary } from './library.ts';
+
+/** A task beside the recorded ones: the pose the bones already have. */
+export const CURRENT = 15;
+
+function turn(out: Float32Array, o: number, a: Float32Array, i: number, b: Float32Array, j: number) {
+  const ax = a[i], ay = a[i + 1], az = a[i + 2], aw = a[i + 3];
+  const bx = b[j], by = b[j + 1], bz = b[j + 2], bw = b[j + 3];
+  out[o] = aw * bx + ax * bw + ay * bz - az * by;
+  out[o + 1] = aw * by - ax * bz + ay * bw + az * bx;
+  out[o + 2] = aw * bz + ax * by - ay * bx + az * bw;
+  out[o + 3] = aw * bw - ax * bx - ay * by - az * bz;
+}
+
+function turnBack(out: Float32Array, o: number, a: Float32Array, i: number, b: Float32Array, j: number) {
+  const ax = -a[i], ay = -a[i + 1], az = -a[i + 2], aw = a[i + 3];
+  const bx = b[j], by = b[j + 1], bz = b[j + 2], bw = b[j + 3];
+  out[o] = aw * bx + ax * bw + ay * bz - az * by;
+  out[o + 1] = aw * by - ax * bz + ay * bw + az * bx;
+  out[o + 2] = aw * bz + ax * by - ay * bx + az * bw;
+  out[o + 3] = aw * bw - ax * bx - ay * by - az * bz;
+}
+
+function move(a: BonePose, b: BonePose, bone: number, weight: number) {
+  for (let k = bone * 3; k < bone * 3 + 3; k++) {
+    a.position[k] += (b.position[k] - a.position[k]) * weight;
+    a.scale[k] += (b.scale[k] - a.scale[k]) * weight;
+  }
+}
+
+/** Blends the whole pose `b` into `a`. */
+export function blend(a: BonePose, b: BonePose, weight: number, mask?: Float32Array) {
+  for (let bone = 0; bone < a.rotation.length / 4; bone++) {
+    const share = mask ? weight * mask[bone] : weight;
+    if (!share) continue;
+    mixRotation(a.rotation, bone * 4, a.rotation, bone * 4, b.rotation, bone * 4, share);
+    move(a, b, bone, share);
+  }
+}
+
+const spare = new Float32Array(16);
+
+function addPose(a: BonePose, b: BonePose, weight: number, mask?: Float32Array) {
+  for (let bone = 0; bone < a.rotation.length / 4; bone++) {
+    const share = mask ? weight * mask[bone] : weight;
+    if (!share) continue;
+    turn(spare, 0, a.rotation, bone * 4, b.rotation, bone * 4);
+    mixRotation(a.rotation, bone * 4, a.rotation, bone * 4, spare, 0, share);
+    for (let k = bone * 3; k < bone * 3 + 3; k++) {
+      a.position[k] += b.position[k] * share;
+      a.scale[k] *= 1 + (b.scale[k] - 1) * share;
+    }
+  }
+}
+
+let under = new Float32Array(0);
+let over = new Float32Array(0);
+let result = new Float32Array(0);
+
+/** Blends rotations as they stand in the model, so a masked upper body keeps its bearing whatever the hips do. */
+function blendInModel(a: BonePose, b: BonePose, parents: number[], weight: number, mask?: Float32Array) {
+  if (under.length < a.rotation.length) {
+    under = new Float32Array(a.rotation.length);
+    over = new Float32Array(a.rotation.length);
+    result = new Float32Array(a.rotation.length);
+  }
+  for (let bone = 0; bone < parents.length; bone++) {
+    const i = bone * 4;
+    const parent = parents[bone] * 4;
+    if (parent < 0) {
+      for (let k = i; k < i + 4; k++) {
+        under[k] = a.rotation[k];
+        over[k] = b.rotation[k];
+      }
+    } else {
+      turn(under, i, under, parent, a.rotation, i);
+      turn(over, i, over, parent, b.rotation, i);
+    }
+    const share = mask ? weight * mask[bone] : weight;
+    if (share) {
+      mixRotation(result, i, under, i, over, i, share);
+      if (parent < 0) for (let k = i; k < i + 4; k++) a.rotation[k] = result[k];
+      else turnBack(a.rotation, i, result, parent, result, i);
+      move(a, b, bone, share);
+    } else if (parent < 0) for (let k = i; k < i + 4; k++) result[k] = under[k];
+    else turn(result, i, result, parent, a.rotation, i);
+  }
+}
+
+/** Position, rotation and scale of a bone in the model, by walking up from it. */
+class Place {
+  readonly position = new Float32Array(3);
+  readonly rotation = new Float32Array(4);
+  scale = 1;
+
+  read({ position, rotation, scale }: BonePose, parents: number[], bone: number) {
+    this.position.fill(0);
+    this.rotation.fill(0)[3] = 1;
+    this.scale = 1;
+    for (; bone >= 0; bone = parents[bone]) {
+      const size = scale[bone * 3];
+      for (let k = 0; k < 3; k++) this.position[k] *= size;
+      spin(this.position, rotation, bone * 4, this.position);
+      for (let k = 0; k < 3; k++) this.position[k] += position[bone * 3 + k];
+      turn(spare, 0, rotation, bone * 4, this.rotation, 0);
+      for (let k = 0; k < 4; k++) this.rotation[k] = spare[k];
+      this.scale *= size;
+    }
+    return this;
+  }
+}
+
+function spin(out: Float32Array, q: Float32Array, i: number, v: ArrayLike<number>) {
+  const x = q[i], y = q[i + 1], z = q[i + 2], w = q[i + 3];
+  const vx = v[0], vy = v[1], vz = v[2];
+  const tx = 2 * (y * vz - z * vy), ty = 2 * (z * vx - x * vz), tz = 2 * (x * vy - y * vx);
+  out[0] = vx + w * tx + y * tz - z * ty;
+  out[1] = vy + w * ty + z * tx - x * tz;
+  out[2] = vz + w * tz + x * ty - y * tx;
+}
+
+const goal = new Place();
+const frame = new Place();
+const upper = new Place();
+const lower = new Place();
+const tip = new Place();
+const local = new Float32Array(3);
+const back = new Float32Array(4);
+
+/** Puts a bone at a place in the model by changing its local transform. */
+function put(pose: BonePose, parents: number[], bone: number, place: Place, rotate: boolean) {
+  const parent = parents[bone];
+  if (parent < 0) return;
+  frame.read(pose, parents, parent);
+  for (let k = 0; k < 3; k++) local[k] = (place.position[k] - frame.position[k]) / frame.scale;
+  for (let k = 0; k < 4; k++) back[k] = k < 3 ? -frame.rotation[k] : frame.rotation[k];
+  spin(local, back, 0, local);
+  pose.position.set(local, bone * 3);
+  if (rotate) turnBack(pose.rotation, bone * 4, frame.rotation, 0, place.rotation, 0);
+}
+
+const to = new Float32Array(3);
+const from = new Float32Array(3);
+const arc = new Float32Array(4);
+
+/** The rotation that takes one direction to another. */
+function between(a: Float32Array, b: Float32Array) {
+  const lengths = Math.hypot(a[0], a[1], a[2]) * Math.hypot(b[0], b[1], b[2]);
+  arc[0] = a[1] * b[2] - a[2] * b[1];
+  arc[1] = a[2] * b[0] - a[0] * b[2];
+  arc[2] = a[0] * b[1] - a[1] * b[0];
+  arc[3] = lengths + a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+  const size = Math.hypot(arc[0], arc[1], arc[2], arc[3]);
+  if (size < 1e-8) arc.fill(0)[3] = 1;
+  else for (let k = 0; k < 4; k++) arc[k] /= size;
+  return arc;
+}
+
+/** Turns a bone, given where it is, by `arc` in the model. */
+function swing(pose: BonePose, parents: number[], bone: number, place: Place) {
+  turn(place.rotation, 0, arc, 0, place.rotation, 0);
+  put(pose, parents, bone, place, true);
+}
+
+/** Bends a limb so its end takes the place of another bone. */
+function reach(pose: BonePose, parents: number[], bone: number, target: number, weight: number) {
+  const middle = parents[bone];
+  const top = parents[middle];
+  if (!(top >= 0) || weight <= 0) return;
+  goal.read(pose, parents, target);
+  upper.read(pose, parents, top);
+  lower.read(pose, parents, middle);
+  tip.read(pose, parents, bone);
+  for (let k = 0; k < 3; k++) goal.position[k] = tip.position[k] + (goal.position[k] - tip.position[k]) * weight;
+  mixRotation(goal.rotation, 0, tip.rotation, 0, goal.rotation, 0, weight);
+
+  for (let k = 0; k < 3; k++) {
+    from[k] = tip.position[k] - lower.position[k];
+    to[k] = upper.position[k] - lower.position[k];
+    local[k] = goal.position[k] - upper.position[k];
+  }
+  const shin = Math.hypot(from[0], from[1], from[2]);
+  const thigh = Math.hypot(to[0], to[1], to[2]);
+  if (!shin || !thigh) return;
+  const distance = Math.max(Math.abs(thigh - shin) + 1e-4, Math.min(thigh + shin - 1e-4, Math.hypot(local[0], local[1], local[2])));
+  const bent = Math.acos(Math.max(-1, Math.min(1, (from[0] * to[0] + from[1] * to[1] + from[2] * to[2]) / (shin * thigh))));
+  const wanted = Math.acos(Math.max(-1, Math.min(1, (thigh * thigh + shin * shin - distance * distance) / (2 * thigh * shin))));
+  // Around the joint's own hinge, from the upper part towards the lower one.
+  const x = to[1] * from[2] - to[2] * from[1], y = to[2] * from[0] - to[0] * from[2], z = to[0] * from[1] - to[1] * from[0];
+  const size = Math.hypot(x, y, z);
+  if (size > 1e-6) {
+    const half = (wanted - bent) / 2;
+    const sine = Math.sin(half) / size;
+    arc[0] = x * sine;
+    arc[1] = y * sine;
+    arc[2] = z * sine;
+    arc[3] = Math.cos(half);
+    swing(pose, parents, middle, lower);
+    tip.read(pose, parents, bone);
+  }
+  for (let k = 0; k < 3; k++) {
+    from[k] = tip.position[k] - upper.position[k];
+    to[k] = goal.position[k] - upper.position[k];
+  }
+  between(from, to);
+  swing(pose, parents, top, upper);
+  tip.read(pose, parents, bone);
+  tip.rotation.set(goal.rotation);
+  put(pose, parents, bone, tip, true);
+}
+
+const masks: Float32Array[] = [];
+
+function mask(library: ClipLibrary, task: PoseTask) {
+  const bones = library.bones.length;
+  let made: Float32Array | undefined;
+  for (let i = 0; i < task.maskCount; i++) {
+    const { type, a, b, weight } = task.masks[i];
+    if (type === MASK && task.maskCount === 1) return library.masks[a];
+    if (!masks[i] || masks[i].length < bones) masks[i] = new Float32Array(bones);
+    made = masks[i];
+    if (type === MASK) made.set(library.masks[a]);
+    else if (type === MASK_CONSTANT) made.fill(weight);
+    else if (type === MASK_SCALE) for (let k = 0; k < bones; k++) made[k] = masks[a][k] * weight;
+    else if (type === MASK_BLEND) for (let k = 0; k < bones; k++) made[k] = masks[a][k] + (masks[b][k] - masks[a][k]) * weight;
+    else for (let k = 0; k < bones; k++) made[k] = masks[a][k] * masks[b][k];
+  }
+  return made;
+}
+
+/** Carries out recorded animation tasks for one skeleton. The pose returned is valid until the next call. */
+export function taskRunner(library: ClipLibrary, current?: BonePose) {
+  const { parents } = library;
+  const pool: BonePose[] = [];
+  const poses: BonePose[] = [];
+  return ({ count, tasks }: PoseTasks) => {
+    let used = 0;
+    for (let i = 0; i < count; i++) {
+      const task = tasks[i];
+      const { type, weight } = task;
+      if (type === SAMPLE || type === CURRENT || type === CACHE_READ) {
+        const pose = poses[i] = pool[used++] ??= createPose(library.bones.length);
+        const clip = type === SAMPLE && library.clips[task.clip];
+        if (clip) sampleClip(library, clip, task.phase, pose);
+        else {
+          const { position, rotation, scale } = type === CURRENT && current ? current : library.rest;
+          pose.position.set(position);
+          pose.rotation.set(rotation);
+          pose.scale.set(scale);
+        }
+        continue;
+      }
+      // Every pose is taken up by one later task, which can therefore write over it.
+      const pose = poses[i] = poses[task.a];
+      if (type === CACHE_WRITE) continue;
+      if (type === FOLLOW) {
+        goal.read(pose, parents, task.target);
+        put(pose, parents, task.bone, goal, !task.translationOnly);
+      } else if (type === TWO_BONE_IK) reach(pose, parents, task.bone, task.target, weight);
+      else if (type === ADDITIVE) addPose(pose, poses[task.b], weight, mask(library, task));
+      else if (type === MODEL_SPACE) blendInModel(pose, poses[task.b], parents, weight, mask(library, task));
+      else blend(pose, poses[task.b], weight, mask(library, task));
+    }
+    return poses[count - 1];
+  };
+}

@@ -40,7 +40,7 @@ export function checkAbsorption(replay: Replay) {
   assert.deepEqual([sum(hits), sum(incoming)], first ? [103937, 143281] : [226587, 274043],
     'absorbed amounts stay outside the damage totals');
   for (const { tick, victim, attacker, damage } of absorptions) {
-    if (damage) assert.ok(incoming.some(e => e.tick === tick && e.victim === victim && e.attacker === attacker && e.damage === damage));
+    assert.ok(incoming.some(e => e.tick === tick && e.victim === victim && e.attacker === attacker && e.damage === damage));
   }
   const at = (tick: number) => heals.filter(e => e.tick === tick).map(e => [heroes[e.from].heroId, heroes[e.to].heroId, e.amount]);
   if (first) {

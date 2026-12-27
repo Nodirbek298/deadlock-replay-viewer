@@ -6,8 +6,6 @@ const files: Record<string, string> = { ...assets, ...unitIcons };
 const unknown = 'hud/unknown';
 const resource = (key: string) => Object.hasOwn(files, key) ? files[key] : undefined;
 
-export const itemPath = resource;
-
 function image(path: string, alt: string, fallback = unknown) {
   const icon = new Image();
   icon.alt = alt;
@@ -29,16 +27,19 @@ export function abilityImage(name: string, alt: string, primary = '') {
   return image(resource(name) ?? resource(primary) ?? unknown, alt);
 }
 
-const damageTypes: Record<IncomingDamage['kind'], string> = {
-  'Gun damage': 'hud/bullet', Melee: 'hud/melee', Ability: 'hud/spirit',
-  Trooper: 'hud/trooper', 'Medic trooper': 'hud/trooper', Other: 'hud/death',
+const damageTypes: Partial<Record<IncomingDamage['kind'], string>> = {
+  'Gun damage': 'hud/bullet', 'Alt gun damage': 'hud/bullet', Melee: 'hud/melee', Ability: 'hud/spirit',
+  Trooper: 'hud/trooper', 'Medic trooper': 'hud/trooper', 'Melee trooper': 'hud/trooper',
   'Sinner’s Sacrifice': 'hud/vault', Neutral: 'hud/neutral', Guardian: 'hud/guardian',
   'Mid Boss': 'hud/midboss', 'Base Defense': 'hud/turret', Walker: 'hud/walker',
   'Base Guardian': 'hud/base', Patron: 'hud/patron',
 };
 
+/** The game draws no picture for damage it can only name by its type, or for zaps. */
+export const hasPicture = (kind: IncomingDamage['kind']) => kind in damageTypes;
+
 export function damageImage(kind: IncomingDamage['kind'], key?: string) {
-  return image((key && resource(key)) || damageTypes[kind], '');
+  return image((key && resource(key)) || (damageTypes[kind] ?? unknown), '');
 }
 
 export const hudImage = (name: string) => image('hud/' + name, '');

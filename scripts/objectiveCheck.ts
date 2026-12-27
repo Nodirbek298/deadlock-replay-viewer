@@ -1,18 +1,15 @@
 import assert from 'node:assert/strict';
-import * as THREE from 'three';
-
-import { isStanding } from '../src/replay/sample.ts';
+import { isStanding, placeFigure } from '../src/replay/sample.ts';
+import type { UnitState } from '../src/replay/sample.ts';
 import { lastAtOrBefore } from '../src/replay/timeline.ts';
-import type { Replay } from '../src/replay/types.ts';
-import { patronMeshes } from '../src/viewer/heroModel.ts';
-import { createObjectivePose } from '../src/viewer/objectives.ts';
+import type { Figure, Replay } from '../src/replay/types.ts';
 
 export function checkObjectives(replay: Replay) {
   const { matchId, objectives, unitHits = [] } = replay;
   const targets = new Set(objectives.map(o => o.target));
   const kinds = new Set<string>(objectives.map(o => o.kind));
   for (const objective of objectives) {
-    const { target, turns = [], spawnTick, destroyedTick } = objective;
+    const { target, figure, spawnTick, destroyedTick } = objective;
     assert.ok(target?.handle !== undefined && target.kind === objective.kind && target.team === objective.team);
     assert.equal(target.states[0].tick, spawnTick);
     let previous = -1;
@@ -25,14 +22,9 @@ export function checkObjectives(replay: Replay) {
       assert.equal(previous, destroyedTick);
       assert.equal(target.states.at(-1)?.health, 0);
     }
-    let yaw = objective.yaw;
-    previous = spawnTick - 1;
-    for (const turn of turns) {
-      assert.ok(turn.tick > previous && isStanding(objective, turn.tick));
-      assert.ok(Number.isFinite(turn.yaw) && turn.yaw !== yaw);
-      previous = turn.tick;
-      yaw = turn.yaw;
-    }
+    assert.ok(figure && figure.looks[0].tick === spawnTick && figure.until > (destroyedTick ?? spawnTick), 'drawn on after its destruction');
+    const path = figure.path!;
+    for (let i = 0; i < path.length; i += 5) assert.ok(path.subarray(i, i + 5).every(Number.isFinite) && (!i || path[i] > path[i - 5]));
   }
   for (const hit of unitHits) {
     if (!hit.target || !kinds.has(hit.target.kind)) continue;
@@ -58,7 +50,11 @@ export function checkObjectives(replay: Replay) {
   }
   const turning = objective(first ? 13814524 : 14535812);
   const turn = first ? 11255 : 73317;
-  const yaw = (tick: number) => Math.round(lastAtOrBefore(turning.turns!, tick)?.yaw ?? turning.yaw);
+  const place = {} as UnitState;
+  const yaw = (tick: number) => {
+    placeFigure(turning.figure!, tick, place);
+    return Math.round(place.yaw);
+  };
   assert.deepEqual([turn - 1, turn, turn + 1, turn - 1].map(yaw), first ? [90, 92, 98, 90] : [0, -103, -106, 0]);
 
   const id = first ? 12338911 : 14763749;
@@ -70,57 +66,24 @@ export function checkObjectives(replay: Replay) {
     [[patron.spawnTick, 0, 0], [loss, 2, 1], [loss + 320, 2, 2], [loss + 865, 1, 3]]);
   assert.deepEqual([loss, loss + 864, loss + 865, end].map(t => hp(id, t).health), [1, 1, 12000, 0]);
   assert.deepEqual([loss, end - 1, end, loss].map(t => isStanding(patron, t)), [true, true, false, true]);
-  const scale = (dt: number) => Math.round(100 * (lastAtOrBefore(patron.scales!, loss + dt)?.scale ?? 1));
-  assert.deepEqual([320, 352, 384, 320].map(scale), [100, 55, 10, 100]);
+  const lookAt = (figure: Figure, tick: number) => lastAtOrBefore(figure.looks, tick)!;
+  const scale = (dt: number) => lookAt(patron.figure!, loss + dt).scale;
+  // Within the four ticks from one look to the next.
+  for (const [dt, size] of [[320, 1], [352, 0.55], [384, 0.1], [320, 1]]) assert.ok(Math.abs(scale(dt) - size) < 0.06 && scale(dt) <= scale(dt - 4));
   const core = patron.core!;
   assert.deepEqual([core.tick, core.x, core.y, core.z, Math.round(core.height)], [loss + 384, -1280, -8034, 982, 474]);
   assert.equal(objectives.filter(o => o.core).length, 1, 'only the owner gains the exposed core');
 
-  const color = new THREE.Color('#e9a23b');
-  const turns = createObjectivePose(turning, color, replay.tickRate);
-  for (const t of [turn - 1, turn, turn + 1, turn - 1]) {
-    turns.update(t);
-    assert.equal(Math.round(THREE.MathUtils.radToDeg(turns.body.rotation.z)), yaw(t));
-  }
-  assert.deepEqual(patron.meshMasks?.map(m => [m.tick, m.mask]),
-    [[patron.spawnTick, 1], [loss + 161, 2], [loss + 205, 4], [loss + 257, 8], [loss + 276, 16]]);
-  const pose = createObjectivePose(patron, color, replay.tickRate);
-  const world = new THREE.Group().rotateX(-Math.PI / 2).add(pose.group);
-  const position = new THREE.Vector3(core.x, core.z, -core.y);
-  const camera = new THREE.PerspectiveCamera(55, 16 / 9, 4, 9000);
-  camera.position.copy(position).z += 1900;
-  camera.updateMatrixWorld();
-  const focus = pose.focus!;
-  for (const t of [loss, loss + 352, core.tick - 1, core.tick, loss + 865, end, loss + 352, core.tick]) {
-    pose.update(t);
-    world.updateMatrixWorld();
-    assert.equal(pose.body.visible, t < core.tick);
-    assert.equal(focus.visible, t >= core.tick && t < end);
-    if (pose.body.visible) assert.equal(Math.round(pose.body.scale.x * 100), scale(t - loss));
-    if (!focus.visible) continue;
-    const center = focus.getWorldPosition(new THREE.Vector3());
-    assert.ok(center.distanceTo(position) < 1e-6);
-    assert.ok(center.clone().project(camera).lengthSq() < 1);
-    const edge = focus.localToWorld(new THREE.Vector3(1, 0, 0)).project(camera);
-    assert.ok(Math.abs(edge.x - core.height * camera.projectionMatrix.elements[0] / 1900) < 1e-6,
-      'core uses its own bounds after the body shrinks');
-  }
-  const mesh = (name: string) => Object.assign(new THREE.Mesh(), { name });
-  const base = mesh('patron_amberpatron_amber_base_model_1');
-  const beams = [1, 2, 3, 4].map(n => mesh('patron_amberpatron_amber_beam' + n + '_model'));
-  const amber = new THREE.Group().add(base, ...beams);
-  const other = amber.clone();
-  const switchParts = patronMeshes(amber);
-  for (const mask of [1, 2, 4, 8, 16, 1, 8]) {
-    switchParts(mask);
-    assert.ok(base.visible && other.children.every(m => m.visible));
-    assert.deepEqual(beams.map(m => m.visible), [2, 4, 8, 16].map(bit => bit === mask));
-  }
-  const normal = mesh('patron_sapphirebase_model_1');
-  const alternate = mesh('patron_sapphirephase3_model_1');
-  const sapphire = patronMeshes(new THREE.Group().add(normal, alternate));
-  for (const mask of [1, 2, 1]) {
-    sapphire(mask);
-    assert.deepEqual([normal.visible, alternate.visible], [mask === 1, mask === 2]);
-  }
+  const parts = (figure: Figure) => figure.looks.filter(({ mask }, i, looks) => mask !== looks[i - 1]?.mask).map(({ tick, mask }) => [tick - loss, mask]);
+  const near = (actual: number[][], expected: number[][]) => {
+    assert.deepEqual(actual.map(([, mask]) => mask), expected.map(([, mask]) => mask));
+    actual.forEach(([dt], i) => assert.ok(Math.abs(dt - expected[i][0]) < 4));
+  };
+  near(parts(patron.figure!), [[patron.spawnTick - loss, 1], [161, 2], [205, 4], [257, 8], [276, 16]]);
+  near(parts(core.figure!), [[core.tick - loss, 2], [865, 1], first ? [1845, 2] : [6126, 2]]);
+  assert.deepEqual(patron.figure!.looks.map(({ skin }) => skin).filter((skin, i, skins) => skin !== skins[i - 1]).length, 2, 'the fight changes its skin');
+  // The guardians are safe until troopers of the other team come near.
+  const guard = objective(first ? 8358656 : 15206125).figure!;
+  assert.ok(guard.looks[0].invulnerable && guard.looks.some(({ invulnerable }) => !invulnerable));
+  if (first) assert.deepEqual([3381, 3385, 3649, 5045, 5129].map((tick) => lookAt(guard, tick).invulnerable), [true, false, true, false, true]);
 }

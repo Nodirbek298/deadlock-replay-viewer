@@ -1,11 +1,11 @@
 import * as THREE from 'three';
 
-import { fadesNearCamera } from './walls.ts';
+import { isFoliage } from './walls.ts';
 
 const SIZE = 1024;
 const SCALE = SIZE / 22000;
 const CENTER = SIZE / 2 - 0.5;
-const SKIP = /nosnowocclusion|portal|foliage|shrub|(?:^|_)tree(?:_|$)|grass|leaves|ivy_|plant|fern|flower|bush|candle|signage|ornament|lamp|light|smoke|decal|trash|newspaper|wreath|decoration|_prop(?:_|$)/;
+const SKIP = /nosnowocclusion|portal|foliage|shrub|(?:^|_)tree(?:_|$)|grass|leaves|ivy_|plant|fern|flower|bush|candle|signage|ornament|lamp|light|smoke|decal|trash|newspaper|wreath|decoration|_prop(?:_|$)|^simple_metal_a$/;
 
 /** Highest solid surface at each texel center, before the Z-up map joins the viewer scene. Adds to `texture` if given. */
 export function snowExposure(meshes: THREE.Mesh[], texture = new THREE.DataTexture(
@@ -15,7 +15,7 @@ export function snowExposure(meshes: THREE.Mesh[], texture = new THREE.DataTextu
   for (const mesh of meshes) {
     const material = mesh.material;
     if (Array.isArray(material) || !material.depthWrite || material.transparent || material.alphaTest ||
-        fadesNearCamera(material.name) || SKIP.test(material.name)) continue;
+        isFoliage(material.name) || SKIP.test(material.name)) continue;
     mesh.updateWorldMatrix(true, false);
     const { position } = mesh.geometry.attributes;
     const vertices = mesh.matrixWorld.equals(identity) ? position : position.clone().applyMatrix4(mesh.matrixWorld);
@@ -57,7 +57,7 @@ export function snowExposure(meshes: THREE.Mesh[], texture = new THREE.DataTextu
 
 export function createSnowfall() {
   const geometry = new THREE.BufferGeometry();
-  const seeds = new Float32Array(4096 * 3);
+  const seeds = new Float32Array(12288 * 3);
   let seed = 71;
   for (let i = 0; i < seeds.length; i++) {
     seed = Math.imul(seed, 1664525) + 1013904223 | 0;
@@ -80,7 +80,7 @@ export function createSnowfall() {
         float roof = texture2D(snowHeight, point.xy / 22000.0 + 0.5).r;
         float distanceToEye = length(offset);
         opacity = smoothstep(0.0, 28.0, point.z - roof) * smoothstep(50.0, 150.0, distanceToEye)
-          * (1.0 - smoothstep(480.0, 900.0, distanceToEye)) * (0.22 + 0.38 * position.z);
+          * (1.0 - smoothstep(480.0, 900.0, distanceToEye)) * (0.04 + 0.15 * position.z);
         gl_Position = projectionMatrix * modelViewMatrix * vec4(point, 1.0);
         gl_PointSize = clamp((1.3 + position.z) * pixels / max(1.0, distanceToEye), 1.0, 5.0);
       }`,
@@ -135,9 +135,9 @@ export function applySnow(
       vec2 f = fract(cell);
       float sky = mix(mix(exposed.x, exposed.y, f.x), mix(exposed.z, exposed.w, f.x), f.y);
       float coverage = smoothstep(0.28, 0.67, sky + 0.18 * (drift - 0.5)) * smoothstep(0.64, 0.94, slope);
-      vec3 ice = vec3(0.30, 0.50, 0.94) * (0.7 + 0.26 * drift + 0.12 * grain);
+      // The color in the game's materials/dev/citadel_snow.vmat.
+      vec3 ice = vec3(0.342, 0.451, 0.896) * (0.7 + 0.26 * drift + 0.12 * grain);
       diffuseColor.rgb = mix(diffuseColor.rgb, ice, 0.92 * coverage);
-      totalEmissiveRadiance += coverage * vec3(0.012, 0.023, 0.068);
     }
   `);
 }

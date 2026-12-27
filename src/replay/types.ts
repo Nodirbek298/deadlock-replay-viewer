@@ -1,6 +1,12 @@
 /** 0 = Amber (Hidden King), 1 = Sapphire (Archmother), -1 = neutral. */
 export type Team = number;
 
+/** A value that holds from this tick until the next change. */
+export interface Change<T> {
+  tick: number;
+  value: T;
+}
+
 export interface Cooldown {
   tick: number;
   ready: number;
@@ -35,6 +41,9 @@ export interface Zoom {
   context: number;
   from: number;
   to: number;
+  /** How much of the hero's own value `from` and `to` stand in for, rather than add to: 1 for an absolute one. */
+  fromBase?: number;
+  toBase?: number;
   duration: number;
   spring: number;
   bias: number;
@@ -42,12 +51,12 @@ export interface Zoom {
 
 export interface StaminaState {
   tick: number;
+  /** Pips at tick `since`, which can precede the update that brought them. */
   value: number;
+  since: number;
   max: number;
-  /** Ticks per pip, only for a verified refill interval. */
-  period?: number;
-  delayed?: boolean;
-  until?: number;
+  /** Pips per tick, below zero while something drains them. */
+  rate: number;
 }
 
 export interface ItemTransaction {
@@ -68,7 +77,7 @@ export interface HeroStats {
   capacity?: number;
   abilityPoints?: number;
   inventorySlots?: number;
-  /** Shop category bonuses, excluding hero levels, individual item effects and temporary buffs. */
+  /** Shop category bonuses, before what levels and items add. */
   investment?: { weapon: number; vitality: number; spirit: number };
   /** Carried items in inventory order, keyed by internal name. */
   items: string[];
@@ -81,6 +90,17 @@ export interface Signature {
   changes?: { tick: number; id: number; name?: string }[];
   /** Primary ability rank, from 0 when learned through 3 upgrades, including refunds. */
   upgrades?: { tick: number; rank: number }[];
+}
+
+/** The animation tasks of a hero as the game ran them, once every RECIPE_STEP samples. */
+export interface RecipeTrack {
+  /** How many clips, bones and bone masks the numbers choose from. */
+  sizes: number[];
+  /** Index into Replay.topologies, or 0 when nothing was recorded. */
+  topology: Uint16Array;
+  /** Where the numbers of each recording end in `data`. They start where the ones before end. */
+  ends: Uint32Array;
+  data: Uint8Array;
 }
 
 export interface HeroTrack {
@@ -99,17 +119,43 @@ export interface HeroTrack {
   view?: Float32Array;
   zoom?: Zoom[];
   camera?: CameraTrack;
+  /** When the weapon's sights go up and down. */
+  aiming?: { tick: number; active: boolean }[];
   stats?: HeroStats[];
   stamina?: StaminaState[];
   /** Body yaw, forward speed, leftward speed and accumulated stride time per sample. */
   motion: Float32Array;
   /** Agreement between two native animation tracks, in 1/65536 cycles. Zero means unavailable. */
   stridePhase?: Uint16Array;
-  /** 0 while dead or not yet spawned. */
+  recipes?: RecipeTrack;
+  /** When an ability put the hero in another body, by the name of its model, and back in the hero's own. */
+  bodies?: { tick: number; body?: string }[];
+  bodyRecipes?: Record<string, RecipeTrack | undefined>;
+  /** When the game stopped and started drawing the hero, as while an effect stands in for the body. */
+  hidden?: { tick: number; active: boolean }[];
+  /** Of the pawn. 0 while dead or not yet spawned. */
   health: Uint16Array;
+  /** The sample of each death, and the push it gave the body, which is 0 when nothing did. */
+  deaths?: { sample: number; force: number[] }[];
   maxHealth: Uint16Array;
+  /** Replay tick of the next respawn, set on each death. */
+  respawns?: Change<number>[];
+  /** Hero kills since the last death. */
+  streaks?: Change<number>[];
+  /** Whether the hero holds one of the team's rejuvenators. */
+  rejuvenated?: Change<boolean>[];
+  /** While away, the scoreboard keeps the values from the moment of the disconnect. */
+  connection?: Change<'connected' | 'lost' | 'abandoned'>[];
+  /** Spendable souls that are lost on death. */
+  unsecured?: Change<number>[];
+  /** Items queued for purchase, next first. */
+  quickbuy?: Change<string[]>[];
+  /** One-based index into the districts of gameRules.json, 0 outside of them. */
+  district?: Change<number>[];
   /** Pending Bloodletting damage, separate from health already lost. */
   deferredDamage?: { tick: number; amount: number }[];
+  /** What is left of the hero's shields, whenever that changes. */
+  shield?: { tick: number; amount: number }[];
   /** Souls earned so far (net worth), per sample. */
   souls: Uint32Array;
   /** Spendable souls per sample, excluding purchases. */
@@ -121,11 +167,13 @@ export interface HeroTrack {
   reloads?: ReloadState[];
   /** Cable contact relative to the pawn, in forward, left and up Source units. */
   ziplineOffset?: [number, number, number];
-  /** Approach samples ending at a confirmed cable attachment. */
-  ziplineApproaches?: { start: number; end: number }[];
+  /** Samples reaching for a cable, and the one where the tether caught it. Some let go without riding. */
+  ziplineApproaches?: { start: number; latch?: number; end: number }[];
   /** Changes to the visible equipment and body parts. */
   meshGroups?: { tick: number; mask: bigint }[];
   alternateForm?: { tick: number; active: boolean }[];
+  /** Each start and end of the game's combat state, which lasts until 3 seconds after the last damage. */
+  combat?: { tick: number; active: boolean }[];
   signatures?: Signature[];
   /** Changes to signature cooldowns in replay ticks, keyed by ability subclass ID. */
   cooldowns?: Record<number, Cooldown[]>;
@@ -134,8 +182,21 @@ export interface HeroTrack {
   ultimate?: UltimateState[];
   /** Sample indices of confirmed midair launches, excluding wall jumps. */
   airJumps?: number[];
+  /** Sample indices of kicks off a wall. */
+  wallJumps?: number[];
+  stances?: Stance[];
   /** Movement and combat flags per sample. */
   moves: Uint16Array;
+}
+
+/** Samples in which something else than the hero's own movement sets the pose. */
+export interface Stance {
+  /** Knocked down for a short, medium or long time, held still in place, or on a boosted zipline. */
+  kind: 'small' | 'medium' | 'large' | 'frozen' | 'boosted';
+  start: number;
+  end: number;
+  /** When it was to end, if something cut it short. */
+  due?: number;
 }
 
 export const ON_GROUND = 1;
@@ -170,6 +231,31 @@ export interface Kill {
   firstBlood?: boolean;
 }
 
+export type DamageType = 'spirit' | 'melee' | 'pure';
+
+export interface BossKill {
+  tick: number;
+  /** Index into Replay.heroes, or -1 when the killer was not a hero. */
+  killer: number;
+  killerTeam: Team;
+  kind: ObjectiveKind | 'Mid Boss';
+  /** Entity index of a trooper that dealt the last hit. */
+  trooper?: number;
+  /** Side that lost it. */
+  team: Team;
+  lane?: number;
+  ability?: string;
+  gold?: number;
+}
+
+export interface SoulBag {
+  tick: number;
+  /** Indices into Replay.heroes. */
+  hero: number;
+  victim: number;
+  gold: number;
+}
+
 /** Damage one hero dealt another on one tick. */
 export interface Hit {
   tick: number;
@@ -179,6 +265,10 @@ export interface Hit {
   damage: number;
   crit?: boolean;
   melee?: boolean;
+  /** The kind of damage, unless it is a bullet's. */
+  type?: DamageType;
+  /** The game marks this hit to be shown with a big number, whatever its damage. */
+  emphasized?: boolean;
   projectilePulse?: boolean;
   /** A damage tick attributed to an earlier attack. */
   periodicAbility?: string;
@@ -196,6 +286,9 @@ export interface Absorption {
   amount: number;
   /** Unabsorbed damage from the same packet, already counted in incoming damage. */
   damage: number;
+  crit?: boolean;
+  type?: DamageType;
+  emphasized?: boolean;
   /** World yaw in degrees from the victim back toward the damage source. */
   sourceYaw?: number;
   periodicAbility?: string;
@@ -223,7 +316,48 @@ export interface Camp {
   timers: { tick: number; at: number }[];
 }
 
+/** What an entity is drawn as from `tick` on. */
+export interface Look {
+  tick: number;
+  /** Name of a file in public/game/units, or empty for one that is not exported. */
+  model: string;
+  /** Material group, by the abilityId of its name, or 0 for the first. */
+  skin: number;
+  scale: number;
+  /** Bits of the mesh groups shown. */
+  mask: number;
+  /** Some materials show that nothing can hurt it. */
+  invulnerable: boolean;
+}
+
+/** What the game draws an entity with, from its first look until `until`, which can come long after its death. */
+export interface Figure {
+  looks: Look[];
+  until: number;
+  /** Rows of a tick and the x, y, z and yaw at it, unless what it belongs to has them. */
+  path?: Float32Array;
+  /** Whether it turns every way, with a quaternion in place of the yaw. */
+  tumbles?: boolean;
+  /** Rows of `width` words: a tick and the clips played at it, packed as in layers.ts. */
+  poses: Uint32Array;
+  width: number;
+  /** Whether it died in the end, rather than being taken away. */
+  breaks?: boolean;
+}
+
+/** Something that stands where it is until somebody breaks it. */
+export interface Prop extends Look {
+  x: number;
+  y: number;
+  z: number;
+  /** Pitch, yaw and roll. */
+  angles: [number, number, number];
+  /** The tick it breaks at, if it does. */
+  until?: number;
+}
+
 export interface UnitTarget {
+  figure?: Figure;
   handle?: number;
   /** Exclusive end of this lifetime, including dormancy and despawn. */
   until?: number;
@@ -232,6 +366,8 @@ export interface UnitTarget {
   npc?: string;
   ability?: string;
   height: number;
+  /** Corners of an objective's collision box, relative to where it stands and never turned. */
+  box?: { min: [number, number, number]; max: [number, number, number] };
   states: { tick: number; health: number; maxHealth: number; x: number; y: number; z: number }[];
 }
 
@@ -248,6 +384,10 @@ export interface UnitHit {
   z: number;
   crit?: boolean;
   melee?: boolean;
+  /** The kind of damage, unless it is a bullet's. */
+  type?: DamageType;
+  /** The game marks this hit to be shown with a big number, whatever its damage. */
+  emphasized?: boolean;
   projectilePulse?: boolean;
   periodicAbility?: string;
   impact?: Hit['impact'];
@@ -276,6 +416,8 @@ export interface SoulAward {
   /** Hero who drew in the drop, including when several heroes share the reward. */
   collector?: number;
   denied?: boolean;
+  /** Paid for killing a hero. */
+  heroKill?: boolean;
 }
 
 export interface SoulOrb {
@@ -294,12 +436,19 @@ export interface IncomingDamage {
   victim: number;
   /** Index into Replay.heroes, or -1 for a nonhero source. */
   attacker: number;
+  /** Zero when shields took the whole hit. */
   damage: number;
+  /** The hit before resistances and shields. */
   preDamage?: number;
+  /** Anything else counts as weapon damage. */
+  type?: 'spirit' | 'pure';
+  /** Bloodletting's delayed damage, which the game leaves out of the damage report. */
+  deferred?: true;
   /** World yaw in degrees from the victim back toward the damage source. */
   sourceYaw?: number;
   periodicAbility?: string;
-  kind: 'Gun damage' | 'Melee' | 'Trooper' | 'Medic trooper' | 'Ability' | 'Other' |
+  kind: 'Gun damage' | 'Alt gun damage' | 'Melee' | 'Trooper' | 'Medic trooper' | 'Melee trooper' | 'Ability' | 'Zap' |
+    'Damage' | 'Melee damage' | 'Environmental damage' | 'Poison damage' |
     'Sinner’s Sacrifice' | 'Neutral' | 'Guardian' | 'Mid Boss' | 'Base Defense' | 'Walker' | 'Base Guardian' | 'Patron';
   ability?: string;
   npc?: string;
@@ -382,6 +531,8 @@ export interface StatGain {
 
 export interface Shop {
   team: Team;
+  /** The game's lane number, which its map uses to place the icon. */
+  lane?: number;
   x: number;
   y: number;
   z: number;
@@ -390,14 +541,15 @@ export interface Shop {
 
 export interface Objective {
   target?: UnitTarget;
-  turns?: { tick: number; yaw: number }[];
   phases?: { tick: number; phase: number; aliveState: number }[];
-  meshMasks?: { tick: number; mask: number }[];
-  scales?: { tick: number; scale: number }[];
-  core?: { tick: number; x: number; y: number; z: number; height: number };
+  /** Each change of whether damage is ignored, as while no troopers are near. */
+  invulnerable?: { tick: number; on: boolean }[];
+  figure?: Figure;
+  core?: { tick: number; x: number; y: number; z: number; height: number; figure?: Figure };
   npc?: string;
   kind: ObjectiveKind;
   team: Team;
+  lane?: number;
   x: number;
   y: number;
   z: number;
@@ -407,16 +559,87 @@ export interface Objective {
   destroyedTick: number | null;
 }
 
+/** A bullet's way through the air, as an anchor of effects. */
+export interface Flight {
+  anchor: number;
+  tick: number;
+  from: number[];
+  /** Units per second at the start, and by how much gravity adds to them downwards each second. */
+  way: number[];
+  fall: number;
+  /** Whether the demo tells where it ended. Otherwise it ends at the first wall. */
+  struck?: boolean;
+}
+
+/** Every particle effect the game played. Instance i owns the control point changes from first[i] up to first[i + 1]. */
+export interface EffectStream {
+  /** Base 36 resource IDs, as in public/game/fx/index.json. */
+  ids: string[];
+  effect: Uint16Array;
+  tick: Uint32Array;
+  /** When the game told the effect to end or removed its owner, or -1. */
+  stop: Int32Array;
+  /** 1 if it was removed on the spot instead of being left to finish, ORPHANED if its owner was removed. */
+  cut: Uint8Array;
+  first: Uint32Array;
+  at: Uint32Array;
+  /** Control point, SETUP, SLIDING, or SHOWN with place x telling whether the effect is drawn. */
+  point: Uint8Array;
+  /** Index into anchors, or -1 for a place in the world. */
+  anchor: Int32Array;
+  /** Attachment point of the anchor's model counted from 1, or 0 for its origin. */
+  attachment: Uint8Array;
+  /** Position, or offset from the anchor's origin where the server had the attachment. */
+  place: Float32Array;
+  /** Index into turns, or -1. */
+  turn: Int32Array;
+  turns: Float32Array;
+  /** Entity handles. */
+  anchors: Uint32Array;
+  /** Index into Replay.heroes of each anchor, or -1. */
+  heroes: Int8Array;
+  /** Names of the setups in the effects' files that SETUP rows refer to. */
+  setups: string[];
+  /** Rows of tick, x, y, z, yaw and pitch for anchors that are no hero, trooper or objective. */
+  tracks: { anchor: number; rows: Float32Array }[];
+  flights: Flight[];
+}
+
+/** Flashes of damage and healing on bodies, by tick. */
+export interface FlashStream {
+  tick: Uint32Array;
+  /** Index into src/viewer/damageFlashes.json. */
+  kind: Uint8Array;
+  /** Indices into Replay.heroes, or -1: whose doing it was, whose body or unit it was done to, and which hero's body flashes. */
+  from: Int8Array;
+  to: Int8Array;
+  hero: Int8Array;
+  /** Entity handle of the body. */
+  handle: Uint32Array;
+  /** Where it was hit, from its origin. NaN if that is not known. */
+  at: Float32Array;
+}
+
 /** Sample i describes the game at tick i * ticksPerSample. */
 export interface Replay {
   matchId?: string;
   tickRate: number;
   ticksPerSample: number;
   sampleCount: number;
+  /** First tick with a match to show. Clips cut from a longer replay keep its tick numbers. */
+  firstTick?: number;
+  /** Where the clip asks playback to begin. */
+  startTick?: number;
   /** Match clock per sample, in seconds. Negative before the match starts. */
   clock: Float32Array;
   heroes: HeroTrack[];
+  /** Types and inputs of the tasks in the heroes' recipes, from src/replay/recipe.ts. */
+  topologies?: (Uint8Array | undefined)[];
   kills: Kill[];
+  bossKills?: BossKill[];
+  soulBags?: SoulBag[];
+  /** Per team, the rejuvenators still held and the tick they expire. */
+  rejuvenators?: Change<{ count: number; until: number }>[][];
   /** In order of tick. */
   hits: Hit[];
   absorptions?: Absorption[];
@@ -445,6 +668,9 @@ export interface Replay {
   shots: Shot[];
   movementSounds?: MovementSound[];
   trooperMeleeSounds?: TrooperMeleeSound[];
+  /** What stands in the world but for the units and objectives, which have theirs. */
+  figures?: Figure[];
+  props?: Prop[];
   shieldContacts?: ShieldContact[];
   unitStride: number;
   units: Unit[];
@@ -455,16 +681,31 @@ export interface Replay {
   /** Independently timed debuffs, including overlapping applications to the same hero. */
   statuses?: ParticleLink[];
   modifiers?: ModifierEffect[];
+  effects?: EffectStream;
+  flashes?: FlashStream;
 }
 
 /** One shot of a hero's or NPC's weapon. */
 export interface Shot {
   weapon?: number;
+  /** Whether a particle effect shows it in the air. */
+  effect?: true;
   /** Entity handle, including the serial to distinguish reused indices. */
   trooper?: number;
   /** Non-lane shooter, such as a neutral or sentry. */
   npcHandle?: number;
   maxRange?: number;
+  /** What this shot changes of its weapon: units per second, share of gravity and number of bullets. */
+  speed?: number;
+  gravity?: number;
+  count?: number;
+  /** Degrees by which the bullets of a shotgun may stray. */
+  spread?: number;
+  /** Whether it goes on through what it hits. */
+  pierces?: true;
+  /** Resource ids, in base 36, of the tracer flown instead of the weapon's and of those flown with it, by a mask of bullets. */
+  tracer?: string;
+  extra?: { id: string; bullets?: number }[];
   npcImpact?: { tick: number; x: number; y: number; z: number } | null;
   tick: number;
   /** Index into Replay.heroes, or -1 for an NPC. */
@@ -484,6 +725,7 @@ export interface Unit {
   /** First confirmed dead sample in replay ticks. Absent on despawn or replay cutoff. */
   deathTick?: number;
   dormantTick?: number;
+  figure?: Figure;
   team: Team;
   /** Index of its first sample; units are sampled every Replay.unitStride samples. */
   start: number;
@@ -536,6 +778,8 @@ export interface Projectile {
   start: number;
   /** x, y, z per sample. */
   pos: Float32Array;
+  /** Set if the demo tells what it looks like: an effect of the stream, or nothing. */
+  effect?: boolean;
 }
 
 /** A span of zipline cable between two nodes. */

@@ -17,7 +17,12 @@ export function abilityId(name: string) {
 }
 
 export function isGun(name: string) {
-  return /^(citadel_)?weapon_/.test(name) || name === 'ability_familiar_primary_weapon_bubblegun';
+  return /^(citadel_)?weapon_|^ability_\w+_(primary|alt)_weapon/.test(name);
+}
+
+/** Whether a gun is the second weapon or alternate fire of its hero. */
+export function isAltGun(name: string) {
+  return /_alt(_weapon)?$|_set_2$/.test(name);
 }
 
 export function abilityIndex(names: Iterable<string>) {

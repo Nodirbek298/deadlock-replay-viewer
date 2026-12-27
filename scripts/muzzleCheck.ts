@@ -2,28 +2,10 @@ import assert from 'node:assert/strict';
 import * as THREE from 'three';
 
 import { replayFixture } from './replayFixture.ts';
-import { HERO_ORDER, heroLens, weaponMuzzle } from '../src/viewer/heroModel.ts';
+import { HERO_ORDER, weaponMuzzle } from '../src/viewer/heroModel.ts';
 import { createShots } from '../src/viewer/shots.ts';
 
 export function checkMuzzles() {
-  const camera = new THREE.PerspectiveCamera(84, 16 / 9, 4, 10000);
-  const grip = new THREE.Vector3(15, 12, -140);
-  const lens = heroLens();
-  lens.update(camera, grip.clone(), 1);
-  const projected = lens.project(grip.clone()).project(camera);
-  const contact = grip.clone().project(camera);
-  assert.ok(Math.hypot(projected.x - contact.x, projected.y - contact.y) < 1e-6, 'leave the grip on the cable');
-  const foot = new THREE.Vector3(-38, -93, -140);
-  lens.update(camera, foot.clone(), 1);
-  const slide = lens.project(foot.clone()).project(camera);
-  const ground = foot.clone().project(camera);
-  assert.ok(Math.abs(slide.y - ground.y) < 1e-6, 'keep the slide on the ground in shoulder view');
-  assert.ok(Math.abs(slide.x - ground.x) < 1e-6, 'keep the slide centered on the recorded path');
-  lens.update(camera);
-  const muzzle = lens.project(grip.clone());
-  assert.ok(Math.abs(grip.z / muzzle.z - 1.44) < 1e-6 && Math.abs(muzzle.x - grip.x) < 1e-6);
-  lens.update();
-  assert.deepEqual(lens.project(grip.clone()), grip, 'orbit uses the world lens');
   const rig = new THREE.Group();
   assert.equal(weaponMuzzle(rig, 86), undefined, 'unavailable attachment uses recorded origin');
   const weapon = Object.assign(new THREE.Object3D(), { name: 'weapon' });

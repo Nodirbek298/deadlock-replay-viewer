@@ -1,12 +1,10 @@
 import assert from 'node:assert/strict';
-import * as THREE from 'three';
 
 import { abilityId } from '../src/replay/ability.ts';
 import { periodicAbility } from '../src/replay/deadem.ts';
 import type { HeroTrack, Replay } from '../src/replay/types.ts';
 import { replaySounds } from '../src/viewer/audio.ts';
 import { damageTimeline } from '../src/viewer/damage.ts';
-import { createHits } from '../src/viewer/hits.ts';
 
 export function checkDelayedHits() {
   const source = (ability: string, type: number, kind = 2) => periodicAbility(abilityId(ability), type, kind);
@@ -44,14 +42,6 @@ export function checkDelayedHits() {
   for (const i of [0, 1]) {
     assert.equal(replaySounds(replay, i, 1, 2, listener).size, 0, 'no contact click for damage over time');
     assert.ok(replaySounds(replay, i, 19, 20, listener).has(i ? 'hurt' : 'hit'), 'keep direct hit feedback');
-  }
-  const world = new THREE.Group();
-  const actors = replay.heroes.map(() => ({ group: new THREE.Group(), model: null }));
-  const fx = createHits(replay, world, actors, () => '#fff');
-  const lines = (world.children[0] as THREE.Mesh).geometry as THREE.InstancedBufferGeometry;
-  for (const [tick, count] of [[2, 0], [20, 12], [40, 11], [60, 0], [2, 0]]) {
-    fx.update(tick, 64);
-    assert.equal(lines.instanceCount, count, 'show direct contacts and local bursts only at ' + tick);
   }
   const totals = damageTimeline(replay)(2, 0).map((group) => group.amount);
   assert.deepEqual(totals.sort((a, b) => a - b), [12, 40], 'periodic damage still counts on units and heroes');

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { Entity } from '@deademx/deadlock';
 
-import { libraryGetField, untilUpdate } from '../src/replay/fastFields.ts';
+import { field, libraryGetField, side, untilUpdate } from '../src/replay/fastFields.ts';
 
 interface Internals {
   getField(name: string): unknown;
@@ -28,12 +28,18 @@ export function checkFieldCache() {
 /** Compares a sample of the field reads made by `run` with the library's own reader. */
 export async function compareFieldReads<T>(run: () => Promise<T>) {
   const { getField } = prototype;
+  const library = libraryGetField as typeof getField;
+  const angles = 'CBodyComponent.m_skeletonInstance.m_angRotation', yaw = side(angles, 1);
+  const readers = ['m_iHealth', 'm_CCitadelAbilityComponent.m_vecAbilities', angles].map((name) => [name, field(name)] as const);
   let reads = 0;
   let compared = 0;
   prototype.getField = function (name) {
     const value = getField.call(this, name);
     if (reads++ % 499 === 0) {
-      assert.deepEqual(value, (libraryGetField as typeof getField).call(this, name), name);
+      assert.deepEqual(value, library.call(this, name), name);
+      const entity = this as unknown as Entity;
+      for (const [other, read] of readers) if (entity.class.getFieldAccessor(other)) assert.deepEqual(read(entity), library.call(this, other), other);
+      if (entity.class.getFieldAccessor(angles)) assert.equal(yaw(entity), (library.call(this, angles) as ArrayLike<number> | undefined)?.[1]);
       compared++;
     }
     return value;

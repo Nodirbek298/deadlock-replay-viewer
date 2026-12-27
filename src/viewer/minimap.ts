@@ -1,10 +1,14 @@
 import type { Fight } from '../replay/fights.ts';
 import { formatClock, isStanding, sampleHero, sampleUnit } from '../replay/sample.ts';
 import type { HeroState, UnitState } from '../replay/sample.ts';
-import type { Objective, Replay, Unit, UnitTarget } from '../replay/types.ts';
+import type { HeroTrack, Objective, Replay, Unit, UnitTarget } from '../replay/types.ts';
 import { campRemaining, lastAtOrBefore, objectiveStatus, ziplineTeams } from '../replay/timeline.ts';
+import { watchSize } from './frames.ts';
 import { heroImage, mapImage } from './icons.ts';
 import { MAP_EXTENT } from './stage.ts';
+
+/** The share of the plate that the map leaves free on each side. */
+export const MAP_INSET = 0.05;
 
 function projection({ minimapBounds }: Replay) {
   const { minX, maxX, minY, maxY } = minimapBounds ??
@@ -18,7 +22,7 @@ function projection({ minimapBounds }: Replay) {
 export function minimapHeroAt(
   replay: Replay | null | undefined, tick: number, xFraction: number, yFraction: number, radiusFraction: number,
 ) {
-  if (!replay || Math.hypot(xFraction - 0.5, yFraction - 0.5) > 0.5) return -1;
+  if (!replay || Math.hypot(xFraction - 0.5, yFraction - 0.5) > 0.5 / (1 - 2 * MAP_INSET)) return -1;
   const { mapX, mapY } = projection(replay);
   let nearest = -1;
   let best = Infinity;
@@ -35,24 +39,42 @@ export function minimapHeroAt(
   return nearest;
 }
 
-const laneColor = (team: number) => ['#e7b659', '#5b79e6'][team] ?? '#c8c8c8';
+export const laneColor = (team: number) => ['#e7b659', '#5b79e6'][team] ?? '#c8c8c8';
+const heroColor = (team: number) => ['#d4860b', '#4d75c3'][team] ?? '#c8c8c8';
 
 // The game lays its symbols out on a map of this many pixels.
 const MAP_SIZE = 360;
+
+/** World units the game moves an icon away from the middle of the map, from m_MiniMapOffsets in generic_data.vdata. */
+const OFFSETS: Partial<Record<Objective['kind'], [number, number]>> = {
+  Patron: [0, 1000], Shrine: [0, 400], 'Base Guardian': [500, 0],
+};
+const SHOP_OFFSETS: Record<number, [number, number] | undefined> = { 0: [-3000, -1800], 1: [600, -100], 6: [-800, 200] };
+const MIDDLE_LANE = 4;
 
 /** The size and artwork of an objective, as an outline and a fill that shrinks with its health. */
 const OBJECTIVES: Partial<Record<Objective['kind'], [number, string]>> = {
   Guardian: [40, 'boss'], 'Base Guardian': [40, 'boss'], Walker: [64, 'boss_t2'], Shrine: [32, 'boss_t2'], Patron: [80, 'patron'],
 };
 
+interface Focus {
+  x: number;
+  y: number;
+  distance: number;
+  text: string;
+  color: string;
+}
+
 const campSymbol = ({ kind, npc = '' }: UnitTarget) => kind === 'Mid Boss' ? 'midboss' : kind !== 'Neutral' ? 'vault'
   : /weak/.test(npc) ? 'camp_small' : /strong/.test(npc) ? 'camp_large' : 'camp_medium';
 
 /** Returns a draw function for a top-down view with north (+Y) up. */
 export function createMinimap(canvas: HTMLCanvasElement, replay: Replay, fights: Fight[], requestDraw?: () => void) {
+  let plate = 0;
   let size = 0;
   const teamsAt = ziplineTeams(replay.ziplines);
   let teams: number[];
+  const frame = watchSize(canvas, requestDraw);
   const ctx = canvas.getContext('2d')!;
   const state = {} as HeroState;
   const symbols = new Map<string, HTMLImageElement>();
@@ -66,10 +88,7 @@ export function createMinimap(canvas: HTMLCanvasElement, replay: Replay, fights:
     }
     return decoded.has(name) ? symbols.get(name) : undefined;
   };
-  const plan = mapImage('plan', () => {
-    size = 0;
-    requestDraw?.();
-  });
+  const plan = mapImage('plan', requestDraw);
   const icons = replay.heroes.map(({ heroId }) => heroImage(heroId, '', true));
   if (requestDraw) for (const icon of icons) icon.onload = requestDraw;
 
@@ -79,14 +98,15 @@ export function createMinimap(canvas: HTMLCanvasElement, replay: Replay, fights:
 
   const routes = document.createElement('canvas');
   function redraw(width: number, pixels: number, owners: number[]) {
-    size = width;
+    plate = width;
+    size = width * (1 - 2 * MAP_INSET);
     teams = owners;
     canvas.width = canvas.height = routes.width = routes.height = pixels;
     const lanes = routes.getContext('2d')!;
-    lanes.scale(pixels / size, pixels / size);
-    if (plan.naturalWidth) lanes.drawImage(plan, 0, 0, size, size);
+    lanes.setTransform(pixels / plate, 0, 0, pixels / plate, pixels * MAP_INSET, pixels * MAP_INSET);
     lanes.lineCap = 'round';
-    for (const side of [-1, 0, 1]) {
+    lanes.lineWidth = Math.max(1, size * 2 / MAP_SIZE);
+    for (const side of [0, 1]) {
       lanes.beginPath();
       for (let i = 0; i < teams.length; i++) {
         if (teams[i] !== side) continue;
@@ -94,10 +114,6 @@ export function createMinimap(canvas: HTMLCanvasElement, replay: Replay, fights:
         lanes.moveTo(px(curve[0]), py(curve[1]));
         lanes.bezierCurveTo(px(curve[3]), py(curve[4]), px(curve[6]), py(curve[7]), px(curve[9]), py(curve[10]));
       }
-      lanes.lineWidth = size * 0.011;
-      lanes.strokeStyle = '#020404';
-      lanes.stroke();
-      lanes.lineWidth = Math.max(1, size * 0.005);
       lanes.strokeStyle = laneColor(side);
       lanes.stroke();
     }
@@ -111,6 +127,16 @@ export function createMinimap(canvas: HTMLCanvasElement, replay: Replay, fights:
     for (let second = Math.floor(unit.start * step / replay.tickRate); second <= end / replay.tickRate; second++) {
       (waves[second] ??= []).push(unit);
     }
+  }
+
+  // The two guardians of a base lane share one icon.
+  const objectives: Objective[][] = [];
+  const midBosses: Objective[][] = [];
+  for (const objective of replay.objectives) {
+    const pair = objective.kind === 'Base Guardian' && objective.lane !== undefined &&
+      objectives.find(([o]) => o.kind === objective.kind && o.team === objective.team && o.lane === objective.lane);
+    if (pair) pair.push(objective);
+    else (objective.kind === 'Mid Boss' ? midBosses : objectives).push([objective]);
   }
 
   function mark(name: string, x: number, y: number, pixels: number, dim = 1) {
@@ -134,11 +160,15 @@ export function createMinimap(canvas: HTMLCanvasElement, replay: Replay, fights:
       layer.height = h;
       const paint = layer.getContext('2d')!;
       paint.drawImage(icon, 0, 0);
-      paint.globalCompositeOperation = 'multiply';
-      paint.fillStyle = color;
-      paint.fillRect(0, 0, w, h);
-      paint.globalCompositeOperation = 'destination-in';
-      paint.drawImage(icon, 0, 0);
+      // A multiply blend would color the art's soft black edge as well.
+      const art = paint.getImageData(0, 0, w, h);
+      const wash = parseInt(color.slice(1), 16);
+      for (let i = 0; i < art.data.length; i += 4) {
+        art.data[i] *= (wash >> 16) / 255;
+        art.data[i + 1] *= (wash >> 8 & 255) / 255;
+        art.data[i + 2] *= (wash & 255) / 255;
+      }
+      paint.putImageData(art, 0, 0);
     }
     return layer;
   }
@@ -159,27 +189,116 @@ export function createMinimap(canvas: HTMLCanvasElement, replay: Replay, fights:
     ctx.restore();
   }
 
+  function drawHero(index: number, tick: number) {
+    const hero = replay.heroes[index];
+    sampleHero(replay, hero, tick, state);
+    if (!state.health) return;
+    const x = px(state.x);
+    const y = py(state.y);
+    const r = Math.max(7, size * 0.035);
+    ctx.globalAlpha = 0.9;
+    ctx.fillStyle = heroColor(hero.team);
+    ctx.beginPath();
+    ctx.arc(x, y, r, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.globalAlpha = 1;
+    const icon = icons[index];
+    if (!icon.complete || !icon.naturalWidth) return;
+    const side = Math.min(icon.naturalWidth, icon.naturalHeight);
+    const inner = r * 0.85;
+    ctx.save();
+    ctx.clip();
+    ctx.drawImage(icon, 0, 0, side, side, x - inner, y - inner, inner * 2, inner * 2);
+    ctx.restore();
+  }
+
+  function drawCone(hero: HeroTrack, tick: number) {
+    sampleHero(replay, hero, tick, state);
+    const cone = state.health && tinted('cone', '#9dffdc');
+    if (!cone) return;
+    const reach = size * 0.65;
+    ctx.save();
+    ctx.globalAlpha = 0.4;
+    ctx.translate(px(state.x), py(state.y));
+    ctx.rotate(-state.cameraYaw * Math.PI / 180);
+    ctx.drawImage(cone, -reach / 2, -reach / 2, reach, reach);
+    ctx.restore();
+  }
+
+  /** Returns the objective nearest to the pointer, out of these and `focus`. */
+  function drawObjectives(groups: Objective[][], tick: number, pointer?: { x: number; y: number }, focus?: Focus) {
+    for (const group of groups) {
+      const { kind, team } = group[0];
+      const [pixels, art] = OBJECTIVES[kind] ?? [64, 'midboss'];
+      let standing: ReturnType<typeof objectiveStatus> | undefined;
+      let wx = 0;
+      let wy = 0;
+      let health = 0;
+      let maxHealth = 0;
+      for (const objective of group) {
+        const status = objectiveStatus(objective, tick);
+        wx += objective.x / group.length;
+        wy += objective.y / group.length;
+        maxHealth += status.state?.maxHealth ?? 0;
+        if (!isStanding(objective, tick) || (status.state && !status.state.health && !status.transforming)) continue;
+        standing ??= status;
+        health += status.state?.health ?? 0;
+      }
+      if (!standing) continue;
+      const { state, core, transforming, name } = standing;
+      const [right, up] = OFFSETS[kind] ?? [0, 0];
+      const dx = group[0].lane === MIDDLE_LANE ? 0 : Math.sign(wx) * right;
+      const dy = Math.sign(wy) * up;
+      const homeX = px(wx + dx);
+      const homeY = py(wy + dy);
+      const x = core ? px(core.x + dx) : homeX;
+      const y = core ? py(core.y + dy) : homeY;
+      const radius = pixels / MAP_SIZE * size / 3;
+      if (pointer && state) {
+        const distance = Math.hypot(pointer.x - x, pointer.y - y);
+        if (distance <= radius + 4 && (!focus || distance < focus.distance)) {
+          const text = transforming ? name : name + '  ' + health + ' / ' + maxHealth;
+          focus = { x, y, distance, text, color: laneColor(team) };
+        }
+      }
+      const fill = state && !transforming ? Math.min(1, health / maxHealth) : 1;
+      if (kind === 'Mid Boss') mark(art, x, y, pixels);
+      else if (kind === 'Patron') {
+        objectiveMark('patron', team, homeX, homeY, pixels, core || transforming ? 0 : fill);
+        objectiveMark('patron_core', team, x, y, pixels, core ? fill : 1);
+      } else objectiveMark(art, team, x, y, pixels, fill);
+    }
+    return focus;
+  }
+
   return (tick: number, selected: number, expanded = false, pointer?: { x: number; y: number }) => {
-    const width = canvas.clientWidth;
+    const width = frame.clientWidth;
     if (!width) return;
     const pixels = Math.round(width * Math.max(1.5, Math.min(devicePixelRatio, 3)));
     const owners = teamsAt(tick);
-    if (size !== width || canvas.width !== pixels || teams !== owners) redraw(width, pixels, owners);
-    const scale = pixels / size;
-    ctx.setTransform(scale, 0, 0, scale, 0, 0);
-    ctx.clearRect(0, 0, size, size);
+    if (plate !== width || canvas.width !== pixels || teams !== owners) redraw(width, pixels, owners);
+    ctx.setTransform(pixels / plate, 0, 0, pixels / plate, pixels * MAP_INSET, pixels * MAP_INSET);
+    const inset = plate * MAP_INSET;
+    ctx.clearRect(-inset, -inset, plate, plate);
 
-    ctx.drawImage(routes, 0, 0, size, size);
-    ctx.strokeStyle = '#0b0d11';
-    ctx.lineWidth = 1;
+    const followed = replay.heroes[selected];
+    if (followed) drawCone(followed, tick);
+    if (plan.naturalWidth) ctx.drawImage(plan, 0, 0, size, size);
+    // The game cuts only cables and troopers off at the edge of the map. They start behind the Patron's arc.
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(0, 0, size, size);
+    ctx.clip();
+    ctx.drawImage(routes, -inset, -inset, plate, plate);
+    const dot = Math.max(1.5, size * 2 / MAP_SIZE);
     for (const unit of waves[Math.floor(tick / replay.tickRate)] ?? []) {
       if (tick >= (unit.deathTick ?? Infinity) || !sampleUnit(replay, unit, tick, soldier)) continue;
       ctx.fillStyle = laneColor(unit.team);
       ctx.beginPath();
-      ctx.arc(px(soldier.x), py(soldier.y), 2, 0, Math.PI * 2);
+      ctx.arc(px(soldier.x), py(soldier.y), dot, 0, Math.PI * 2);
       ctx.fill();
-      ctx.stroke();
     }
+    ctx.restore();
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
     if (expanded) {
@@ -200,7 +319,9 @@ export function createMinimap(canvas: HTMLCanvasElement, replay: Replay, fights:
       mark(campSymbol(target), x, y, target.kind === 'Mid Boss' ? 64 : 24);
     }
     for (const shop of replay.shops ?? []) {
-      if (lastAtOrBefore(shop.states, tick)?.open) mark('shop', px(shop.x), py(shop.y), 18);
+      if (!lastAtOrBefore(shop.states, tick)?.open) continue;
+      const [dx, dy] = SHOP_OFFSETS[shop.lane ?? -1] ?? [0, 0];
+      mark('shop', px(shop.x + Math.sign(shop.x) * dx), py(shop.y + Math.sign(shop.y) * dy), 18);
     }
     if (expanded && replay.camps?.length) {
       const now = replay.clock[Math.floor(tick / replay.ticksPerSample)];
@@ -221,32 +342,16 @@ export function createMinimap(canvas: HTMLCanvasElement, replay: Replay, fights:
         ctx.fillText(text, x, y);
       }
     }
-    ctx.lineWidth = 1.5;
-    let focus: { x: number; y: number; distance: number; text: string; color: string } | undefined;
-    for (const objective of replay.objectives) {
-      if (!isStanding(objective, tick)) continue;
-      const { kind, team } = objective;
-      const [pixels, art] = OBJECTIVES[kind] ?? [64, 'midboss'];
-      const { state, core, transforming, name } = objectiveStatus(objective, tick);
-      if (state && !state.health && !transforming) continue;
-      const position = core ?? state ?? objective;
-      const x = px(position.x);
-      const y = py(position.y);
-      const radius = pixels / MAP_SIZE * size / 3;
-      if (expanded && pointer && state) {
-        const distance = Math.hypot(pointer.x - x, pointer.y - y);
-        if (distance <= radius + 4 && (!focus || distance < focus.distance)) {
-          const text = transforming ? name : name + '  ' + state.health + ' / ' + state.maxHealth;
-          focus = { x, y, distance, text, color: laneColor(team) };
-        }
+    const hover = expanded ? pointer : undefined;
+    const boss = drawObjectives(midBosses, tick, hover);
+    for (const enemies of [true, false]) {
+      for (let i = 0; i < replay.heroes.length; i++) {
+        if (i !== selected && (replay.heroes[i].team !== followed?.team) === enemies) drawHero(i, tick);
       }
-      const health = state && !transforming ? Math.min(1, state.health / state.maxHealth) : 1;
-      if (kind === 'Mid Boss') mark(art, x, y, pixels);
-      else if (kind === 'Patron') {
-        objectiveMark('patron', team, px(objective.x), py(objective.y), pixels, core || transforming ? 0 : health);
-        objectiveMark('patron_core', team, x, y, pixels, core ? health : 1);
-      } else objectiveMark(art, team, x, y, pixels, health);
     }
+
+    const focus = drawObjectives(objectives, tick, hover, boss);
+    ctx.lineWidth = 1.5;
     ctx.globalAlpha = 0.6;
     ctx.strokeStyle = '#fff';
     for (const fight of fights) {
@@ -257,41 +362,7 @@ export function createMinimap(canvas: HTMLCanvasElement, replay: Replay, fights:
     }
     ctx.globalAlpha = 1;
 
-    // Draw the followed portrait last when teammates overlap.
-    for (let i = 0; i <= replay.heroes.length; i++) {
-      const index = i === replay.heroes.length ? selected : i;
-      const hero = replay.heroes[index];
-      if (!hero || i === selected) continue;
-      sampleHero(replay, hero, tick, state);
-      if (!state.health) continue;
-      const x = px(state.x);
-      const y = py(state.y);
-      const r = index === selected ? size * 0.05 : Math.max(7, size * 0.04);
-      if (index === selected) {
-        const cone = symbol('cone');
-        const reach = size * 0.65;
-        ctx.save();
-        ctx.globalAlpha = 0.3;
-        ctx.translate(x, y);
-        ctx.rotate(-state.cameraYaw * Math.PI / 180);
-        if (cone) ctx.drawImage(tinted('cone', '#b2ffe5')!, -reach / 2, -reach / 2, reach, reach);
-        ctx.restore();
-      }
-      const color = laneColor(hero.team);
-      ctx.fillStyle = color;
-      ctx.beginPath();
-      ctx.arc(x, y, r, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.save();
-      ctx.clip();
-      const icon = icons[index];
-      if (icon.complete && icon.naturalWidth) {
-        const side = Math.min(icon.naturalWidth, icon.naturalHeight);
-        const inner = r * 0.88;
-        ctx.drawImage(icon, 0, 0, side, side, x - inner, y - inner, inner * 2, inner * 2);
-      }
-      ctx.restore();
-    }
+    if (followed) drawHero(selected, tick);
     if (focus) {
       const font = Math.max(10, size * 0.024);
       ctx.font = 'bold ' + font + 'px system-ui';

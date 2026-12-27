@@ -1,4 +1,5 @@
-import type { HeroTrack, Objective, Projectile, Replay, Unit } from './types.ts';
+import { FIGURE_PACE } from './layers.ts';
+import type { Figure, HeroTrack, Objective, Projectile, Replay, Unit } from './types.ts';
 
 export interface HeroState {
   x: number;
@@ -34,7 +35,7 @@ export function sampleHero(replay: Replay, hero: HeroTrack, tick: number, out: H
   const dy = pos[b * 3 + 1] - pos[a * 3 + 1];
   const dz = pos[b * 3 + 2] - pos[a * 3 + 2];
   const maxStep = (TELEPORT_SPEED * replay.ticksPerSample) / replay.tickRate;
-  const jumped = !health[a] || !health[b] || Math.hypot(dx, dy, dz) > maxStep;
+  const jumped = !health[a] !== !health[b] || Math.hypot(dx, dy, dz) > maxStep;
   const t = jumped ? 0 : s - a;
 
   out.x = pos[a * 3] + dx * t;
@@ -60,22 +61,18 @@ export interface UnitState {
   y: number;
   z: number;
   yaw: number;
-  /** Units per second. */
-  speed: number;
-  /** Progress through the fall and fade, zero while alive. */
-  death: number;
+  /** In place of the yaw of what tumbles. */
+  turn?: number[];
 }
 
-/** A confirmed death holds the last living position through the fall. */
+/** Where a unit is, or null while it is not there. */
 export function sampleUnit(replay: Replay, unit: Unit, tick: number, out: UnitState): UnitState | null {
   const step = replay.ticksPerSample * replay.unitStride;
   const last = unit.pos.length / 4 - 1;
   const sample = tick / step - unit.start;
   if (sample < 0) return null;
-  if (unit.dormantTick !== undefined ? tick >= unit.dormantTick : sample > last && unit.deathTick === undefined) return null;
-  const death = unit.deathTick === undefined ? 0 : Math.max(0, (tick - unit.deathTick) / (0.75 * replay.tickRate));
-  if (death >= 1) return null;
-  out.death = death;
+  const end = unit.deathTick ?? unit.dormantTick;
+  if (end !== undefined ? tick >= end : sample > last) return null;
   const s = Math.min(sample, last);
   const a = Math.floor(s);
   const b = Math.min(a + 1, last);
@@ -88,13 +85,27 @@ export function sampleUnit(replay: Replay, unit: Unit, tick: number, out: UnitSt
   out.z = pos[a * 4 + 2] + (pos[b * 4 + 2] - pos[a * 4 + 2]) * t;
   const yawDelta = ((pos[b * 4 + 3] - pos[a * 4 + 3] + 540) % 360) - 180;
   out.yaw = pos[a * 4 + 3] + yawDelta * t;
-  // Quantized positions can repeat for one tick in the middle of a run.
-  if (a !== b && step * 32 < replay.tickRate) {
-    const start = Math.max(0, a - 1), end = Math.min(last, b + 1);
-    out.speed = Math.hypot(pos[end * 4] - pos[start * 4], pos[end * 4 + 1] - pos[start * 4 + 1])
-      * replay.tickRate / ((end - start) * step);
-  } else out.speed = Math.hypot(dx, dy) * replay.tickRate / step;
   return out;
+}
+
+/** Where a figure stands by its own record. */
+export function placeFigure({ tumbles, path = new Float32Array(5) }: Figure, tick: number, out: UnitState) {
+  const width = tumbles ? 8 : 5;
+  let low = 0, high = path.length / width;
+  while (low < high) {
+    const middle = (low + high) >> 1;
+    if (path[middle * width] <= tick) low = middle + 1;
+    else high = middle;
+  }
+  const a = Math.max(0, low - 1) * width, b = Math.min(a + width, path.length - width);
+  const span = path[b] - path[a];
+  const jumps = span <= FIGURE_PACE && Math.hypot(path[b + 1] - path[a + 1], path[b + 2] - path[a + 2], path[b + 3] - path[a + 3]) > 200;
+  const t = span && !jumps ? Math.max(0, tick - path[a]) / span : 0;
+  out.x = path[a + 1] + (path[b + 1] - path[a + 1]) * t;
+  out.y = path[a + 2] + (path[b + 2] - path[a + 2]) * t;
+  out.z = path[a + 3] + (path[b + 3] - path[a + 3]) * t;
+  if (!tumbles) out.yaw = path[a + 4] + (path[b + 4] - path[a + 4]) * t;
+  else for (let i = 0; i < 4; i++) (out.turn ??= [0, 0, 0, 1])[i] = path[a + 4 + i] + (path[b + 4 + i] - path[a + 4 + i]) * t;
 }
 
 function projectileJump(replay: Replay, pos: Float32Array, sample: number) {

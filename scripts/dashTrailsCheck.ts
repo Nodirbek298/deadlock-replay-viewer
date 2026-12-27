@@ -4,7 +4,6 @@ import * as THREE from 'three';
 import { DASH } from '../src/replay/types.ts';
 import type { HeroTrack, Replay } from '../src/replay/types.ts';
 import { createDashTrails } from '../src/viewer/dashTrails.ts';
-import { heroLens } from '../src/viewer/heroModel.ts';
 
 export function checkDashTrails() {
   const replay = { sampleCount: 12, ticksPerSample: 2, tickRate: 64 } as Replay;
@@ -22,54 +21,57 @@ export function checkDashTrails() {
     object.add(boot);
     return boot;
   });
-  const lens = heroLens();
-  const camera = new THREE.PerspectiveCamera(82, 1.7, 1, 2000);
-  camera.position.z = 180;
-  camera.updateMatrixWorld();
-  lens.update(camera);
-  const update = createDashTrails(replay, world, [{ hero, group, model: { lens, object, rearExtent: 0, animate() {} } }]);
-  const trail = world.children[1] as THREE.InstancedMesh;
+  const update = createDashTrails(replay, world, [{ hero, group, model: { object, animate() {} } }]);
+  const glows = world.children[1] as THREE.InstancedMesh;
+  const ribbons = world.children[2] as THREE.Mesh;
+  const { position, look } = ribbons.geometry.attributes;
   const matrix = new THREE.Matrix4();
   const point = new THREE.Vector3();
+  const points = position.count / 4;
+  /** Middle, half width and strength of a point of a ribbon. */
+  const at = (boot: number, i: number) => {
+    const v = (boot * points + i) * 2;
+    return { point: new THREE.Vector3().fromBufferAttribute(position, v), radius: look.getX(v + 1), strength: look.getZ(v) };
+  };
   update(0);
-  assert.ok(!trail.visible);
+  assert.ok(!glows.visible && !ribbons.visible);
   group.position.x = 90;
   update(10);
-  assert.ok(trail.visible && trail.count > 2);
-  const issued = () => trail.instanceMatrix.array.slice(0, trail.count * 16);
+  assert.ok(ribbons.visible && glows.count === 2);
+  const issued = () => [...position.array, ...look.array, ...glows.instanceMatrix.array];
   const before = issued();
   for (const [i, boot] of boots.entries()) {
-    const expected = world.worldToLocal(lens.project(boot.getWorldPosition(new THREE.Vector3())));
-    trail.getMatrixAt(i * trail.count / 2, matrix);
-    assert.ok(point.setFromMatrixPosition(matrix).distanceTo(expected) < 0.001, 'boot jets share the hero lens');
-    const head = matrix.elements[5];
-    for (let j = i * trail.count / 2 + 1; j < (i + 1) * trail.count / 2; j++) {
-      trail.getMatrixAt(j, matrix);
-      assert.ok(matrix.elements[5] < head, 'the jet center stays brighter than the tail');
-      const next = new THREE.Vector3().setFromMatrixPosition(matrix);
-      assert.ok(next.distanceTo(point) < matrix.elements[0], 'the plume samples overlap');
-      point.copy(next);
-    }
-    assert.ok(point.x < expected.x && point.z > expected.z, 'the plume rises behind the recorded movement');
+    const expected = world.worldToLocal(boot.getWorldPosition(new THREE.Vector3()));
+    glows.getMatrixAt(i, matrix);
+    assert.ok(point.setFromMatrixPosition(matrix).distanceTo(expected) < 0.001, 'the glow is at the boot');
+    assert.ok(at(i, 0).point.distanceTo(expected) < 4 && at(i, 0).radius === 0, 'the flame grows out of the boot');
   }
-  group.position.x = 153;
   update(17);
-  trail.getMatrixAt(0, matrix);
-  assert.ok(trail.visible && matrix.elements[5] > 0 && matrix.elements[5] < 1);
+  glows.getMatrixAt(0, matrix);
+  assert.ok(glows.visible && matrix.elements[5] > 0 && matrix.elements[5] < 1.15);
   update(21);
-  assert.ok(!trail.visible);
-  group.position.x = 90;
+  assert.ok(!glows.visible && ribbons.visible, 'the flame outlasts the glow');
+  update(36);
+  assert.ok(!ribbons.visible);
   update(10);
   assert.deepEqual(issued(), before);
-  lens.update();
-  hero.moves.fill(DASH);
-  hero.pos.set(Float32Array.from(hero.pos, (_, i) => i % 3 ? 0 : i * 547 / 96));
-  group.position.x = 547 / 4;
-  update(16);
-  trail.getMatrixAt(trail.count / 2 - 1, matrix);
-  const reach = group.position.x - point.setFromMatrixPosition(matrix).x;
-  assert.ok(reach > 107 && reach < 110, 'at 547 units per second the trail spans 0.2 seconds of movement');
-  hero.health[5] = 0;
-  update(10);
-  assert.ok(!trail.visible);
+
+  // Half a second at 547 units per second.
+  const long = { ...hero, moves: new Uint16Array(40).fill(DASH), health: new Uint16Array(40).fill(100),
+    pos: Float32Array.from({ length: 120 }, (_, i) => i % 3 ? 0 : i * 547 / 96), ang: new Float32Array(80), motion: new Float32Array(160) };
+  const wide = new THREE.Group().rotateX(-Math.PI / 2).add(group);
+  const dash = createDashTrails({ ...replay, sampleCount: 40 }, wide, [{ hero: long, group, model: { object, animate() {} } }]);
+  const shape = (wide.children[2] as THREE.Mesh).geometry.attributes;
+  group.position.x = 547;
+  dash(64);
+  const middle = Array.from({ length: points }, (_, i) => shape.position.getX(i * 2)), widths = Array.from({ length: points }, (_, i) => shape.look.getX(i * 2 + 1));
+  const reach = middle[0] - middle[points - 1];
+  assert.ok(reach > 145 && reach < 155, 'it spans a third of a second of movement, less what the boots blow back: ' + reach);
+  assert.ok(Math.max(...widths) > 5.9 && widths[points - 1] < 0.01, 'and ends in a point');
+  long.pos.fill(-3000, 0, 81);
+  dash(64);
+  assert.ok(middle[0] - shape.position.getX(points * 2 - 1) < 200, 'a teleport does not stretch it');
+  long.health[31] = 0;
+  dash(63);
+  assert.ok(!(wide.children[2] as THREE.Mesh).visible);
 }

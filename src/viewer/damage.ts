@@ -294,8 +294,8 @@ export function createDamageOverlay(replay: Replay, ctx: CanvasRenderingContext2
   const columns = new Uint8Array(numbers.length);
   const previous = new Map<string, number>();
   for (const [i, hit] of numbers.entries()) {
-    if (!('handle' in hit) || !isTrooper(hit) || hit.type || hit.emphasized) continue;
-    const key = hit.attacker + ':' + hit.handle;
+    if (hit.emphasized || hit.type === 'melee' || ('handle' in hit && (!isTrooper(hit) || hit.type))) continue;
+    const key = hit.attacker + ':' + ('handle' in hit ? hit.handle : hit.victim + ':' + (hit.type ?? 'bullet'));
     const last = previous.get(key);
     if (last !== undefined && hit.tick - numbers[last].tick < replay.tickRate * 0.2) columns[i] = 1 - columns[last];
     previous.set(key, i);
@@ -411,7 +411,7 @@ export function createDamageOverlay(replay: Replay, ctx: CanvasRenderingContext2
   }
 
   /** Draws a number that pops up at `screen`, rises, drifts and fades. */
-  function popup(value: string, style: NumberStyle, age: number, path: number, scale: number, big = false, icon?: HTMLImageElement, trooper = false) {
+  function popup(value: string, style: NumberStyle, age: number, path: number, scale: number, big = false, icon?: HTMLImageElement, column = 0) {
     const fade = 1 - clamp((age / (big ? 1.2 : 1) - 0.35) / 0.4, 0, 1);
     if (!fade) return;
     const t = age / 2;
@@ -422,10 +422,10 @@ export function createDamageOverlay(replay: Replay, ctx: CanvasRenderingContext2
       : t < 0.1 ? lerp(1, 1.5, t / 0.1) : lerp(1.5, 1, Math.min(1, t / 0.1 - 1));
     const turned = Math.min(1, age / 0.3);
     const channel = (i: number) => Math.min(255, Math.round((big ? 2 : 1) * lerp(style.from[i], style.to[i], turned)));
-    const size = (style.size ?? 14) * (style.scale ?? 1) * unit * grown * (big ? 1.5 : 1);
-    if (trooper && !big) {
-      const shift = columns[path] * 42 * unit;
-      x += x + shift + size > width ? -shift : shift;
+    const size = Math.max(9, (style.size ?? 14) * (style.scale ?? 1) * unit * grown * (big ? 1.5 : 1));
+    if (column && !big) {
+      const shift = Math.max(18, 42 * unit) * (style === SPIRIT ? -1 : 1);
+      x += x + shift < size || x + shift + size > width ? -shift : shift;
     }
     setFont(style.weight ?? 400);
     const half = Math.max(size, widthOf(value, size)) / 2 + 1;
@@ -537,7 +537,7 @@ export function createDamageOverlay(replay: Replay, ctx: CanvasRenderingContext2
           scale = heroScale();
         }
         if (project()) popup(String(Math.round(hit.damage)), styleOf(hit), age, i, scale,
-          hit.emphasized || (!!full && hit.damage >= full / 4), icon, 'handle' in hit && isTrooper(hit));
+          hit.emphasized || (!!full && hit.damage >= full / 4), icon, columns[i]);
       }
 
       shown.clear();

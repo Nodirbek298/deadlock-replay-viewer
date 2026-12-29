@@ -113,6 +113,18 @@ export function checkHits() {
       assert.ok(places.get('21')!.x - places.get('22')!.x > 18, 'successive bullets alternate columns');
     }
   }
+  const volley = createDamageOverlay({ ...replay, heroes: [actor(0, 0), actor(1, 0)], hits: [
+    hit, { ...hit, type: 'spirit', damage: 3 }, { ...hit, tick: 4, damage: 11 }, { ...hit, tick: 4, type: 'spirit', damage: 4 },
+  ] }, ctx, world, camera, () => '#fff');
+  for (const tick of [9, 2, 9]) {
+    volley(tick, 0, 64);
+    assert.ok(textSize >= 9, 'distant hits stay readable on small screens');
+    if (tick === 2) assert.deepEqual(overlay, ['3', '20', 'hit']);
+    else {
+      assert.ok(places.get('11')!.x - places.get('20')!.x >= 16, 'rapid gun hits spread right');
+      assert.ok(places.get('3')!.x - places.get('4')!.x >= 16, 'rapid spirit hits spread left');
+    }
+  }
   const adjacent = createDamageOverlay({ ...battle, units: [...battle.units, { ...battle.units[0], handle: 10 }],
     unitHits: [strike, { ...strike, handle: 10, damage: 17 }] }, ctx, world, camera, () => '#fff');
   adjacent(9, 0, 64);

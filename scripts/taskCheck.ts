@@ -7,7 +7,7 @@ import type { ClipLibrary } from '../src/animation/library.ts';
 import { recordedPose } from '../src/animation/recorded.ts';
 import { taskRunner } from '../src/animation/tasks.ts';
 import {
-  ADDITIVE, BLEND, FOLLOW, MODEL_SPACE, SAMPLE, TWO_BONE_IK, createTask, recipeSizes,
+  ADDITIVE, BLEND, CACHE_READ, CACHE_WRITE, FOLLOW, MODEL_SPACE, SAMPLE, TWO_BONE_IK, createTask, recipeSizes,
 } from '../src/replay/recipe.ts';
 import type { PoseTask } from '../src/replay/recipe.ts';
 import type { HeroPose } from '../src/replay/timeline.ts';
@@ -133,6 +133,33 @@ export function checkTasks() {
   }
   assert.ok(play(14), 'hold the last pose through a short gap');
   assert.equal(play(40), undefined);
+  const saved = bits([0, wide], [0.25 * 65535, 16], [36, 6], [1, wide], [65535, 16], [255, 8], [0, 1]);
+  const cached = (slot: number, aim: number) => bits([slot, 6], [1, wide], [aim * 65535, 16], [255, 8], [0, 1]);
+  const records = [rows[0], saved, cached(36, 0.5), cached(36, 0.25), [], [], rows[0]];
+  const track = {
+    sizes: recipes.sizes,
+    topology: Uint16Array.of(1, 3, 4, 4, 0, 0, 1),
+    ends: Uint32Array.from(records, (_, i) => records.slice(0, i + 1).flat().length),
+    data: Uint8Array.from(records.flat()),
+  };
+  const stored = recordedPose(table, { ...hero, recipes: track }, [...topologies,
+    Uint8Array.of(SAMPLE, 0, 0, CACHE_WRITE, 0, 0, SAMPLE, 0, 0, ADDITIVE, 1, 2),
+    Uint8Array.of(CACHE_READ, 0, 0, SAMPLE, 0, 0, ADDITIVE, 0, 1)])!;
+  const angles = (at: number) => new THREE.Euler().setFromQuaternion(new THREE.Quaternion().fromArray(stored(at)!.rotation, 4), 'ZYX');
+  for (const at of [6, 4, 12, 4, 6]) {
+    const { y, z } = angles(at);
+    if (at === 12) continue;
+    assert.ok(Math.abs(z - 0.5) < 0.005 && Math.abs(y - (at === 4 ? 0 : -half / 2)) < 0.005,
+      'a cached intermediate pose keeps the new aim, even when reached by seeking');
+  }
+  const gap = [6, 8, 10, 12].map(at => angles(at).y);
+  assert.ok(gap.every((v, i) => !i || v > gap[i - 1] + 0.1), 'spread a short recording gap over its full duration');
+  hero.health[8] = 0;
+  assert.equal(stored(10), undefined, 'a short gap cannot reuse a pose from a previous life');
+  assert.deepEqual(stored(7)!.rotation.slice(), stored(6)!.rotation, 'do not anticipate a respawn');
+  hero.health[8] = 100;
+  track.data.set(cached(35, 0.5), track.ends[1]);
+  assert.ok(angles(4).y > 0.2, 'a missing slot cannot reuse the value from the last seek');
   const shuffled = { ...table, clips: [table.clips[1], table.clips[0], ...table.clips.slice(2)] };
   assert.equal(recordedPose(shuffled, hero, topologies), undefined, 'reject the recording of another version of the game');
   assert.equal(recordedPose({ ...table, clips: table.clips.slice(1) }, hero, topologies), undefined);

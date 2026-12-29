@@ -238,7 +238,7 @@ export function taskRunner(library: ClipLibrary, current?: BonePose) {
   const { parents } = library;
   const pool: BonePose[] = [];
   const poses: BonePose[] = [];
-  return ({ count, tasks }: PoseTasks) => {
+  return ({ count, tasks }: PoseTasks, cache?: ReadonlyMap<number, BonePose>) => {
     let used = 0;
     for (let i = 0; i < count; i++) {
       const task = tasks[i];
@@ -248,7 +248,8 @@ export function taskRunner(library: ClipLibrary, current?: BonePose) {
         const clip = type === SAMPLE && library.clips[task.clip];
         if (clip) sampleClip(library, clip, task.phase, pose);
         else {
-          const { position, rotation, scale } = type === CURRENT && current ? current : library.rest;
+          const source = type === CACHE_READ ? cache?.get(task.slot) : type === CURRENT ? current : undefined;
+          const { position, rotation, scale } = source ?? library.rest;
           pose.position.set(position);
           pose.rotation.set(rotation);
           pose.scale.set(scale);

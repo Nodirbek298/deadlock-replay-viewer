@@ -72,13 +72,23 @@ export async function readClips(body: number | string) {
 }
 
 /** The recording of a match, against the clips exported from the game. */
-export async function checkRecorded({ heroes, topologies, ticksPerSample }: Replay) {
+export async function checkRecorded({ matchId, heroes, topologies, ticksPerSample }: Replay) {
   let samples = 0;
   let posed = 0;
   for (const hero of heroes) {
     const library = await readClips(hero.heroId);
     const play = recordedPose(library, hero, topologies);
     assert.ok(play, `${hero.hero} plays the exported clips`);
+    const gap = matchId === '149213230' && hero.heroId === 67 ? [28116, 28128]
+      : matchId === '147726071' && hero.heroId === 52 ? [19722, 19726] : undefined;
+    if (gap) {
+      const [start, end] = gap;
+      const rotations = Array.from({ length: end - start + 1 }, (_, i) => play(start + i)!.rotation.slice());
+      for (let i = end - start; i > 0; i--) {
+        assert.notDeepEqual(rotations[i], rotations[i - 1], 'a cached task must not freeze the entire pose');
+        assert.deepEqual(play(start + i)!.rotation, rotations[i], 'the same intermediate pose on rewind');
+      }
+    }
     const others = new Map(await Promise.all(Object.entries(hero.bodyRecipes ?? {}).map(async ([body, recipes]) => {
       const other = recordedPose(await readClips(body), { ...hero, recipes }, topologies);
       assert.ok(other, `${hero.hero} plays the clips of ${body}`);

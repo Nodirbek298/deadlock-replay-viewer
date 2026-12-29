@@ -42,6 +42,7 @@ export interface PoseTask {
   a: number;
   b: number;
   clip: number;
+  slot: number;
   phase: number;
   weight: number;
   /** The steps that make the bone mask of a blend, the last one being the mask. Empty without a mask. */
@@ -60,7 +61,7 @@ export interface PoseTasks {
 export const createTasks = (): PoseTasks => ({ count: 0, tasks: [] });
 
 export const createTask = (): PoseTask => ({
-  type: 0, a: 0, b: 0, clip: 0, phase: 0, weight: 1, masks: [], maskCount: 0, bone: 0, target: 0, translationOnly: false,
+  type: 0, a: 0, b: 0, clip: 0, slot: 0, phase: 0, weight: 1, masks: [], maskCount: 0, bone: 0, target: 0, translationOnly: false,
 });
 
 /** How many clips, bones and bone masks a hero has, which sets the width of the numbers that refer to them. */
@@ -139,7 +140,7 @@ export function readTasks(topology: Uint8Array, data: ArrayLike<number>, start: 
       }
       if (task.bone >= bones || task.target >= bones) return 0;
     } else if (type === CACHE_WRITE || type === CACHE_READ) {
-      bit += 6;
+      task.slot = take(6);
     } else {
       task.weight = take(8) / 255;
       if (take(1)) {

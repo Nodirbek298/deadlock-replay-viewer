@@ -1,6 +1,6 @@
 import type * as THREE from 'three';
 
-import { ADDITIVE, CACHE_READ, RECIPE_STEP, SAMPLE, createTasks, readTasks } from '../replay/recipe.ts';
+import { ADDITIVE, CACHE_READ, CACHE_WRITE, FOLLOW, RECIPE_STEP, SAMPLE, TWO_BONE_IK, createTasks, readTasks } from '../replay/recipe.ts';
 import type { PoseTasks } from '../replay/recipe.ts';
 import type { HeroTrack, RecipeTrack } from '../replay/types.ts';
 import type { BonePose, ClipLibrary } from './library.ts';
@@ -45,7 +45,9 @@ export function matchesLibrary(library: ClipLibrary, recipes: RecipeTrack, topol
 function alike({ clips }: ClipLibrary, a: PoseTasks, b: PoseTasks) {
   for (let i = 0; i < a.count; i++) {
     const from = a.tasks[i], to = b.tasks[i];
-    if (from.clip !== to.clip || from.maskCount !== to.maskCount) return false;
+    if (from.clip !== to.clip || from.maskCount !== to.maskCount || from.type === CACHE_READ) return false;
+    if ((from.type === FOLLOW || from.type === TWO_BONE_IK) && (from.bone !== to.bone || from.target !== to.target)) return false;
+    if (from.type === FOLLOW && from.translationOnly !== to.translationOnly) return false;
     // A clip that started over, or an aim that swung from one side to the other behind the back.
     const step = to.phase - from.phase;
     if ((step < -0.1 || step > 0.5) && (Math.abs(step) < 0.5 || clips[from.clip]?.additive)) return false;
@@ -81,34 +83,69 @@ export function recordedPose(library: ClipLibrary, hero: HeroTrack, topologies: 
   const run = taskRunner(library);
   const runNext = taskRunner(library);
 
-  /** Reads the last recording up to `index`, and returns where it was, or -1. */
-  function read(index: number, out: PoseTasks) {
-    for (let i = Math.min(index, topology.length - 1); i >= 0 && i > index - HOLD; i--) {
-      const tasks = topology[i] && topologies![topology[i]];
-      if (!tasks) continue;
-      readTasks(tasks, data, i ? ends[i - 1] : 0, sizes, out);
-      let cached = false;
-      for (let k = 0; k < out.count; k++) if (out.tasks[k].type === CACHE_READ) cached = true;
-      // The pose in the cache is about the one of the recording before.
-      if (!cached) return i;
+  const prior = createTasks();
+  const runPrior = taskRunner(library);
+  const cache = new Map<number, BonePose>();
+  const nextCache = new Map<number, BonePose>();
+
+  function decode(i: number, list: PoseTasks) {
+    const tasks = topology[i] && topologies![topology[i]];
+    if (!tasks) return false;
+    const end = readTasks(tasks, data, i ? ends[i - 1] : 0, sizes, list);
+    return end !== 0 && end === ends[i];
+  }
+
+  // A write saves an intermediate pose, before the remaining tasks modify it.
+  function saved(i: number, slot: number) {
+    for (let j = i - 1; j >= 0 && j >= i - HOLD; j--) {
+      if (!hero.health[j * RECIPE_STEP]) break;
+      if (!decode(j, prior)) continue;
+      let nested = false;
+      for (let k = 0; k < prior.count; k++) {
+        const task = prior.tasks[k];
+        if (task.type === CACHE_READ) nested = true;
+        if (task.type !== CACHE_WRITE || task.slot !== slot) continue;
+        if (nested) return;
+        prior.count = k + 1;
+        const pose = runPrior(prior);
+        return { position: pose.position.slice(), rotation: pose.rotation.slice(), scale: pose.scale.slice() };
+      }
     }
-    return -1;
+  }
+
+  function read(i: number, out: PoseTasks, savedPoses: Map<number, BonePose>) {
+    if (!decode(i, out)) return false;
+    if (savedPoses.size) savedPoses.clear();
+    for (let k = 0; k < out.count; k++) {
+      const task = out.tasks[k];
+      if (task.type !== CACHE_READ || savedPoses.has(task.slot)) continue;
+      const pose = saved(i, task.slot);
+      if (!pose) return false;
+      savedPoses.set(task.slot, pose);
+    }
+    return true;
   }
 
   return (sample: number): BonePose | undefined => {
     const at = sample / RECIPE_STEP;
     const index = Math.floor(at);
-    const t = at - index;
-    const here = read(index, now);
-    if (here < 0) return;
-    const there = t ? read(index + 1, next) : -1;
-    if (there < 0 || there === here) return run(now);
+    let here = index;
+    while (here >= 0 && here > index - HOLD && !read(here, now, cache)) here--;
+    if (here < 0 || here <= index - HOLD) return;
+    if (at === here) return run(now, cache);
+    if (here < index && hero.health.subarray(here * RECIPE_STEP, Math.floor(sample) + 1).includes(0)) return;
+    let there = index + 1;
+    const limit = Math.min(topology.length - 1, here + HOLD);
+    while (there <= limit && !read(there, next, nextCache)) there++;
+    if (there > limit) return run(now, cache);
+    if (there > here + 1 && hero.health.subarray(index * RECIPE_STEP, there * RECIPE_STEP + 1).includes(0)) return run(now, cache);
+    const t = (at - here) / (there - here);
     if (topology[here] === topology[there] && alike(library, now, next)) {
       advance(now, next, t);
-      return run(now);
+      return run(now, cache);
     }
-    const pose = run(now);
-    blend(pose, runNext(next), t);
+    const pose = run(now, cache);
+    blend(pose, runNext(next, nextCache), t);
     return pose;
   };
 }

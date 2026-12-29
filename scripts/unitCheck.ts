@@ -17,7 +17,7 @@ import type { Figure, Look, Replay } from '../src/replay/types.ts';
 import unitModels from '../src/replay/unitModels.json' with { type: 'json' };
 import { createDebris, shapeOf } from '../src/viewer/debris.ts';
 import { createFigureModel, createKit, sizeOf } from '../src/viewer/figureModel.ts';
-import { createFigures } from '../src/viewer/figures.ts';
+import { canWait, createFigures } from '../src/viewer/figures.ts';
 import { readGlb } from './split-map.ts';
 
 const { DEG2RAD, RAD2DEG } = THREE.MathUtils;
@@ -314,6 +314,9 @@ async function checkDebris() {
 }
 
 export async function checkUnits() {
+  assert.ok(canWait(6500, 3, true) && canWait(3000, 1, true), 'distant rigs can share frames during playback');
+  assert.ok(!canWait(6500, 3, false) && !canWait(3000, 1, false), 'pause, scrubbing and single steps must land on the requested tick');
+  assert.ok(!canWait(6500, -1, true) && !canWait(500, 1, true));
   checkRecipes();
   checkPlaces();
   checkMaterials();

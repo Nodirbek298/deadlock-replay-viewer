@@ -405,6 +405,30 @@ async function checkTomes(replay: Replay, stream: EffectStream) {
 }
 
 async function checkLongSeeks(replay: Replay, stream: EffectStream, names: Record<string, string>) {
+  const effects = replay.matchId === '149213230'
+    ? [['generic/air_jump', 1248], ['generic/spirit_orb_ambient', 2045]] as const
+    : replay.matchId === '147726071' ? [['items/ice_blast', 54309], ['generic/air_dash', 54343]] as const : [];
+  for (const [name, start] of effects) {
+    const id = stream.effect.findIndex((kind, j) => stream.tick[j] === start && names[stream.ids[kind]] === name);
+    assert.ok(id >= 0);
+    const origin = placeOf(replay, stream, id);
+    const effect = await player(replay, only(stream, id));
+    const frame = (offset: number) => {
+      effect.update(origin, start + offset);
+      return effect.drawn();
+    };
+    frame(10);
+    await settle(20);
+    const initial = frame(10);
+    assert.ok(initial.quads > 0, name);
+    frame(128);
+    frame(160);
+    assert.equal(frame(320).quads, 0, name + ' expires');
+    const rewind = frame(10);
+    assert.equal(rewind.quads, initial.quads, name + ' is drawn only once after discovering its actual lifetime');
+    assert.deepEqual(rewind, initial);
+    effect.effects.dispose();
+  }
   if (replay.matchId !== '147726071') return;
   const tick = 77264;
   const i = stream.effect.findIndex((kind, j) => names[stream.ids[kind]] === 'modifiers/respawn_credit_buff' &&

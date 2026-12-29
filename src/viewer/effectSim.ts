@@ -865,6 +865,20 @@ export const INIT: Record<string, Maker<PerParticle>> = {
       setPosition(s, i, a);
     };
   },
+  CreatePhyllotaxis(o) {
+    const point = o.nControlPointNumber ?? 0, step = (o.fpointAngle ?? 137.508) * RADIANS;
+    const scale = o.nScaleCP >= 0 ? o.nScaleCP * POINT_SIZE + (o.nComponent ?? 0) : -1;
+    const size = o.fsizeOverall ?? 60;
+    return (s, i) => {
+      const id = s.now[i + ID], angle = id * step;
+      // Equal areas between successive radii keep the center from piling up.
+      const radius = size * (scale < 0 ? 1 : s.points[scale]) * Math.sqrt(id / Math.max(1, s.batch - 1));
+      placeAt(s, point, i, a);
+      a[0] += radius * Math.cos(angle);
+      a[1] += radius * Math.sin(angle);
+      setPosition(s, i, a);
+    };
+  },
   CreateOnGrid(o, z) {
     const point = (o.nControlPointNumber ?? 0) as number;
     const count = [z.num(o.nXCount), z.num(o.nYCount), z.num(o.nZCount)], gap = [z.num(o.nXSpacing), z.num(o.nYSpacing), z.num(o.nZSpacing)];
@@ -2128,16 +2142,15 @@ export const PRE: Record<string, Maker<PerStep>> = {
   },
   SetControlPointFieldToScalarExpression(o, z) {
     const x = z.num(o.flInput1), y = z.num(o.flInput2), combine = scalarExpression(o.nExpression), out = o.nOutputCP ?? 2, field = o.nOutVectorField ?? 0;
-    return (s) => {
-      const at = out * POINT_SIZE;
-      for (let k = 0; k < 3; k++) a[k] = s.points[at + k];
-      a[field] = combine(x(s, -1), y(s, -1));
-      s.setPoint(out, a[0], a[1], a[2]);
-    };
+    return (s) => s.setComponent(out, field, combine(x(s, -1), y(s, -1)));
   },
   SetControlPointToPlayer(o) {
     const out = o.nCP1 ?? 1;
     return (s) => s.setPoint(out, s.root.world.eye[0], s.root.world.eye[1], s.root.world.eye[2]);
+  },
+  RemapCPtoCP(o, z) {
+    const at = (o.nInputControlPoint ?? 0) * POINT_SIZE + (o.nInputField ?? 0), by = remap(z, o, 1);
+    return (s) => s.setComponent(o.nOutputControlPoint ?? 0, o.nOutputField ?? 0, by(s, -1, s.points[at]));
   },
   RemapSpeedtoCP(o) {
     const from = (o.nInControlPointNumber ?? 0) * POINT_SIZE, out = o.nOutControlPointNumber ?? -1, field = o.nField ?? 0;
@@ -2145,9 +2158,7 @@ export const PRE: Record<string, Maker<PerStep>> = {
     return (s, dt) => {
       if (out < 0 || dt <= 0) return;
       const speed = size3(s.points[from] - s.points[from + 12], s.points[from + 1] - s.points[from + 13], s.points[from + 2] - s.points[from + 14]) / dt;
-      for (let k = 0; k < 3; k++) a[k] = s.points[out * POINT_SIZE + k];
-      a[field] = low + (high - low) * clamp((speed - p) / ((q - p) || 1));
-      s.setPoint(out, a[0], a[1], a[2]);
+      s.setComponent(out, field, low + (high - low) * clamp((speed - p) / ((q - p) || 1)));
     };
   },
   DistanceBetweenCPsToCP(o) {
@@ -2155,9 +2166,7 @@ export const PRE: Record<string, Maker<PerStep>> = {
     const { flInputMin: p = 0, flInputMax: q = 128, flOutputMin: low = 0, flOutputMax: high = 1 } = o;
     return (s) => {
       const reach = size3(s.points[from] - s.points[to], s.points[from + 1] - s.points[to + 1], s.points[from + 2] - s.points[to + 2]);
-      for (let k = 0; k < 3; k++) a[k] = s.points[out * POINT_SIZE + k];
-      a[field] = low + (high - low) * clamp((reach - p) / ((q - p) || 1));
-      s.setPoint(out, a[0], a[1], a[2]);
+      s.setComponent(out, field, low + (high - low) * clamp((reach - p) / ((q - p) || 1)));
     };
   },
   SetParentControlPointsToChildCP(o) {
@@ -2449,6 +2458,12 @@ export class System {
       this.children = system.children.map((child, i) =>
         new System(child.system, Math.imul(seed ^ i + 1, 0x9e3779b1) >>> 0, root, this, child.delay, child.endCap));
     }
+  }
+
+  setComponent(point: number, field: number, value: number) {
+    for (let k = 0; k < 3; k++) a[k] = this.points[point * POINT_SIZE + k];
+    a[field] = value;
+    this.setPoint(point, a[0], a[1], a[2]);
   }
 
   setPoint(point: number, x: number, y: number, z: number, facing?: ArrayLike<number>) {

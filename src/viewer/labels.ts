@@ -23,6 +23,11 @@ export function transactionLabel({ item, sell, quickbuy, delta }: ItemTransactio
   return action + (includeName ? ' · ' + labelFor(item) : '') + change;
 }
 
+export function effectTimer(ticks: number, tickRate: number, stacks?: number) {
+  const left = ticks > 0 ? (Math.ceil(10 * ticks / tickRate) / 10).toFixed(1) + 's' : '';
+  return stacks ? '×' + stacks + (left ? ' · ' + left : '') : left;
+}
+
 export function effectLabel(effect: ActiveEffect) {
   const name = labelFor(effect.ability);
   if (effect.phase === 'warning') return name + ' (Warning)';

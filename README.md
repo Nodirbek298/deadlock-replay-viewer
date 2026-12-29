@@ -34,7 +34,9 @@ Large replays can start while the viewer reads the rest of the file. You can see
 | `I` / `O`, `L` | Set loop start / end, clear the loop |
 | `M`, `H` | Expand the map, hide the HUD |
 
-Item stats and base cooldowns come from the bundled game version. The timer beside the purchase shows the cooldown left at the current replay tick. Item summaries describe when an effect can trigger.
+A green line under an equipped item means the replay shows its effect on a hero. The card lists the affected heroes, recorded stacks and time remaining when available. Use counts start at the most recent purchase. The timer beside the receipt shows the separate item cooldown.
+
+Item stats and base cooldowns come from the bundled game version. The viewer only marks effects it can identify in the replay, so an item can show a use without a target.
 
 The bar above a charged ability shows available uses in off-white and refill progress in green. The number inside the ability shows its separate cooldown. Until the replay establishes the capacity, a badge shows the current count.
 

@@ -1686,7 +1686,7 @@ export const deademParser: ReplayParser = {
             return ability ? TRAINED_RANKS.indexOf(abilityState(ability).rank ?? 0) : 0;
           });
           const caster = modifier.caster === modifier.parent ? hero : heroOfPawn(demo.getEntityByHandle(modifier.caster)?.index);
-          modifiers.record(tick, hero, modifier, entry.id, caster);
+          modifiers.record(tick, hero, modifier, entry.id, caster, demo.serverTick ?? undefined, demo.server?.tickRate);
           stances.record(tick, hero, modifier, entry.id);
         }
       }
@@ -2173,7 +2173,7 @@ export const deademParser: ReplayParser = {
         transactions: purchases,
         pickups,
         pulseFields: grenades.fields,
-        modifiers: modifiers.finish(clock.length),
+        ...modifiers.finish(clock.length),
         statGains,
         mapSpawns,
         minimapBounds,

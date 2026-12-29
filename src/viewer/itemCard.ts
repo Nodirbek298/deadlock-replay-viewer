@@ -1,9 +1,9 @@
 import { formatClock } from '../replay/sample.ts';
-import { lastAtOrBefore } from '../replay/timeline.ts';
-import type { ItemTransaction, Replay } from '../replay/types.ts';
+import { effectExpiryAt, itemActivityAt, lastAtOrBefore, type ItemHistory } from '../replay/timeline.ts';
+import type { ModifierEffect, Replay } from '../replay/types.ts';
 import { write } from './frames.ts';
-import { abilityImage, hudImage } from './icons.ts';
-import { labelFor, transactionLabel } from './labels.ts';
+import { abilityImage, heroImage, hudImage } from './icons.ts';
+import { effectTimer, labelFor, transactionLabel } from './labels.ts';
 import { itemDetails, shopItem } from './shop.ts';
 
 const ROMAN = ['', 'I', 'II', 'III', 'IV', 'V'];
@@ -57,13 +57,17 @@ export function createItemCard(parent: HTMLElement, replay: Replay, effects: Pro
   const time = document.createElement('b');
   footer.append(receipt, time);
   let target: HTMLElement | undefined;
-  let history: ItemTransaction[] = [];
+  const live = document.createElement('div');
+  live.className = 'item-live';
+  live.append('Active on');
+  const used = document.createElement('div');
+  used.className = 'item-used';
   let tick = 0;
   let items: string[] = [];
   let balance: number | undefined;
   let queue: string[] | undefined;
   let details: ReturnType<typeof itemDetails>;
-  let orders: ItemTransaction[] = [];
+  let histories = new Map<string, ItemHistory>();
 
   let catalog: Record<string, ItemEffect[]> = {};
   effects.then(data => {
@@ -79,6 +83,27 @@ export function createItemCard(parent: HTMLElement, replay: Replay, effects: Pro
     return true;
   }
 
+  const clock = (at: number) => formatClock(replay.clock[Math.floor(at / replay.ticksPerSample)]);
+
+  function targets(active: ModifierEffect[]) {
+    live.hidden = !active.length;
+    for (const [i, effect] of active.entries()) {
+      const hero = replay.heroes[effect.to];
+      let row = live.children[i] as HTMLElement | undefined;
+      if (row?.dataset.hero !== String(effect.to)) {
+        const next = document.createElement('span');
+        next.dataset.hero = String(effect.to);
+        next.append(heroImage(hero.heroId, ''), hero.hero, document.createElement('b'));
+        if (row) row.replaceWith(next);
+        else live.append(next);
+        row = next;
+      }
+      const count = effect.stacks && lastAtOrBefore(effect.stacks, tick)?.count;
+      write(row.lastElementChild!, effectTimer(effectExpiryAt(effect, tick) - tick, replay.tickRate, count));
+    }
+    while (live.childElementCount > active.length) live.lastElementChild!.remove();
+  }
+
   function refresh() {
     if (!target) return;
     if (!target.isConnected) return hide();
@@ -90,8 +115,12 @@ export function createItemCard(parent: HTMLElement, replay: Replay, effects: Pro
         : balance === undefined || price === undefined ? '' : balance >= price ? 'Ready' : amount(balance) + ' held · ' + amount(price - balance) + ' short');
       return;
     }
-    const order = lastAtOrBefore(history, tick);
-    write(receipt, order ? transactionLabel(order, false) + ' · ' + formatClock(replay.clock[Math.floor(order.tick / replay.ticksPerSample)]) : 'Equipped');
+    const activity = itemActivityAt(histories.get(target.dataset.item!), tick);
+    const order = activity?.order;
+    targets(activity?.active ?? []);
+    used.hidden = activity?.last === undefined;
+    write(used, activity?.last === undefined ? '' : (activity.uses === 1 ? 'Used at ' : activity.uses + ' uses · Last at ') + clock(activity.last));
+    write(receipt, order ? transactionLabel(order, false) + ' · ' + clock(order.tick) : 'Equipped');
     write(time, target.dataset.cooldown && !order?.sell ? target.dataset.cooldown + 's left' : '');
   }
 
@@ -101,7 +130,6 @@ export function createItemCard(parent: HTMLElement, replay: Replay, effects: Pro
     const item = tile.dataset.item!;
     const queued = tile.parentElement?.classList.contains('queue');
     details = itemDetails(item, queued ? items : undefined);
-    history = queued ? [] : orders.filter(order => order.item === item);
     card.className = 'item-card ' + (details?.kind ?? '');
     const header = document.createElement('header');
     const heading = document.createElement('div');
@@ -122,6 +150,7 @@ export function createItemCard(parent: HTMLElement, replay: Replay, effects: Pro
     }
     card.replaceChildren(header, body, footer);
     body.replaceChildren();
+    if (!queued) body.append(live, used);
     if (Object.hasOwn(catalog, item)) {
       body.append(...catalog[item].map(effectRow));
     } else if (details?.weapon || details?.spirit) {
@@ -179,11 +208,11 @@ export function createItemCard(parent: HTMLElement, replay: Replay, effects: Pro
       tile.onblur = () => { if (target === tile) hide(); };
       tile.onclick = () => { if (target !== tile) show(tile); };
     },
-    update(at: number, carried: string[], purchases: ItemTransaction[], wanted?: string[], souls?: number) {
+    update(at: number, carried: string[], records: Map<string, ItemHistory>, wanted?: string[], souls?: number) {
       const changed = items !== carried || queue !== wanted;
       tick = at;
       items = carried;
-      orders = purchases;
+      histories = records;
       queue = wanted;
       balance = souls;
       if (!target) return;

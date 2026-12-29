@@ -1,18 +1,18 @@
 import { abilityId, isGun } from '../replay/ability.ts';
 import { formatClock, sampleHero } from '../replay/sample.ts';
 import type { HeroState } from '../replay/sample.ts';
-import { campRemaining, chargeAt, firstAtOrAfter, lastAtOrBefore, reloadProgress, replayEffects, ultimateAt, ultimateReadyAt } from '../replay/timeline.ts';
+import { campRemaining, chargeAt, effectExpiryAt, firstAtOrAfter, itemActivityAt, itemHistories, lastAtOrBefore, reloadProgress, replayEffects, ultimateAt, ultimateReadyAt, type ItemHistory } from '../replay/timeline.ts';
 import { staminaAt } from '../replay/stamina.ts';
 import { teamOrder } from '../replay/spectator.ts';
 import type { SpectatorAction } from '../replay/spectator.ts';
 import { RELOAD, ZIPLINE } from '../replay/types.ts';
-import type { ActiveEffect, BossKill, Cooldown, HeroStats, HeroTrack, IncomingDamage, ItemTransaction, Kill, Replay, SoulBag, Team } from '../replay/types.ts';
+import type { ActiveEffect, BossKill, Cooldown, HeroStats, HeroTrack, IncomingDamage, Kill, Replay, SoulBag, Team } from '../replay/types.ts';
 import gameRules from '../replay/gameRules.json' with { type: 'json' };
 import { damageCounters, damageReport, reduction, sumShares } from './damage.ts';
 import type { DamageShares, DamageSource } from './damage.ts';
 import { write } from './frames.ts';
 import { abilityImage, damageImage, hasPicture, heroImage, hudImage, mapImage } from './icons.ts';
-import { effectLabel, killDescription, labelFor, labelsReady, sourceLabel, transactionLabel } from './labels.ts';
+import { effectLabel, effectTimer, killDescription, labelFor, labelsReady, sourceLabel, transactionLabel } from './labels.ts';
 import { teamColor } from './scene.ts';
 import { createItemCard, type ItemEffect } from './itemCard.ts';
 import { heroPower, investmentFill, levelProgress, quickbuyStatus } from './shop.ts';
@@ -179,7 +179,7 @@ export function createHud(root: HTMLElement, replay: Replay, onSelect: (hero: nu
   effects.setAttribute('aria-label', 'Active effects and recent purchases for the followed hero');
   top.append(sides[0], score, sides[1], effects);
   const applications = replayEffects(replay);
-  type Interval = Pick<ActiveEffect, 'tick' | 'end' | 'to' | 'stacks' | 'armor'>;
+  type Interval = Pick<ActiveEffect, 'tick' | 'end' | 'to' | 'stacks' | 'armor' | 'expires'>;
   const indicators = new Map<string, { hits: Interval[]; row: HTMLElement; timer?: HTMLElement }>();
 
   const incoming = el('section', 'incoming');
@@ -404,10 +404,10 @@ export function createHud(root: HTMLElement, replay: Replay, onSelect: (hero: nu
   const building = el('span');
   district.append(districtName, building);
   let lastDistrict = 0;
-  let orders: ItemTransaction[] = [];
+  let histories = new Map<string, ItemHistory>();
   let lastSlots: number | undefined;
   let lastItems: string[] | undefined;
-  const itemTimers: { cell: HTMLElement; timers: Cooldown[] }[] = [];
+  const itemTimers: { cell: HTMLElement; timers: Cooldown[]; history?: ItemHistory }[] = [];
   const slots = [0, 1, 2, 3].map((i) => {
     const slot = el('div', 'ability');
     slot.setAttribute('role', 'img');
@@ -477,6 +477,7 @@ export function createHud(root: HTMLElement, replay: Replay, onSelect: (hero: nu
     itemCard.hide();
     lastItems = undefined;
     queued = undefined;
+    queue.replaceChildren();
     effects.replaceChildren();
     indicators.clear();
     incoming.hidden = index < 0 || !replay.incoming;
@@ -523,7 +524,8 @@ export function createHud(root: HTMLElement, replay: Replay, onSelect: (hero: nu
         indicate({ tick, end: until, to: index }, label, index);
       }
     }
-    orders = replay.transactions?.filter(order => order.hero === index) ?? [];
+    histories = itemHistories(replay, index);
+    const orders = replay.transactions?.filter(order => order.hero === index) ?? [];
     for (const [i, order] of orders.entries()) {
       const { tick, item } = order;
       const next = orders[i + 1]?.tick;
@@ -650,14 +652,12 @@ export function createHud(root: HTMLElement, replay: Replay, onSelect: (hero: nu
           if (tick < hit.tick || tick >= hit.end) continue;
           count += hit.stacks ? lastAtOrBefore(hit.stacks, tick)?.count || 1 : 1;
           if (hit.armor) armor = lastAtOrBefore(hit.armor, tick);
-          end = Math.max(end, hit.end);
+          end = Math.max(end, effectExpiryAt(hit, tick));
         }
         row.hidden = !count || (hits[0].to !== undefined && !heroes[selected].health[sample]);
         if (row.hidden || !timer) continue;
-        const left = (Math.ceil(10 * (end - tick) / tickRate) / 10).toFixed(1);
         const protection = armor ? Math.ceil(armor.remaining) + '/' + Math.ceil(armor.max) + ' Armor \u00b7 ' : '';
-        const time = protection + (count > 1 ? '×' + count + ' · ' : '') + left + 's';
-        write(timer, time);
+        write(timer, protection + effectTimer(end - tick, tickRate, count > 1 ? count : undefined));
       }
       if (spacious.matches !== wide) setMode((wide = spacious.matches) ? 'compact' : 'tab');
       const now = replay.clock[sample];
@@ -871,7 +871,8 @@ export function createHud(root: HTMLElement, replay: Replay, onSelect: (hero: nu
           cell.setAttribute('role', 'listitem');
           itemCard.tile(cell, item);
           const timers = hero.cooldowns?.[abilityId(item)];
-          if (timers?.length) itemTimers.push({ cell, timers });
+          const history = histories.get(item);
+          if (timers?.length || history?.effects.length) itemTimers.push({ cell, timers: timers ?? [], history });
           return cell;
         });
         const focused = document.activeElement;
@@ -912,23 +913,24 @@ export function createHud(root: HTMLElement, replay: Replay, onSelect: (hero: nu
         [priced, wealth] = [current, balance];
       }
       if (queue.dataset.status === 'ready') queue.style.setProperty('--now', String(tick / tickRate));
-      if (current) for (const { cell, timers } of itemTimers) {
-        const timer = lastAtOrBefore(timers, tick);
+      if (current) for (const { cell, timers, history } of itemTimers) {
+        const activity = itemActivityAt(history, tick);
+        const active = !!activity?.active.length;
+        cell.toggleAttribute('data-active', active);
+        const timer = activity?.order?.sell ? undefined : lastAtOrBefore(timers, tick);
         const left = timer ? timer.ready - tick : 0;
         if (timer && left > 0) {
           const seconds = String(Math.ceil(left / tickRate));
-          if (cell.dataset.cooldown !== seconds) {
-            cell.dataset.cooldown = seconds;
-            cell.ariaDescription = seconds + 's remaining';
-          }
+          if (cell.dataset.cooldown !== seconds) cell.dataset.cooldown = seconds;
           cell.style.setProperty('--left', String(Math.min(1, left / timer.duration)));
         } else if (cell.dataset.cooldown) {
           delete cell.dataset.cooldown;
-          cell.removeAttribute('aria-description');
           cell.style.removeProperty('--left');
         }
+        const status = (active ? 'Effect active. ' : '') + (cell.dataset.cooldown ? cell.dataset.cooldown + 's cooldown remaining' : '');
+        if (cell.ariaDescription !== (status || null)) cell.ariaDescription = status || null;
       }
-      if (current) itemCard.update(tick, current.items, orders, wanted, hero.balance?.[sample]);
+      if (current) itemCard.update(tick, current.items, histories, wanted, hero.balance?.[sample]);
       else itemCard.hide();
       abilities.classList.toggle('riding', !!(hero.moves[sample] & ZIPLINE));
       const catalog = info[hero.heroId];

@@ -62,7 +62,7 @@ import { checkBeamWidth, checkZiplines } from './ziplineCheck.ts';
 import { checkStamina } from './staminaCheck.ts';
 import { checkDelayedHits } from './delayedHitCheck.ts';
 import { checkTransactions } from './transactionCheck.ts';
-import { checkModifiers } from './modifierCheck.ts';
+import { checkModifiers, checkSlots } from './modifierCheck.ts';
 import { checkObjectives } from './objectiveCheck.ts';
 import { checkPulses, checkPulseEffects } from './pulseCheck.ts';
 import { checkPickups } from './pickupCheck.ts';
@@ -296,6 +296,7 @@ checkCamera();
 checkDashTiming();
 checkAirJumps();
 checkPlayerState();
+checkSlots();
 checkHeroStats();
 checkTransport();
 assert.deepEqual([[0, 700], [140, 700], [141, 700], [205, 2050], [287, 2050], [288, 2050], [300, 3000]]

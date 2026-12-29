@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import * as THREE from 'three';
 
+import { heroModelFixture } from './replayFixture.ts';
 import { DASH } from '../src/replay/types.ts';
 import type { HeroTrack, Replay } from '../src/replay/types.ts';
 import { createDashTrails } from '../src/viewer/dashTrails.ts';
@@ -21,7 +22,8 @@ export function checkDashTrails() {
     object.add(boot);
     return boot;
   });
-  const update = createDashTrails(replay, world, [{ hero, group, model: { object, animate() {} } }]);
+  const model = heroModelFixture(hero.heroId, object);
+  const update = createDashTrails(replay, world, [{ hero, group, model }]);
   const glows = world.children[1] as THREE.InstancedMesh;
   const ribbons = world.children[2] as THREE.Mesh;
   const { position, look } = ribbons.geometry.attributes;
@@ -60,7 +62,7 @@ export function checkDashTrails() {
   const long = { ...hero, moves: new Uint16Array(40).fill(DASH), health: new Uint16Array(40).fill(100),
     pos: Float32Array.from({ length: 120 }, (_, i) => i % 3 ? 0 : i * 547 / 96), ang: new Float32Array(80), motion: new Float32Array(160) };
   const wide = new THREE.Group().rotateX(-Math.PI / 2).add(group);
-  const dash = createDashTrails({ ...replay, sampleCount: 40 }, wide, [{ hero: long, group, model: { object, animate() {} } }]);
+  const dash = createDashTrails({ ...replay, sampleCount: 40 }, wide, [{ hero: long, group, model }]);
   const shape = (wide.children[2] as THREE.Mesh).geometry.attributes;
   group.position.x = 547;
   dash(64);

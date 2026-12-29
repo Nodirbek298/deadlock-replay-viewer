@@ -23,7 +23,7 @@ export function createProps({ props = [] }: Replay, parent: THREE.Object3D, rehe
     else kinds.set(key, { props: [prop], batches: [], shown: [] });
   }
   let closed = false;
-  (async () => {
+  const ready = (async () => {
     await after;
     for (const kind of kinds.values()) {
       if (closed) return;
@@ -59,6 +59,7 @@ export function createProps({ props = [] }: Replay, parent: THREE.Object3D, rehe
   })();
 
   return {
+    ready,
     update(tick: number) {
       for (const { props: list, batches, shown } of kinds.values()) {
         for (let i = 0; i < shown.length; i++) {

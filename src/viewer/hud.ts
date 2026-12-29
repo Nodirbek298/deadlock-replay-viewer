@@ -249,7 +249,11 @@ export function createHud(root: HTMLElement, replay: Replay, onSelect: (hero: nu
   let damageAt: ReturnType<typeof damageReport> | undefined;
   let previousRows: DamageSource[] | undefined;
   let lastTick = -1;
-  setMode(wide ? 'compact' : 'tab');
+  // The HUD is made anew once the whole match is read, and must not undo what was picked by then.
+  const before = root.querySelector<HTMLElement>('.incoming');
+  setMode(before?.dataset.mode as typeof mode ?? (wide ? 'compact' : 'tab'));
+  scope.value = before?.querySelector('select')?.value ?? '0';
+  if (before?.classList.contains('no-columns')) columnToggle.click();
   const sourceImage = ({ attacker, kind, ability, npc }: IncomingDamage) => {
     const source = heroes[attacker];
     return source ? heroImage(source.heroId, source.hero) : hasPicture(kind) ? damageImage(kind, npc ?? ability) : undefined;

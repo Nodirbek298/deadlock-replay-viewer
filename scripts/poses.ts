@@ -302,7 +302,7 @@ export async function checkModels(runner: HeroTrack) {
   await checkZipline(runner);
   let loops = 0;
   let cycles = 0;
-  const uniforms = heroUniforms(new THREE.Vector3(1, 0, 0));
+  const uniforms = heroUniforms();
   let falls = 0;
   let attached = 0;
   let acting = 0;
@@ -376,6 +376,7 @@ export async function checkModels(runner: HeroTrack) {
       assert.ok(moved());
       collide(0, true);
       assert.equal(moved(), 0, 'distant cloth keeps no fold of its last solved pose');
+      scene.updateMatrixWorld(true);
     }
     scene.traverse((part) => {
       if (!(part instanceof THREE.Mesh)) return;
@@ -389,7 +390,11 @@ export async function checkModels(runner: HeroTrack) {
         }
       }
       const material = part.material as THREE.MeshStandardMaterial;
-      const [drawn] = heroLayers(material, part.geometry, uniforms);
+      const rest = part instanceof THREE.SkinnedMesh
+        ? new THREE.Matrix4().multiplyMatrices(part.skeleton.bones[0].matrixWorld, part.skeleton.boneInverses[0])
+        : part.matrixWorld;
+      const [drawn] = heroLayers(material, part.geometry, uniforms, rest);
+      assert.ok(drawn.uniforms.rest.value.elements.every(Number.isFinite), file + ' rest transform');
       if (!material.transparent) {
         if (!material.alphaTest) assert.equal(drawn.uniforms.opacity.value, 1, `${file} invisible ${part.name}`);
         assert.equal(drawn.blending, THREE.NoBlending);

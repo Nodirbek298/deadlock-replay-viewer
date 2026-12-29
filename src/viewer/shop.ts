@@ -19,16 +19,19 @@ export const itemCost = (item: string, carried: readonly string[]) =>
 /** Counts the queued items the hero can buy one after the other, and whether the next one has no slot to go in. */
 export function quickbuyStatus(queue: readonly string[], { items: carried, inventorySlots }: Pick<HeroStats, 'items' | 'inventorySlots'>, souls: number) {
   let ready = 0;
-  let owned = [...carried];
+  let owned = carried;
   for (const item of queue) {
+    const used = components(item, owned);
+    if (inventorySlots !== undefined && owned.length - used.length >= inventorySlots) {
+      if (ready) break;
+      return { ready, blocked: inventorySlots < ALL_SLOTS ? 'locked' : 'full' };
+    }
     souls -= itemCost(item, owned);
     if (souls < 0) break;
     ready++;
-    const used = components(item, owned);
     owned = [...owned.filter((part) => !used.includes(part)), item];
   }
-  const full = queue.length > 0 && carried.length >= (inventorySlots ?? Infinity) && !components(queue[0], carried).length;
-  return { ready, blocked: !full ? undefined : inventorySlots! < ALL_SLOTS ? 'locked' : 'full' };
+  return { ready, blocked: undefined };
 }
 
 /** How far a hero with this net worth is from their level to the next, from 0 to 1. */

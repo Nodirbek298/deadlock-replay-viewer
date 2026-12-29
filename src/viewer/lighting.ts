@@ -22,20 +22,28 @@ const lightmap = new THREE.Uniform<THREE.Texture | null>(null);
 const lightmapColor = new THREE.Uniform<THREE.Texture | null>(null);
 const lightmapSide = new THREE.Uniform<THREE.Texture | null>(null);
 
-export async function loadLight() {
+export async function loadLight(signal: AbortSignal) {
   const files = { 'light-probes': lightColor, 'light-sides': lightSides, lightmap, 'lightmap-color': lightmapColor, 'lightmap-side': lightmapSide };
   const images = await Promise.all(Object.keys(files).map(async (name) => createImageBitmap(new Blob([await loadAsset(`game/${name}.webp`)]), {
     colorSpaceConversion: 'none', premultiplyAlpha: 'none',
   })));
+  if (signal.aborted) return images.forEach(image => image.close());
   Object.values(files).forEach((uniform, i) => {
     const texture = new THREE.Texture(images[i]);
     texture.flipY = false;
     texture.generateMipmaps = false;
     texture.minFilter = THREE.LinearFilter;
     texture.needsUpdate = true;
-    texture.onUpdate = () => images[i].close();
+    const release = () => images[i].close();
+    texture.onUpdate = release;
     if (uniform === lightmap) texture.format = THREE.RedFormat;
     uniform.value = texture;
+    // The next renderer can warm hero shaders before its own map arrives.
+    signal.addEventListener('abort', () => {
+      if (uniform.value === texture) uniform.value = null;
+      texture.dispose();
+      release();
+    }, { once: true });
   });
 }
 

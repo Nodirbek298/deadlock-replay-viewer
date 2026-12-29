@@ -75,7 +75,7 @@ export function checkHits() {
     measureText(text: string) { return { width: text.length * 6 }; },
     save() {}, restore() { origin = { x: 0, y: 0 }; zoom = 1; },
     translate(x: number, y: number) { origin = { x, y }; }, scale(x: number) { zoom = x; },
-    fillText(text: string, x: number, y: number) {
+    fillText(this: CanvasRenderingContext2D, text: string, x: number, y: number) {
       overlay.push(text);
       places.set(text, { x: origin.x + x * zoom, y: origin.y + y * zoom });
       textSize = parseFloat(this.font.split(' ')[1]) * zoom;
@@ -176,10 +176,11 @@ export function checkHits() {
 
   const victim = actor(1, 0);
   victim.view = Float32Array.of(0, 0, 64, 0, 90, 64);
+  const incoming = { tick: 0, attacker: hit.attacker, victim: hit.victim, damage: hit.damage };
   const feedback = createDamageOverlay({ ...replay, heroes: [replay.heroes[0], victim], hits: [],
-    incoming: [...[0, 1, undefined].map(sourceYaw => ({ ...hit, tick: 0, kind: 'Gun damage' as const, sourceYaw })),
-      { ...hit, tick: 0, kind: 'Gun damage', damage: 0, sourceYaw: 90 },
-      { ...hit, tick: 0, kind: 'Ability', sourceYaw: 45, periodicAbility: 'ability_afterburn' }],
+    incoming: [...[0, 1, undefined].map(sourceYaw => ({ ...incoming, kind: 'Gun damage' as const, sourceYaw })),
+      { ...incoming, kind: 'Gun damage', damage: 0, sourceYaw: 90 },
+      { ...incoming, kind: 'Ability', sourceYaw: 45, periodicAbility: 'ability_afterburn' }],
     absorptions: [{ ...shield, tick: 0, sourceYaw: 90 }, { ...shield, tick: 0, damage: 20, sourceYaw: -90 },
       { ...shield, tick: 0, sourceYaw: -45, periodicAbility: 'ability_afterburn' }],
   }, ctx, world, camera, () => '#fff');

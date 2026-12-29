@@ -27,9 +27,13 @@ async function mapSolid() {
   assert.ok(tiles.some((mesh) => mesh.getName().startsWith('open')), 'the map also has what the camera passes through');
   return createSolid(tiles.filter((mesh) => !mesh.getName().startsWith('open')).map((mesh) => {
     const [primitive] = mesh.listPrimitives();
+    const positions = primitive.getAttribute('POSITION')!.getArray();
+    const indices = primitive.getIndices()!.getArray();
+    assert.ok(positions instanceof Float32Array);
+    assert.ok(indices instanceof Uint32Array || indices instanceof Uint16Array || indices instanceof Uint8Array);
     return new THREE.BufferGeometry()
-      .setAttribute('position', new THREE.BufferAttribute(primitive.getAttribute('POSITION')!.getArray()!, 3))
-      .setIndex(new THREE.BufferAttribute(primitive.getIndices()!.getArray()!, 1))
+      .setAttribute('position', new THREE.BufferAttribute(positions, 3))
+      .setIndex(new THREE.BufferAttribute(indices, 1))
       .rotateX(-Math.PI / 2);
   }));
 }

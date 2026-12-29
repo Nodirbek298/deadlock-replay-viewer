@@ -3,6 +3,7 @@ import { createHash } from 'node:crypto';
 import { readdir, readFile } from 'node:fs/promises';
 
 import { loadAsset } from '../src/viewer/assets.ts';
+import { lightUniforms, loadLight } from '../src/viewer/lighting.ts';
 import { readGlb, splitMap } from './split-map.ts';
 
 const sha256 = (data: string | Uint8Array) => createHash('sha256').update(data).digest('hex');
@@ -19,7 +20,7 @@ export async function checkAssets() {
   };
   let served = 'one';
   let downloads = 0;
-  const { caches, fetch, setTimeout } = globalThis;
+  const { caches, fetch, setTimeout, createImageBitmap } = globalThis;
   const replace = (cache: unknown) => Object.defineProperty(globalThis, 'caches', { value: cache, configurable: true, writable: true });
   globalThis.fetch = async () => (downloads++, new Response(served));
   const read = async (known: Record<string, string>) => {
@@ -56,6 +57,25 @@ export async function checkAssets() {
     serve(404);
     await assert.rejects(read({}));
     assert.equal(downloads, 1, 'a missing file is not asked for again');
+
+    serve('light');
+    const closed = new Set<object>();
+    Object.assign(globalThis, { createImageBitmap: async () => ({ close() { closed.add(this); } }) });
+    const firstMap = new AbortController();
+    await loadLight(firstMap.signal);
+    for (const uniform of Object.values(lightUniforms)) {
+      assert.ok(uniform.value);
+      uniform.value.onUpdate!(uniform.value);
+    }
+    firstMap.abort();
+    assert.ok(Object.values(lightUniforms).every(uniform => !uniform.value), 'new stages cannot reuse uploaded light images');
+    assert.equal(closed.size, 5);
+    const nextMap = new AbortController();
+    const pending = loadLight(nextMap.signal);
+    nextMap.abort();
+    await pending;
+    assert.ok(Object.values(lightUniforms).every(uniform => !uniform.value), 'a late download cannot repopulate a closed map');
+    assert.equal(closed.size, 10);
 
     const started: string[] = [], ends = new Map<string, (reply?: string) => void>();
     globalThis.fetch = ((file: string) => new Promise((resolve, reject) => {
@@ -104,7 +124,7 @@ export async function checkAssets() {
     await gun;
   } finally {
     replace(caches);
-    Object.assign(globalThis, { fetch, setTimeout });
+    Object.assign(globalThis, { fetch, setTimeout, createImageBitmap });
     delete (performance as Partial<Performance>).now;
   }
 

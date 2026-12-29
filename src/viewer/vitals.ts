@@ -42,10 +42,10 @@ export function hurtFor(hits: Blows, tick: number, tickRate: number, gap: number
 }
 
 /** The runs of the soul counter, which the game never jumps: each starts from the souls it shows when the balance changes. */
-export function soulCounts(balance: ArrayLike<number>, ticksPerSample: number, tickRate: number) {
+export function soulCounts(balance: ArrayLike<number>, ticksPerSample: number, tickRate: number, firstTick = 0) {
   const runs: { tick: number; from: number; to: number; ticks: number; change: number; flash: number }[] = [];
   let seconds = 0.8;
-  for (let i = 1; i < balance.length; i++) {
+  for (let i = Math.floor(firstTick / ticksPerSample) + 1; i < balance.length; i++) {
     const change = balance[i] - balance[i - 1];
     if (!change) continue;
     const tick = i * ticksPerSample;

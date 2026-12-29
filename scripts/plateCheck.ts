@@ -58,6 +58,12 @@ export function checkPlates() {
     absorptions: [{ ...hit, tick: 2, amount: 8, damage: 0 }, { ...hit, victim: 1, tick: 4, amount: 8, damage: 0 }] }, 0),
   [{ tick: 2, damage: 8 }, { tick: 3, damage: 5 }], 'shields count as health');
 
+  assert.deepEqual(soulCounts([0, 600, 600], 1, 64, 1), [], 'the initial balance is already available at replay start');
+  const opening = soulCounts([0, 600, 620, 660], 2, 64, 5);
+  assert.equal(opening.length, 1);
+  assert.equal(soulsShown(opening[0], 6), 620, 'the first award in a clip counts from its playable balance');
+  assert.equal(soulsShown(opening[0], 60), 660);
+
   const balance = [100, 100, ...Array<number>(100).fill(600), ...Array<number>(20).fill(700), ...Array<number>(60).fill(705)];
   const runs = soulCounts(balance, 1, 64);
   const souls = (tick: number) => soulsShown(runs.findLast(run => run.tick <= tick)!, tick);

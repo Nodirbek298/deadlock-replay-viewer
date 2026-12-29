@@ -89,6 +89,7 @@ function play(element: HTMLElement, name: string, age: number, seconds: number) 
   const on = age >= 0 && age < seconds;
   element.classList.toggle(name, on);
   if (on) element.style.setProperty('--age', String(age));
+  return on;
 }
 
 /** Writes souls with the game's smaller thousands suffix. */
@@ -504,7 +505,7 @@ export function createHud(root: HTMLElement, fixedPanels: HTMLElement[], replay:
     root.style.setProperty('--team', teamColor(hero.team));
     root.classList.toggle('enemy-team', hero.team === 1);
     avatar.replaceChildren(heroImage(hero.heroId));
-    counts = hero.balance ? soulCounts(hero.balance, ticksPerSample, tickRate) : [];
+    counts = hero.balance ? soulCounts(hero.balance, ticksPerSample, tickRate, replay.firstTick) : [];
     blows = blowsTo(replay, index);
     lossesAt = damageCounters(replay.incoming?.filter((hit) => hit.victim === index && hit.damage > 0) ?? [], tickRate);
     souls.title = hero.balance ? 'Spendable souls' : 'Net worth';
@@ -801,8 +802,9 @@ export function createHud(root: HTMLElement, fixedPanels: HTMLElement[], replay:
       const run = lastAtOrBefore(counts, tick);
       write(soulCount, (run ? soulsShown(run, tick) : balance).toLocaleString('en-US'));
       const change = Math.abs(run?.change ?? 0);
-      play(souls, 'counting', run && change >= 30 ? (tick - run.tick) / tickRate : -1, run?.flash ?? 0);
-      if (run) souls.dataset.change = (run.change > 0 ? 'gain-' : 'loss-') + (change < 100 ? 'min' : change < 500 ? 'med' : 'max');
+      const counting = play(souls, 'counting', run && change >= 30 ? (tick - run.tick) / tickRate : -1, run?.flash ?? 0);
+      if (counting && run) souls.dataset.change = (run.change > 0 ? 'gain-' : 'loss-') + (change < 100 ? 'min' : change < 500 ? 'med' : 'max');
+      else if (souls.dataset.change) delete souls.dataset.change;
       const loose = lastAtOrBefore(hero.unsecured ?? [], tick)?.value ?? 0;
       unsecured.hidden = !loose;
       if (loose) {
@@ -876,7 +878,10 @@ export function createHud(root: HTMLElement, fixedPanels: HTMLElement[], replay:
       const text = available === undefined ? '' : String(available);
       write(points, text);
       inventory.hidden = !current;
-      if (current && current.items !== lastItems) {
+      if (!current) {
+        lastItems = undefined;
+        for (const gauge of gauges) gauge.style.removeProperty('--invested');
+      } else if (current.items !== lastItems) {
         lastItems = current.items;
         lastSlots = undefined;
         itemTimers.length = 0;

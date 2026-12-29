@@ -265,6 +265,17 @@ export function checkHits() {
   }
 
   const shield = { ...hit, damage: 0, amount: 33, shield: 92, shieldMax: 125 };
+  const critical = { ...shield, amount: 9.8, crit: true };
+  const heavy = { ...shield, amount: 41.2, emphasized: true };
+  for (const absorptions of [[heavy, critical], [critical, heavy]]) {
+    for (const hits of [[], [hit]]) {
+      const [group] = damageTimeline({ ...replay, hits, absorptions })(2, 0);
+      assert.equal(group.amount, hits.length ? 70 : 50);
+      assert.ok(group.hits[0].crit && group.hits[0].emphasized, 'keep both flags regardless of shield packet order');
+    }
+  }
+  assert.equal(hit.crit, undefined, 'combining shield feedback leaves the health damage unchanged');
+  assert.deepEqual(damageTimeline({ ...replay, hits: [], absorptions: [{ ...critical, amount: 0.5 }] })(2), []);
   const protect = createDamageOverlay({ ...replay, heroes: [replay.heroes[0], actor(1, 0)], hits: [],
     absorptions: [shield, { ...shield, tick: 4, amount: 5, shield: 87 },
       { ...shield, tick: 30, shield: undefined, shieldMax: undefined }],

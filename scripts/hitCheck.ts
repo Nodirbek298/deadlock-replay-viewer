@@ -132,6 +132,16 @@ export function checkHits() {
     unitHits: [strike, { ...strike, handle: 10, damage: 17 }] }, ctx, world, camera, () => '#fff');
   adjacent(9, 0, 64);
   assert.ok(Math.abs(places.get('17')!.y - places.get('63')!.y) >= 8, 'hits on adjacent troopers stay separate at the same screen position');
+  for (const tick of [9, 1, 9]) {
+    adjacent(tick, -1, 64);
+    if (tick === 1) assert.deepEqual(overlay, []);
+    else {
+      assert.deepEqual(overlay, ['17', '63'], 'orbit keeps both hits without a personal marker');
+      assert.ok(Math.abs(places.get('17')!.y - places.get('63')!.y) >= 14, 'simultaneous hits in orbit use separate rows');
+    }
+  }
+  adjacent(9, -1, 64, [{ left: 488, right: 583, top: 262, bottom: 302 }]);
+  for (const { y } of places.values()) assert.ok(y <= 255 || y >= 309, 'orbit damage clears the hero name and cast');
   draw(40, 0, 64);
   assert.deepEqual(overlay.filter(text => text !== 'hit'), ['64', '63', '28'], 'every hit has its own number');
   assert.ok(places.get('64')!.y - places.get('63')!.y > 10, 'an earlier number has already risen out of the way');

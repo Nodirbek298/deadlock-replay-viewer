@@ -270,6 +270,11 @@ const FONT_SIZE = 20;
 const styleOf = ({ type, crit }: Hit | UnitHit) =>
   type === 'spirit' ? SPIRIT : type === 'melee' ? MELEE : type === 'pure' ? PURE : crit ? CRIT : BULLET;
 
+export interface LabelBox {
+  left: number; right: number; top: number; bottom: number;
+  bar?: boolean;
+}
+
 export function createDamageOverlay(replay: Replay, ctx: CanvasRenderingContext2D, world: THREE.Object3D,
   camera: THREE.Camera, teamColor: (team: number) => string, requestDraw?: () => void,
   sightAt?: (hero: number, tick: number, sight: THREE.Ray) => void) {
@@ -289,7 +294,7 @@ export function createDamageOverlay(replay: Replay, ctx: CanvasRenderingContext2
   const orbHits = replay.orbHits ?? [];
   const troopers = new Map<UnitHit, Unit | undefined>();
   const isTrooper = ({ target }: UnitHit) => !target || target.kind === 'Trooper';
-  const labels: { left: number; right: number; top: number; bottom: number }[] = [];
+  const labels: LabelBox[] = [];
   // Assign rapid hits once so older numbers never swap columns as others fade.
   const columns = new Uint8Array(numbers.length);
   const previous = new Map<string, number>();
@@ -413,6 +418,13 @@ export function createDamageOverlay(replay: Replay, ctx: CanvasRenderingContext2
     const half = size / 2;
     x = clamp(x, reach, Math.max(reach, width - reach - extra));
     y = clamp(y, half, height - half);
+    // Sliding past a narrow bar avoids jumping between rows above and below it.
+    for (const box of labels) {
+      if (!box.bar || x - reach >= box.right || x + reach + extra <= box.left) continue;
+      if (y + 2 * size <= box.top || y - 2 * size >= box.bottom) continue;
+      const side = x < box.left ? box.left - reach - extra - 1 : box.right + reach + 1;
+      if (side >= reach && side + reach + extra <= width) x = side;
+    }
     let row = freeRow(x - reach, x + reach + extra, y, size, rising);
     // A tall damage report above the minimap can leave no room in this column.
     const step = (2 * reach + extra + 1) * (x < width / 2 ? 1 : -1);

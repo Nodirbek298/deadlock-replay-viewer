@@ -556,7 +556,7 @@ export function createView(container: HTMLElement, stage: Stage, replay: Replay,
       }
       if (!close) holeDepth.value = 0;
       const { width, height } = labelRenderer.getSize();
-      const occupied = close ? reserved : reserved?.slice() ?? [];
+      const occupied = reserved?.slice() ?? [];
       const clothRange = CHEST_HEIGHT * camera.projectionMatrix.elements[5] * renderer.domElement.height / 2 / CLOTH_PIXELS;
       const pixels = height / 2 * camera.projectionMatrix.elements[5];
       const fighting = close && lastAtOrBefore(heroes[followed].hero.combat ?? [], tick)?.active;
@@ -625,10 +625,11 @@ export function createView(container: HTMLElement, stage: Stage, replay: Replay,
         label.position.copy(group.position).setZ(group.position.z + LABEL_HEIGHT * scale);
         const { x, y, z } = world.localToWorld(position.copy(label.position)).project(camera);
         const { clientWidth: w, clientHeight: h } = plateSizes[index];
-        if (w && h && Math.abs(z) <= 1) occupied?.push(new DOMRect(((1 + x) * width - w) / 2, (1 - y) * height / 2 - h, w, h));
+        if (w && h && Math.abs(z) <= 1) occupied.push(new DOMRect(((1 + x) * width - w) / 2, (1 - y) * height / 2 - h, w, h));
       });
       updateUnitPlates(tick, close && overlays ? camera : null, frustum, pixels, wallDistance, followed, advancing);
       figures.update(tick, frustum, camera.position, wallDistance, stage.sees, close && overlays, advancing, close ? eye : undefined);
+      if (close && overlays) figures.reserveBars(camera, width, height, occupied);
       props.update(tick);
       updateFlashes(tick, close ? followed : -1);
 

@@ -3,9 +3,11 @@ import * as THREE from 'three';
 
 import type { HeroTrack, Hit, Objective, Replay, UnitTarget } from '../src/replay/types.ts';
 import { createDamageOverlay, damageTimeline, pointInSight } from '../src/viewer/damage.ts';
+import type { LabelBox } from '../src/viewer/damage.ts';
 import { matchHits } from '../src/viewer/bullets.ts';
 import { createShots } from '../src/viewer/shots.ts';
 import { hitPosition } from '../src/viewer/hits.ts';
+import { createTrooperBars } from '../src/viewer/trooperBars.ts';
 
 export function checkHits() {
   const actor = (team: number, x: number): HeroTrack => ({
@@ -94,6 +96,32 @@ export function checkHits() {
   const early = places.get('63')!;
   assert.ok(early.x > 400 && early.x < 440, 'a bullet number stands to the right of the unit it hit');
   assert.ok(Math.abs(places.get('28')!.x - 520) < 1, 'souls show over the place they came from');
+  const bars = createTrooperBars();
+  world.add(bars.mesh);
+  bars.add(new THREE.Vector3(early.x - 415, 300 - early.y - 2.5, 0), 0.2, 1);
+  bars.add(new THREE.Vector3(500, 0, 0), 1, 0);
+  bars.flush();
+  const boxes: LabelBox[] = [];
+  bars.reserve(camera, 800, 600, boxes);
+  assert.equal(boxes.length, 1);
+  assert.ok(Math.abs(boxes[0].left - early.x + 2) < 0.001 && Math.abs(boxes[0].top - early.y + 7.5) < 0.001);
+  draw(9, 0, 64, boxes);
+  assert.ok(places.get('63')!.x - ctx.measureText('63').width / 2 > boxes[0].right, 'damage clears a low trooper health bar');
+  assert.ok(Math.abs(places.get('63')!.y - 300) < 16, 'the number fits beside the bar and reticle without switching rows');
+  bars.clear();
+  bars.flush();
+  boxes.length = 0;
+  bars.reserve(camera, 800, 600, boxes);
+  draw(9, 0, 64, boxes);
+  assert.deepEqual(places.get('63'), early, 'no stale reservation when the bar is gone');
+  const perspective = new THREE.PerspectiveCamera(90, 390 / 844, 1, 2000);
+  bars.add(new THREE.Vector3(0, 0, -211), 1, 1);
+  bars.add(new THREE.Vector3(0, 0, 211), 1, 0);
+  bars.flush();
+  bars.reserve(perspective, 390, 844, boxes);
+  assert.equal(boxes.length, 1);
+  assert.ok(Math.abs(boxes[0].right - 229) < 0.001 && Math.abs(boxes[0].bottom - 432) < 0.001);
+  world.remove(bars.mesh);
   draw(20, 0, 64);
   assert.ok(places.get('63')!.y < early.y, 'numbers rise');
   assert.ok(Math.abs(places.get('63')!.x - early.x) < 4, 'the number stays over the last position when a trooper goes dormant');

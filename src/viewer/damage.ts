@@ -394,6 +394,22 @@ export function createDamageOverlay(replay: Replay, ctx: CanvasRenderingContext2
     ctx.restore();
   }
 
+  function freeRow(left: number, right: number, y: number, size: number, rising = true) {
+    const half = size / 2;
+    const clash = (row: number) => labels.find(box => left < box.right && right > box.left &&
+      row - half < box.bottom && row + half > box.top);
+    let row = y;
+    let box;
+    while ((box = clash(row))) row = box.top - half - 1;
+    if (row !== y && (!rising || row < half)) {
+      let below = y;
+      while ((box = clash(below))) below = box.bottom + half + 1;
+      if (row < half || (below + half <= height && below - y < y - row)) row = below;
+    }
+    labels.push({ left, right, top: row - half, bottom: row + half });
+    return row;
+  }
+
   /** Draws a number that pops up at `screen`, rises, drifts and fades. */
   function popup(value: string, style: NumberStyle, age: number, path: number, scale: number, big = false, icon?: HTMLImageElement, trooper = false) {
     const fade = 1 - clamp((age / (big ? 1.2 : 1) - 0.35) / 0.4, 0, 1);
@@ -410,16 +426,11 @@ export function createDamageOverlay(replay: Replay, ctx: CanvasRenderingContext2
     if (trooper && !big) {
       const shift = columns[path] * 42 * unit;
       x += x + shift + size > width ? -shift : shift;
-      setFont(style.weight ?? 400);
-      const half = Math.max(size, widthOf(value, size)) / 2 + 1;
-      const left = x - half, right = x + half;
-      let clash;
-      while ((clash = labels.find(box => left < box.right && right > box.left &&
-        y - size / 2 < box.bottom && y + size / 2 > box.top))) {
-        y = clash.top - size / 2 - 1;
-      }
-      labels.push({ left, right, top: y - size / 2, bottom: y + size / 2 });
     }
+    setFont(style.weight ?? 400);
+    const half = Math.max(size, widthOf(value, size)) / 2 + 1;
+    const extra = icon?.naturalWidth ? 3 + size * 1.4 : 0;
+    y = freeRow(x - half, x + half + extra, y, extra ? size * 1.4 : size);
     text(value, x, y, size, style.weight ?? 400, `rgb(${channel(0)} ${channel(1)} ${channel(2)})`, fade);
     if (icon?.naturalWidth) ctx.drawImage(icon, x + widthOf(value, size) / 2 + 3, y - size * 0.7, size * 1.4, size * 1.4);
   }
@@ -448,7 +459,7 @@ export function createDamageOverlay(replay: Replay, ctx: CanvasRenderingContext2
     const beside = icon ? 38 * unit : 0;
     const half = (widthOf(value, size) + beside) / 2;
     const x = clamp(screen.x, half, Math.max(half, width - half));
-    const y = clamp(screen.y, size, Math.max(size, height - size));
+    const y = freeRow(x - half, x + half, clamp(screen.y, size, Math.max(size, height - size)), size, false);
     text(value, x + beside / 2, y, size, 700, SOUL_COLOR, opacity);
     if (!icon) return;
     const tall = 36 * unit;

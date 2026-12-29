@@ -178,6 +178,21 @@ export function checkHits() {
       : tick === 70 ? ['196'] : [], 'sum only recorded payouts through this tick, denied ones like the rest');
   }
 
+  for (const y of [0, 400, -400]) {
+    const award = { ...pickup, y };
+    const pair = createDamageOverlay({ ...replay, hits: [], soulAwards: [award, { ...award, handle: 20, amount: 178 }] },
+      ctx, world, camera, () => '#fff');
+    for (const tick of [15, 8, 15]) {
+      pair(tick, 0, 64);
+      if (tick === 8) assert.deepEqual(overlay, []);
+      else {
+        const a = places.get('28')!.y, b = places.get('178')!.y;
+        assert.ok(Math.abs(a - b) >= textSize, 'distinct soul pickups at the same spot stay readable');
+        assert.ok(Math.min(a, b) >= textSize / 2 && Math.max(a, b) <= 600 - textSize / 2);
+      }
+    }
+  }
+
   const shield = { ...hit, damage: 0, amount: 33, shield: 92, shieldMax: 125 };
   const protect = createDamageOverlay({ ...replay, heroes: [replay.heroes[0], actor(1, 0)], hits: [],
     absorptions: [shield, { ...shield, tick: 4, amount: 5, shield: 87 },
@@ -238,6 +253,7 @@ export function checkHits() {
     assert.deepEqual(overlay, tick === 2 ? [] : tick === 3 ? ['62', 'hit'] : ['22', '62', 'hit'],
       'count hits through the current tick, and keep the marker through a later damage pulse');
   }
+  assert.ok(Math.abs(places.get('62')!.y - places.get('22')!.y) >= textSize / 2, 'a large hit leaves room for the next hit');
   drawCamp(5, 1, 64);
   assert.equal(overlay.length, 0, 'other players do not see this hit confirmation');
   drawCamp(5, -1, 64);

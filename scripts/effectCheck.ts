@@ -10,7 +10,7 @@ import type { Replay } from '../src/replay/types.ts';
 import { createEffectDraw } from '../src/viewer/effectDraw.ts';
 import type { Material, Sheet } from '../src/viewer/effectDraw.ts';
 import attachments from '../src/viewer/effectAttachments.json' with { type: 'json' };
-import { compileEffect, Compiler, POINT_SIZE, ROW, STEP, System, systemsOf } from '../src/viewer/effectSim.ts';
+import { AT, compileEffect, Compiler, POINT_SIZE, ROW, STEP, System, systemsOf } from '../src/viewer/effectSim.ts';
 import type { CompiledSystem, SystemData } from '../src/viewer/effectSim.ts';
 
 const FX = 'public/game/fx';
@@ -184,6 +184,20 @@ export function checkEffects() {
     root.settle();
     return root;
   };
+  const trail = start(compileEffect((name) => systems[name], 'particles/generic/spirit_orb_ambient_trail_dark.vpcf', known)!);
+  trail.setPoint(1, 1, 1, 1);
+  for (let i = 0; i < 20; i++) {
+    trail.setPoint(0, 0, 0, 50 + i * 1.5);
+    trail.step(STEP);
+    trail.settle();
+  }
+  draw.fill([trail], 1);
+  assert.ok(draw.quads > 0);
+  const mesh = draw.scene.children[0] as THREE.Mesh<THREE.BufferGeometry, THREE.ShaderMaterial[]>;
+  const corners = mesh.material[0].uniforms.quads.value.image.data;
+  const repeats = corners[(draw.quads - 1) * 36 + 15] - corners[11];
+  const distance = trail.now[(trail.count - 1) * ROW + AT[26]] - trail.now[AT[26]];
+  assert.ok(distance > 0 && Math.abs(repeats - distance / 120) < 1e-5, 'the soul trail repeats once per 120 units of recorded distance');
   const state = (system: System): number[] => [system.count, ...system.now.subarray(0, system.count * ROW), ...system.children.flatMap(state)];
   for (const [path, ticks] of [
     ['generic/headshot', 4], ['generic/sprint', 30], ['trooper/trooper_death_sn', 12], ['trooper/trooper_sapphire_damage', 3], ['weapon_fx/npc/t1_guardian_beam', 40],

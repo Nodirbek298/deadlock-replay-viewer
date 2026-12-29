@@ -408,25 +408,32 @@ async function checkTomes(replay: Replay, stream: EffectStream) {
   }
 }
 
-async function checkDashOrigin(replay: Replay, stream: EffectStream, names: Record<string, string>) {
-  const start = replay.matchId === '149213230' ? 1440 : replay.matchId === '147726071' ? 54343 : 0;
+async function checkEffectPose(replay: Replay, stream: EffectStream, names: Record<string, string>, name: string, a: number, b: number) {
+  const start = replay.matchId === '149213230' ? a : replay.matchId === '147726071' ? b : 0;
   if (!start) return;
-  const id = stream.effect.findIndex((kind, i) => stream.tick[i] === start && names[stream.ids[kind]] === 'generic/air_dash');
-  assert.ok(id >= 0);
+  const id = stream.effect.findIndex((kind, i) => stream.tick[i] === start && names[stream.ids[kind]] === name);
+  assert.ok(id >= 0, name);
   const index = stream.heroes[stream.anchor[stream.first[id]]], hero = replay.heroes[index];
   const library = await readClips(hero.heroId);
   const read = recordedPose(library, hero, replay.topologies)!;
   const play = await player(replay, only(stream, id));
-  const joint = new THREE.Object3D(), place = new Place(), bone = library.bones.indexOf('spine_2');
-  joint.name = 'spine_2';
-  const object = toSource(joint, 1);
+  const place = new Place(), root = new THREE.Group(), object = toSource(root, 1);
+  const joints = library.bones.map(name => {
+    const joint = new THREE.Object3D();
+    joint.name = name;
+    root.add(joint);
+    return joint;
+  });
   const wearer = play.heroes[index], at = placeOf(replay, stream, id);
   wearer.group.add(object);
   wearer.model = { object, library };
   const step = (tick: number, advancing = false) => {
-    place.read(read(tick / replay.ticksPerSample)!, library.parents, bone);
-    joint.position.fromArray(place.position);
-    joint.quaternion.fromArray(place.rotation);
+    const pose = read(tick / replay.ticksPerSample)!;
+    joints.forEach((joint, bone) => {
+      place.read(pose, library.parents, bone);
+      joint.position.fromArray(place.position);
+      joint.quaternion.fromArray(place.rotation);
+    });
     play.update(at, tick, 500, undefined, Infinity, advancing);
   };
   step(start);
@@ -441,7 +448,7 @@ async function checkDashOrigin(replay: Replay, stream: EffectStream, names: Reco
     step(start + 16);
     const sought = play.drawn().corners;
     assert.equal(sought.length, live.length);
-    assert.ok(sought.every((v, j) => Math.abs(v - live[j]) < 0.001), 'seeking into a dash keeps the launch pose of its trails');
+    assert.ok(sought.every((v, j) => Math.abs(v - live[j]) < 0.001), name + ' keeps its playback positions after a seek');
   }
   play.effects.dispose();
 }
@@ -556,7 +563,10 @@ export async function checkEffectsPlay(replay: Replay) {
     await checkDebris(replay, stream, names);
     await checkTomes(replay, stream);
     await checkCatchUp(replay, stream, names);
-    await checkDashOrigin(replay, stream, names);
+    await checkEffectPose(replay, stream, names, 'generic/air_dash', 1440, 54343);
+    await checkEffectPose(replay, stream, names, 'generic/generic_health_regen', 2438, 2526);
+    await checkEffectPose(replay, stream, names, 'generic/generic_lifesteal', 6986, 3132);
+    await checkEffectPose(replay, stream, names, 'environment/zip_line_attach_speed', 469, 992);
     await checkLongSeeks(replay, stream, names);
     const all = new Map<number, number[]>();
     stream.effect.forEach((kind, i) => {

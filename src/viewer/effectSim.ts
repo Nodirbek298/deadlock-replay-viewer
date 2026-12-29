@@ -49,6 +49,7 @@ export interface EffectWorld {
 export interface Body {
   hitboxes: ArrayLike<number>[];
   bones: Float32Array;
+  pose?(box: number): void;
 }
 
 /** The game's client steps effects once a frame; velocities are stored as the distance covered in one of these. */
@@ -563,11 +564,14 @@ function onBody(s: System, i: number, body: Body, salt: number, scale: number[],
     }
     toBody(s, i, body);
   }
+  for (let k = 0; k < 3; k++) s.held[i / ROW * 3 + k] = b[k];
   return b;
 }
 
-function bodyPosition({ now }: System, i: number, { bones }: Body, out: number[]) {
-  const m = now[i + HITBOX] * 12;
+function bodyPosition({ now }: System, i: number, body: Body, out: number[]) {
+  const box = now[i + HITBOX], m = box * 12;
+  body.pose?.(box);
+  const { bones } = body;
   for (let k = 0; k < 3; k++) {
     out[k] = bones[m + k] * now[i + LOCAL] + bones[m + 3 + k] * now[i + LOCAL + 1] + bones[m + 6 + k] * now[i + LOCAL + 2] + bones[m + 9 + k];
   }
@@ -1563,7 +1567,7 @@ export const OP: Record<string, Maker<PerStep>> = {
       const body = s.root.bodies[point];
       if (!body?.hitboxes.length) return;
       for (let i = 0, end = s.count * ROW; i < end; i += ROW) {
-        if (s.now[i + HITBOX] < 0) continue;
+        if (s.now[i + HITBOX] < 0 || s.now[i + HITBOX] >= body.hitboxes.length) continue;
         // Anything else that moved the particle since it was last placed is kept.
         for (let k = 0; k < 3; k++) d[k] = s.now[i + k];
         bodyPosition(s, i, body, b);
@@ -2739,10 +2743,8 @@ export class System {
     }
     for (let i = first * ROW; i < this.count * ROW; i++) born[i] = now[i];
     for (let k = first; k < this.count; k++) {
-      const body = now[k * ROW + HITBOX] >= 0 ? this.root.bodies.find((other) => other?.hitboxes.length) : undefined;
-      if (body) bodyPosition(this, k * ROW, body, b);
-      else for (let j = 0; j < 3; j++) b[j] = now[k * ROW + j];
-      for (let j = 0; j < 3; j++) this.held[k * 3 + j] = b[j];
+      if (now[k * ROW + HITBOX] >= 0) continue;
+      for (let j = 0; j < 3; j++) this.held[k * 3 + j] = now[k * ROW + j];
     }
   };
 

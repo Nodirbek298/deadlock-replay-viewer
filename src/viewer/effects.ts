@@ -457,8 +457,7 @@ export function createEffects(replay: Replay & { effects: EffectStream }, stage:
     /** By attachment: place, then forward, left and up, and whether that is known in this frame. */
     points: Map<number, { frame: number; tick: number; frame12: Float32Array; found: boolean }>;
     history?: ReturnType<typeof boneHistory> | null;
-    /** `placed` is the tick that the bones of `body` are placed for. */
-    hitboxes: { frame: number; placed: number; local: Float32Array; body: Body } | null;
+    hitboxes: (Body & { frame: number; tick: number; stand: Standing; placed: Float64Array }) | null;
   }
   const posed = new Map<number, Posed>();
   const toWorld = new THREE.Matrix4(), matrix = new THREE.Matrix4(), spot = new THREE.Vector3(), quaternion = new THREE.Quaternion();
@@ -502,13 +501,17 @@ export function createEffects(replay: Replay & { effects: EffectStream }, stage:
     if (!read) return;
     const bones = new Map(library.bones.map((name, i) => [name, i]));
     const frames = new Map<number, THREE.Matrix4>();
+    let sampled = NaN, pose: ReturnType<typeof read>;
     return (name: string, tick: number) => {
       const index = bones.get(name);
       if (index === undefined || (bodyAt(hero, tick) ?? hero.heroId) !== (id ?? hero.heroId)) return;
       const key = tick * library.bones.length + index;
       const saved = frames.get(key);
       if (saved) return saved;
-      const pose = read(tick / replay.ticksPerSample);
+      if (sampled !== tick) {
+        sampled = tick;
+        pose = read(tick / replay.ticksPerSample);
+      }
       if (!pose) return;
       joint.read(pose, library.parents, index);
       const local = new THREE.Matrix4().makeRotationFromQuaternion(rotationOfBone.fromArray(joint.rotation))
@@ -520,10 +523,15 @@ export function createEffects(replay: Replay & { effects: EffectStream }, stage:
   }
 
   /** Writes a bone's place and axes as seen from its anchor, scaled as the model is drawn. */
-  function boneFrame(entry: Posed, name: string, offset: number[], turn: THREE.Quaternion | undefined, out: Float32Array, at: number, order: number, past?: THREE.Matrix4) {
+  function boneFrame(anchor: number, tick: number, name: string, offset: number[], turn: THREE.Quaternion | undefined, out: Float32Array, order: number) {
+    const entry = posedOf(anchor);
     const { source } = entry;
     if (!source?.model) return false;
-    const { object } = source.model;
+    const { object, library, id } = source.model;
+    if (tick < now && stream.heroes[anchor] >= 0 && library && entry.history === undefined) {
+      entry.history = boneHistory(anchor, library, id) ?? null;
+    }
+    const past = tick < now ? entry.history?.(name, tick) : undefined;
     if (past) {
       putInPlace(object);
       matrix.multiplyMatrices(object.matrixWorld, past);
@@ -545,7 +553,7 @@ export function createEffects(replay: Replay & { effects: EffectStream }, stage:
     if (turn) matrix.multiply(turnMatrix.makeRotationFromQuaternion(turn));
     const c = Math.cos(rotation.z), s = Math.sin(rotation.z);
     const x = spot.x - position.x, y = spot.y - position.y;
-    const place = at + order, axes = at + (order ? 0 : 3), size = order ? scale : 1;
+    const place = order, axes = order ? 0 : 3, size = order ? scale : 1;
     out[place] = c * x + s * y;
     out[place + 1] = c * y - s * x;
     out[place + 2] = spot.z - position.z;
@@ -575,30 +583,40 @@ export function createEffects(replay: Replay & { effects: EffectStream }, stage:
       const e = matrix.elements;
       point.frame12.set([x, y, z, e[0], e[1], e[2], e[4], e[5], e[6], e[8], e[9], e[10]]);
       point.found = true;
-    } else {
-      const model = entry.source?.model;
-      if (tick < now && stream.heroes[anchor] >= 0 && model?.library && entry.history === undefined) {
-        entry.history = boneHistory(anchor, model.library, model.id) ?? null;
-      }
-      const past = tick < now ? entry.history?.(name, tick) : undefined;
-      point.found = boneFrame(entry, name, [x, y, z], quaternion.set(qx, qy, qz, qw), point.frame12, 0, 0, past);
-    }
+    } else point.found = boneFrame(anchor, tick, name, [x, y, z], quaternion.set(qx, qy, qz, qw), point.frame12, 0);
     return point;
   }
 
-  function bodyOf(anchor: number) {
+  const local = new Float32Array(12), origin = [0, 0, 0];
+
+  function bodyOf(anchor: number, tick: number, stand: Standing) {
     const entry = posedOf(anchor);
     const specs = index!.models[entry.key]?.hitboxes;
     if (!specs?.length) return;
     const body = entry.hitboxes ??= {
-      frame: -1, placed: NaN, local: new Float32Array(specs.length * 12),
-      body: { hitboxes: specs.map(([, ...numbers]) => numbers), bones: new Float32Array(specs.length * 12) },
+      frame: -1, tick, stand, placed: new Float64Array(specs.length),
+      hitboxes: specs.map(([, ...numbers]) => numbers), bones: new Float32Array(specs.length * 12),
+      pose(box: number) {
+        if (this.placed[box] === this.tick) return;
+        this.placed[box] = this.tick;
+        if (!boneFrame(anchor, this.tick, specs[box][0], origin, undefined, local, 9)) local.fill(0);
+        const { axes, x, y, z } = this.stand;
+        for (let i = 0; i < 12; i += 3) {
+          for (let j = 0; j < 3; j++) place[j] = local[i + j];
+          rotate(axes, 0, place);
+          const at = box * 12 + i;
+          this.bones[at] = place[0] + (i === 9 ? x : 0);
+          this.bones[at + 1] = place[1] + (i === 9 ? y : 0);
+          this.bones[at + 2] = place[2] + (i === 9 ? z : 0);
+        }
+      },
     };
     if (body.frame !== frame) {
       body.frame = frame;
-      body.placed = NaN;
-      for (let i = 0; i < specs.length; i++) boneFrame(entry, specs[i][0], [0, 0, 0], undefined, body.local, i * 12, 9);
+      body.placed.fill(NaN);
     }
+    body.tick = tick;
+    body.stand = stand;
     return body;
   }
 
@@ -751,20 +769,7 @@ export function createEffects(replay: Replay & { effects: EffectStream }, stage:
         for (let j = 0; j < 9; j++) around[j] = turned[j];
       }
       root.setPoint(point, stand.x + place[0], stand.y + place[1], stand.z + place[2], around);
-      if (!kind.bodies) continue;
-      const body = bodyOf(anchor);
-      bodies[point] = body?.body;
-      if (!body || body.placed === tick) continue;
-      body.placed = tick;
-      const { local, body: { bones } } = body;
-      for (let i = 0; i < local.length; i += 3) {
-        for (let j = 0; j < 3; j++) place[j] = local[i + j];
-        rotate(axes, 0, place);
-        const origin = i % 12 === 9 ? 1 : 0;
-        bones[i] = place[0] + stand.x * origin;
-        bones[i + 1] = place[1] + stand.y * origin;
-        bones[i + 2] = place[2] + stand.z * origin;
-      }
+      if (kind.bodies) bodies[point] = bodyOf(anchor, tick, stand);
     }
   }
 

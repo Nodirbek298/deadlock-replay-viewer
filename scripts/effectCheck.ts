@@ -228,17 +228,26 @@ export function checkEffects() {
   }
   const pull = start(compileEffect(() => ({
     nInitialParticles: 1,
-    init: [{ class: 'SetHitboxToModel' }],
-    op: [{ class: 'MoveToHitbox', flLifeTimeLerpStart: 0.25, flLifeTimeLerpEnd: 0.5 }],
+    init: [{ class: 'SetHitboxToModel', nControlPointNumber: 1 }],
+    op: [{ class: 'MoveToHitbox', nControlPointNumber: 1, flLifeTimeLerpStart: 0.25, flLifeTimeLerpEnd: 0.5 }],
   }), 'pull')!);
-  pull.root.bodies[0] = bone;
+  pull.root.bodies[1] = bone;
   pull.step(STEP);
+  assert.deepEqual([...pull.held.slice(0, 3)], [500, -125, 100], 'a particle remembers the hitbox of its own control point');
   assert.equal(pull.now[0], 0);
   bone.bones[9] = 160;
   pull.step(0.375);
   assert.ok(pull.now[0] > 0 && pull.now[0] < 160, 'a glyph moves toward the current bone late in life');
   pull.step(0.125);
   assert.deepEqual([...pull.now.slice(0, 6)], [160, -125, 100, 160, -125, 100]);
+  const pinned = start(compileEffect(() => ({
+    nInitialParticles: 1, init: [{ class: 'CreateOnModel' }], op: [{ class: 'LockToBone' }],
+  }), 'pinned')!);
+  pinned.root.bodies[0] = bone;
+  pinned.step(STEP);
+  pinned.now[AT[14]] = bone.hitboxes.length;
+  pinned.step(STEP);
+  assert.deepEqual([...pinned.now.slice(0, 3)], [160, -125, 100], 'a missing hitbox leaves the particle in place');
   const flask = start(compileEffect(name => systems[name], 'particles/abilities/warden/warden_flask_grenade.vpcf', known, index.sheets)!);
   const drops = flask.children.find(child => child.system.path.endsWith('_fluid.vpcf'))!;
   flask.step(STEP);

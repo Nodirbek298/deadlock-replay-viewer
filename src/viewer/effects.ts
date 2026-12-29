@@ -901,11 +901,11 @@ export function createEffects(replay: Replay & { effects: EffectStream }, stage:
 
       placed.clear();
       active.length = visible.length = 0;
-      const last = after(tick);
-      // All are looked for at the same moment before any is run to the next, so that each anchor is placed once for either.
-      for (let id = after(tick - LONG * tickRate - 1); id < last; id++) if (tick < ends[id] && ends[id] - stream.tick[id] <= LONG * tickRate && inView(id, tick, frustum)) active.push(id);
+      const recent = after(tick - LONG * tickRate - 1), last = after(tick);
+      // End times can shrink during playback. Split by start so rewind never visits the same effect twice.
+      for (let id = recent; id < last; id++) if (tick < ends[id] && inView(id, tick, frustum)) active.push(id);
       for (const id of long) {
-        if (stream.tick[id] > tick) break;
+        if (id >= recent) break;
         if (tick < ends[id] && inView(id, tick, frustum)) active.push(id);
       }
 

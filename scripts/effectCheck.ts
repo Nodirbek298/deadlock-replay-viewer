@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { readdirSync, readFileSync } from 'node:fs';
 import { gunzipSync } from 'node:zlib';
 import * as THREE from 'three';
+import { MarchingCubes } from 'three/addons/objects/MarchingCubes.js';
 
 import { effectRecorder, flightAt, MODEL, ORPHANED, SETUP, SHOWN, SLIDING, UNIT_BEAMS, WALKER_BEAM, WALLED } from '../src/replay/effects.ts';
 import { abilityId } from '../src/replay/ability.ts';
@@ -173,7 +174,8 @@ export function checkEffects() {
 
   const asked = new Set<string>();
   const texture = new THREE.Texture();
-  const draw = createEffectDraw(new THREE.Group().rotateX(-Math.PI / 2), {
+  const scene = new THREE.Group().rotateX(-Math.PI / 2);
+  const draw = createEffectDraw(scene, {
     sheets: index.sheets, materials: index.materials,
     get(name) {
       asked.add(name);
@@ -487,6 +489,35 @@ export function checkEffects() {
     assert.ok(draw.quads > 0 && draw.batches <= 3, `${path} draws ${draw.quads} quads in ${draw.batches} batches`);
     for (const part of systemsOf(system)) for (const name of draw.texturesOf(part)) assert.ok(asked.add(name));
   }
+  const repelled = start(compileEffect(() => ({
+    nInitialParticles: 3, op: [{ class: 'BasicMovement' }],
+    force: [{ class: 'IntraParticleForce', flRepulsionMinDistance: 0, flRepulsionMaxDistance: 20, flRepulsionMaxStrength: 400 }],
+  }), 'repelled')!);
+  repelled.step(STEP);
+  for (const [j, x] of [0, 10, 30].entries()) repelled.now[j * ROW] = repelled.now[j * ROW + 3] = x;
+  repelled.step(STEP);
+  assert.ok(repelled.now[0] < 0 && repelled.now[ROW] > 10 && Math.abs(repelled.now[0] + repelled.now[ROW] - 10) < 1e-5, 'nearby drops push apart equally');
+  assert.equal(repelled.now[2 * ROW], 30, 'repulsion stops at the cutoff');
+
+  const napalm = start(compileEffect(name => systems[name], 'particles/abilities/inferno/inferno_napalm_spray_projectile_child_blob.vpcf', known)!);
+  for (let i = 0; i < 4; i++) {
+    napalm.step(STEP);
+    napalm.settle();
+  }
+  const before = state(napalm);
+  napalm.part = 0.5;
+  draw.fill([napalm], 1);
+  const surface = scene.children.find(child => child instanceof MarchingCubes);
+  assert.ok(surface?.visible && surface.count > 0 && surface.geometry.drawRange.count === surface.count, 'napalm draws a liquid surface');
+  const vertices = surface.positionArray.slice(0, 3 * surface.count);
+  assert.ok(vertices.every(Number.isFinite) && surface.normalArray.subarray(0, vertices.length).every(Number.isFinite));
+  assert.deepEqual(state(napalm), before, 'interpolating the surface preserves the simulation');
+  draw.fill([], 1);
+  assert.ok(!surface.visible, 'seeking out of the effect clears the surface');
+  draw.fill([napalm], 1);
+  assert.ok(surface.visible);
+  assert.deepEqual(surface.positionArray.subarray(0, 3 * surface.count), vertices, 'rewind rebuilds the same field without residue');
+
   // Rem asleep on an ally's back, who holds a candle.
   const rem = start(compileEffect((name) => systems[name], 'particles/abilities/familiar/familiar_tagalong_entity.vpcf', known)!);
   for (let i = 0; i < 40; i++) {
@@ -514,6 +545,7 @@ export function checkEffects() {
   const files = new Set(readdirSync(`${FX}/textures`));
   for (const name of asked) assert.ok(files.has(`${name}.webp`), `texture ${name}`);
   draw.dispose();
+  assert.equal(surface.parent, null);
 }
 
 /** What the demo names has to be there to be played. */

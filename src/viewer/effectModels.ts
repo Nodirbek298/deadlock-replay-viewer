@@ -424,6 +424,7 @@ export function createEffectModels(world: THREE.Object3D, textures: Textures, sh
 
   return {
     compile,
+    tint: (name: string) => kit?.materials[name]?.tint as number[] | undefined,
 
     begin() {
       for (const batch of batches.values()) batch.count = 0;

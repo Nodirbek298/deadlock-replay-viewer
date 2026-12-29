@@ -448,6 +448,23 @@ export function footGround(model: THREE.Object3D, trace: ReturnType<typeof creat
   };
 }
 
+const orbitRay = new THREE.Vector3();
+
+export function orbitBlocked(walls: ReturnType<typeof createWalls> | null, props: ReturnType<typeof createWalls> | null,
+  eye: THREE.Vector3, target: THREE.Vector3, radius: number) {
+  if (!walls) return true;
+  for (const lift of [0, -0.3, 0.17]) {
+    orbitRay.subVectors(target, eye).y += lift * radius;
+    const length = orbitRay.length();
+    // Match the near side of the hero kept by orbitCutaway.
+    const far = length - 16;
+    if (far <= 0) continue;
+    orbitRay.divideScalar(length);
+    if (walls(eye, orbitRay, far) < far || (props && props(eye, orbitRay, far) < far)) return true;
+  }
+  return false;
+}
+
 export function orbitClearance(trace: ReturnType<typeof createWalls> | null, feet: THREE.Vector3, radius: number) {
   if (!trace || radius <= 0) return 0;
   // Start above the feet so a slightly sunken landing sample still hits the floor.

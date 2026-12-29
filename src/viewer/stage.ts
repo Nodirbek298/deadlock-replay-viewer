@@ -272,6 +272,7 @@ export function createStage(container: HTMLElement) {
   const stage = {
     renderer, scene, camera, composer, bloom, fog, world, orbitFocus, orbitDrop, holeDepth, heroPasses,
     walls: null as ReturnType<typeof createWalls> | null,
+    props: null as ReturnType<typeof createWalls> | null,
     collision: null as { solid: THREE.BufferGeometry[]; open: THREE.BufferGeometry[] } | null,
     snowHeight: null as THREE.DataTexture | null,
 
@@ -366,9 +367,13 @@ export function createStage(container: HTMLElement) {
       placeholder.visible = false;
       stage.snowHeight = snow ?? null;
       const { collision = null } = map.userData;
-      if (!collision) stage.walls = createWalls(map.userData.solid ?? map);
-      else if (stage.collision !== collision) {
-        stage.walls = createWalls(new THREE.Group().add(...collision.solid.map((tile: THREE.BufferGeometry) => new THREE.Mesh(tile))));
+      if (!collision) {
+        stage.walls = createWalls(map.userData.solid ?? map);
+        stage.props = null;
+      } else if (stage.collision !== collision) {
+        const trace = (tiles: THREE.BufferGeometry[]) => createWalls(new THREE.Group().add(...tiles.map((tile) => new THREE.Mesh(tile))));
+        stage.walls = trace(collision.solid);
+        stage.props = trace(collision.open);
       }
       stage.collision = collision;
     },

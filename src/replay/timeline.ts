@@ -307,6 +307,7 @@ export function heroTimeline(replay: Replay, index: number) {
   const throwing = { x: 0, y: 0, z: 0, age: 0, lead: 0, duration: 0 };
   const state = {} as HeroState;
   const pose = {} as HeroPose;
+  const timeline = { state, pose, update, appearanceChanged: false };
 
   function update(tick: number) {
     sampleHero(replay, hero, tick, state);
@@ -346,6 +347,7 @@ export function heroTimeline(replay: Replay, index: number) {
     const next = firstAtOrAfter(abilities, tick, false);
     const upcoming = abilities[next];
     const cast = upcoming && upcoming.start <= tick ? upcoming : abilities[next - 1];
+    const { alternateForm, body, hidden, meshMask } = pose;
     if (hero.alternateForm?.length) {
       pose.alternateForm = !!state.health && !!lastAtOrBefore(hero.alternateForm, tick)?.active;
     }
@@ -356,6 +358,7 @@ export function heroTimeline(replay: Replay, index: number) {
     if (hero.meshGroups) {
       pose.meshMask = hero.meshGroups[firstAtOrAfter(hero.meshGroups, at, false) - 1]?.mask;
     }
+    timeline.appearanceChanged = pose.alternateForm !== alternateForm || pose.body !== body || pose.hidden !== hidden || pose.meshMask !== meshMask;
     pose.seconds = pose.sample * ticksPerSample / tickRate;
     pose.pitch = state.pitch;
     if (state.health && turns.size) {
@@ -390,5 +393,5 @@ export function heroTimeline(replay: Replay, index: number) {
     return lastAtOrBefore(casts, tick);
   }
 
-  return { state, pose, update };
+  return timeline;
 }

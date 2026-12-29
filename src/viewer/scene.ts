@@ -13,6 +13,7 @@ import { RANK } from './assets.ts';
 import { createHeroModel, grounded, HERO_ORDER, hurryHero, isHere, preloadHero, staysGrounded, XRAY_ORDER, xrayMaterial } from './heroModel.ts';
 import type { HeroModel } from './heroModel.ts';
 import { createDamageOverlay } from './damage.ts';
+import type { LabelBox } from './damage.ts';
 import { canWait, createFigures, preloadFigures } from './figures.ts';
 import type { Opening } from './figures.ts';
 import { createProps } from './props.ts';
@@ -29,7 +30,7 @@ import { laneColor } from './minimap.ts';
 import { createSnowfall } from './snow.ts';
 import { createBeamMaterial, IDLE_CABLE } from './zipline.ts';
 import { blowsTo, hurtFor, isLowHealth, recentLoss } from './vitals.ts';
-import { HURT_SECONDS, castRoom, createIndicator, createPlate, createUnitPlates, easeAnchor, fitName, heroAnchor, hudRow, indicatorStep, ALWAYS_MARKED, plateOpacity, plateScale, sightHeld } from './plates.ts';
+import { HURT_SECONDS, castRoom, createIndicator, createPlate, createUnitPlates, easeAnchor, fitName, heroAnchor, heroPlateBox, hudRow, indicatorStep, ALWAYS_MARKED, plateOpacity, plateScale, sightHeld } from './plates.ts';
 import { MAX_PIXEL_RATIO, ORBIT_FOV, OVERVIEW, OVERVIEW_HAZE } from './stage.ts';
 import type { Stage } from './stage.ts';
 import { createSolid, orbitBlocked, orbitClearance } from './walls.ts';
@@ -241,7 +242,10 @@ export function createView(container: HTMLElement, stage: Stage, replay: Replay,
     return entry;
   });
 
-  const plateSizes = heroes.map(({ element }) => watchSize(element, requestDraw));
+  const compact = matchMedia('(max-width: 899px), (max-height: 519px)');
+  const plateSizes = heroes.map(({ element, plate, cast }) => ({
+    label: watchSize(element, requestDraw), name: watchSize(plate.name, requestDraw), cast: watchSize(cast, requestDraw),
+  }));
   const updateUnitPlates = createUnitPlates(replay, labels, teamColor);
 
   const figures = createFigures(replay, world, stage.rehearse, requestDraw, opening);
@@ -556,7 +560,7 @@ export function createView(container: HTMLElement, stage: Stage, replay: Replay,
       }
       if (!close) holeDepth.value = 0;
       const { width, height } = labelRenderer.getSize();
-      const occupied = reserved?.slice() ?? [];
+      const occupied: LabelBox[] = reserved?.slice() ?? [];
       const clothRange = CHEST_HEIGHT * camera.projectionMatrix.elements[5] * renderer.domElement.height / 2 / CLOTH_PIXELS;
       const pixels = height / 2 * camera.projectionMatrix.elements[5];
       const fighting = close && lastAtOrBefore(heroes[followed].hero.combat ?? [], tick)?.active;
@@ -607,12 +611,19 @@ export function createView(container: HTMLElement, stage: Stage, replay: Replay,
           if (!label.visible) return;
           element.dataset.mark = step ? 'indicator' : 'plate';
           if (!step) {
+            const scale = plateScale(distance) * pixels / depth;
+            const { x, y } = position.project(camera);
+            const { name, cast } = plateSizes[index];
             if (entry.shownCast) {
-              const [left, right] = castRoom(position.project(camera).x, width);
+              const [left, right] = castRoom(x, width);
               entry.cast.style.setProperty('--room-left', left + 'px');
               entry.cast.style.setProperty('--room-right', right + 'px');
             }
-            return plate.place(distance, plateScale(distance) * pixels / depth, opacity, hurtFor(entry.hits, tick, replay.tickRate, HURT_SECONDS));
+            plate.place(distance, scale, opacity, hurtFor(entry.hits, tick, replay.tickRate, HURT_SECONDS));
+            const fit = Number(plate.name.style.getPropertyValue('--fit')) || 1;
+            occupied.push(heroPlateBox((1 + x) * width / 2, (1 - y) * height / 2, scale, width, compact.matches,
+              plate.element.dataset.name === 'faded' ? 0 : name.clientWidth, fit, entry.shownCast ? cast.clientWidth : 0));
+            return;
           }
           label.position.setZ(state.z + 25);
           const { x, y } = world.localToWorld(position.copy(label.position)).project(camera);
@@ -624,7 +635,7 @@ export function createView(container: HTMLElement, stage: Stage, replay: Replay,
         }
         label.position.copy(group.position).setZ(group.position.z + LABEL_HEIGHT * scale);
         const { x, y, z } = world.localToWorld(position.copy(label.position)).project(camera);
-        const { clientWidth: w, clientHeight: h } = plateSizes[index];
+        const { clientWidth: w, clientHeight: h } = plateSizes[index].label;
         if (w && h && Math.abs(z) <= 1) occupied.push(new DOMRect(((1 + x) * width - w) / 2, (1 - y) * height / 2 - h, w, h));
       });
       updateUnitPlates(tick, close && overlays ? camera : null, frustum, pixels, wallDistance, followed, advancing);

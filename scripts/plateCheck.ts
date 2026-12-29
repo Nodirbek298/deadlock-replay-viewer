@@ -3,7 +3,7 @@ import * as THREE from 'three';
 import type { CSS2DObject } from 'three/addons/renderers/CSS2DRenderer.js';
 
 import type { Objective, Replay, UnitTarget } from '../src/replay/types.ts';
-import { castRoom, createUnitPlates, easeAnchor, heroAnchor, hudRow, indicatorStep, nameFade, neutralBounty, plateOpacity, plateScale, statusOf } from '../src/viewer/plates.ts';
+import { castRoom, createUnitPlates, easeAnchor, heroAnchor, heroPlateBox, hudRow, indicatorStep, nameFade, neutralBounty, plateOpacity, plateScale, statusOf } from '../src/viewer/plates.ts';
 import { blowsTo, hurtFor, isLowHealth, recentLoss, soulCounts, soulsShown } from '../src/viewer/vitals.ts';
 
 class Element {
@@ -21,6 +21,12 @@ class Element {
 }
 
 export function checkPlates() {
+  const bar = heroPlateBox(220, 404, 0.215, 390, true, 0, 1, 0);
+  assert.ok(bar.left <= 213 && bar.right >= 230 && bar.top <= 395 && bar.bottom >= 399, 'the whole narrow-screen health bar is reserved');
+  assert.ok(bar.top > 381, 'the space above the health bar remains available');
+  const casting = heroPlateBox(220, 404, 0.215, 390, true, 52, 1, 76);
+  assert.ok(casting.left <= 189 && casting.right >= 251 && casting.top <= 369 && casting.bottom >= 399, 'protect the cast and name above the health bar');
+  assert.ok(heroPlateBox(383, 404, 0.215, 390, true, 0, 1, 76).left < 324, 'a cast shifted in from the right keeps its room');
   assert.deepEqual(castRoom(0, 390), [191, 191]);
   assert.deepEqual(castRoom(-0.8, 390), [35, 347], 'leave room for a cast beside the left edge');
   assert.deepEqual(castRoom(0.9, 400), [376, 16], 'leave room beside the right edge');

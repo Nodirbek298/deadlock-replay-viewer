@@ -307,7 +307,11 @@ export function heroTimeline(replay: Replay, index: number) {
   const throwing = { x: 0, y: 0, z: 0, age: 0, lead: 0, duration: 0 };
   const state = {} as HeroState;
   const pose = {} as HeroPose;
-  const timeline = { state, pose, update, appearanceChanged: false };
+  function turnAt(sample: number) {
+    const a = Math.floor(sample), t = sample - a;
+    return (turns.get(a) ?? 0) * (1 - t) + (turns.get(a + 1) ?? 0) * t;
+  }
+  const timeline = { state, pose, update, turnAt, appearanceChanged: false };
 
   function update(tick: number) {
     sampleHero(replay, hero, tick, state);
@@ -361,11 +365,7 @@ export function heroTimeline(replay: Replay, index: number) {
     timeline.appearanceChanged = pose.alternateForm !== alternateForm || pose.body !== body || pose.hidden !== hidden || pose.meshMask !== meshMask;
     pose.seconds = pose.sample * ticksPerSample / tickRate;
     pose.pitch = state.pitch;
-    if (state.health && turns.size) {
-      const a = Math.floor(pose.sample);
-      const t = pose.sample - a;
-      state.bodyYaw += (turns.get(a) ?? 0) * (1 - t) + (turns.get(a + 1) ?? 0) * t;
-    }
+    if (state.health && turns.size) state.bodyYaw += turnAt(pose.sample);
     pose.turn = yawDelta(state.bodyYaw, state.yaw);
     pose.throw = undefined;
     const preparing = upcoming?.flight && upcoming.flight.begin < tick && (!cast || upcoming.flight.begin > cast.end + 0.55 * tickRate);

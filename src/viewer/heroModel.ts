@@ -380,6 +380,7 @@ interface Body {
   /** The hero, or the name of the model in the hero's place. */
   id: number | string;
   shaded: ShadedHero;
+  library?: ClipLibrary | null;
   head?: THREE.Object3D;
   hand?: THREE.Object3D;
   muzzle?: THREE.Object3D;
@@ -469,7 +470,7 @@ async function createBody(
   const bow = model.getObjectByName('crossbow_muzzle_fx');
   const fall = ragdoll ? createFall(model, ragdoll) : undefined;
   const parts: Body = {
-    id, fall,
+    id, fall, library,
     shaded: { object: model, uniforms, solids, outlines, bounds: bounds.getBoundingSphere(new THREE.Sphere()) },
     head: model.getObjectByName('head'), hand: model.getObjectByName('hand_R'), muzzle, body: bodyPoint(model, id),
   };

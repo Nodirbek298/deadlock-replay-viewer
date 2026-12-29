@@ -48,6 +48,13 @@ export function checkDashTrails() {
     assert.ok(point.setFromMatrixPosition(matrix).distanceTo(expected) < 0.001, 'the glow is at the boot');
     assert.ok(at(i, 0).point.distanceTo(expected) < 4 && at(i, 0).radius === 0, 'the flame grows out of the boot');
   }
+  const trail = at(0, 6).point;
+  hero.motion[5 * 4] = 180;
+  group.rotation.z = Math.PI;
+  update(10);
+  assert.ok(at(0, 6).point.distanceTo(trail) < 0.001, 'turning the boot does not turn an earlier jet');
+  assert.ok(at(0, 0).point.distanceTo(trail) > 1, 'the fresh jet moves with the boot');
+  hero.motion[5 * 4] = group.rotation.z = 0;
   update(17);
   glows.getMatrixAt(0, matrix);
   assert.ok(glows.visible && matrix.elements[5] > 0 && matrix.elements[5] < 1.15);

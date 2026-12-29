@@ -6,6 +6,7 @@ import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { MeshoptDecoder } from 'three/addons/libs/meshopt_decoder.module.js';
 
 import { checkCloth } from './clothCheck.ts';
+import { heroModelFixture } from './replayFixture.ts';
 import { heroAnimator } from '../src/animation/animator.ts';
 import { mergeMoves, prepareClip } from '../src/animation/clips.ts';
 import { bindCloth, createClothCollision } from '../src/animation/cloth.ts';
@@ -13,6 +14,7 @@ import { createFall } from '../src/animation/fall.ts';
 import { createPose, sampleClip } from '../src/animation/library.ts';
 import type { ClipLibrary } from '../src/animation/library.ts';
 import { readClips } from './recipeCheck.ts';
+import { createDashTrails } from '../src/viewer/dashTrails.ts';
 import { createEquipment } from '../src/viewer/equipment.ts';
 import { toSource, weaponMuzzle } from '../src/viewer/heroModel.ts';
 import { heroLayers, heroUniforms } from '../src/viewer/heroShading.ts';
@@ -618,7 +620,8 @@ export async function checkSeeks(replay: Replay) {
       }
       console.log(`  ${hero.meshGroups.length} equipment changes checked against ${ammo.length} ammunition variants`);
     }
-    const animate = heroAnimator(scene, animations, hero, replay.ticksPerSample / replay.tickRate, await readClips(hero.heroId), replay.topologies);
+    const library = await readClips(hero.heroId);
+    const animate = heroAnimator(scene, animations, hero, replay.ticksPerSample / replay.tickRate, library, replay.topologies);
     const hand = scene.getObjectByName('hand_R');
     const grip = scene.getObjectByName('weaponHand_R');
     const palm = scene.getObjectByName('attachHand_L');
@@ -655,6 +658,32 @@ export async function checkSeeks(replay: Replay) {
       return riding;
     };
     if (replay.matchId === '149213230' && hero.heroId === 19) {
+      const object = toSource(scene, 1.6), group = new THREE.Group().add(object);
+      const world = new THREE.Group().rotateX(-Math.PI / 2).add(group);
+      const model = { ...heroModelFixture(hero.heroId, object), library };
+      const trail = createDashTrails(replay, world, [{ hero, group, model, timeline }]);
+      const ribbons = world.children[2] as THREE.Mesh;
+      const positions = ribbons.geometry.attributes.position;
+      const place = (tick: number) => {
+        seek(tick);
+        const { x, y, z, bodyYaw } = timeline.state;
+        group.position.set(x, y, z);
+        group.rotation.z = THREE.MathUtils.degToRad(bodyYaw);
+        world.updateMatrixWorld(true);
+      };
+      for (const [tick, scale] of [[7653, 0.625], [10136, 1], [7653, 0.625]]) {
+        group.scale.setScalar(scale);
+        place(tick);
+        const boots = ['jet_0_L', 'jet_0_R'].map(name => world.worldToLocal(scene.getObjectByName(name)!.getWorldPosition(new THREE.Vector3())));
+        place(tick + 2);
+        trail(tick + 2);
+        assert.ok(ribbons.visible);
+        for (const [i, boot] of boots.entries()) {
+          const flame = new THREE.Vector3().fromBufferAttribute(positions, i * positions.count / 2);
+          assert.ok(flame.distanceTo(boot) < 1.1, 'the last flame stays at the boot that emitted it through a turn and rewind');
+        }
+      }
+      scene.removeFromParent();
       const chain = scene.getObjectByName('reliquary_0')!, tip = scene.getObjectByName('reliquary_end')!;
       const hinge = scene.getObjectByName('reliquary_1')!, back = scene.getObjectByName('spine_2')!;
       const point = new THREE.Vector3(), rotation = new THREE.Quaternion(), previous = new THREE.Quaternion();

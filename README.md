@@ -13,7 +13,7 @@ Replays you download in game are in `<Steam>/steamapps/common/Deadlock/game/cita
 - Items, cooldowns, kill feed, damage breakdown and minimap
 - Timeline with event markers, loops and 0.25× to 16× speed
 
-Demos contain no playable audio, so sound is synthesized unless you attach your own recording under Review. Effects are the game's own particle systems, played without their refraction, spot lights and light beams.
+Demos contain no playable audio, so sound is synthesized unless you attach your own recording under Review. The viewer plays the game's particle systems. Ripples bend the scene using the particle textures and recorded effect timing. This approximates refraction and omits its blur and solid surfaces, as well as spotlights and light beams.
 
 Large replays can start while the viewer reads the rest of the file. You can seek, step or mark a loop ahead of the loaded section. The picture catches up when that part is ready. If the rest cannot be read, the timeline shrinks to the playable section and the match is labeled **Incomplete file**.
 

@@ -418,6 +418,7 @@ export function createView(container: HTMLElement, stage: Stage, replay: Replay,
   }
 
   function setViewScale() {
+    effects?.follow(followed);
     const close = followed >= 0 && shoulder;
     heroes.forEach((hero) => {
       hero.ghost.visible = overlays && !close;

@@ -3,7 +3,7 @@ import * as THREE from 'three';
 import { flightAt, MODEL, ORPHANED, SETUP, SHOWN, SIDE, SLIDING, UNMET, WALLED } from '../replay/effects.ts';
 import { placeFigure, sampleHero, sampleUnit } from '../replay/sample.ts';
 import type { HeroState, UnitState } from '../replay/sample.ts';
-import { lastAtOrBefore } from '../replay/timeline.ts';
+import { firstAtOrAfter, lastAtOrBefore } from '../replay/timeline.ts';
 import type { EffectStream, Objective, Replay, Shot, Team, Unit } from '../replay/types.ts';
 import { loadAsset, moveUp, RANK } from './assets.ts';
 import { createStatuses, statusLook } from './bodyStatus.ts';
@@ -141,6 +141,7 @@ interface Kind {
   tail: number;
   far: number;
   bodies: boolean;
+  modeled: boolean;
   jumps: CompiledSystem['compiler']['jumps'];
   status: ReturnType<typeof statusLook>;
   textures?: string[];
@@ -190,6 +191,7 @@ export function createEffects(replay: Replay & { effects: EffectStream }, stage:
   const { world } = stage;
   const count = stream.effect.length;
   const kinds: (Kind | undefined)[] = [];
+  const attached = heroes.map(() => [] as { tick: number; kind: Kind }[]);
   const ends = new Float64Array(count);
   const stops = new Int32Array(count);
   const long: number[] = [];
@@ -244,6 +246,7 @@ export function createEffects(replay: Replay & { effects: EffectStream }, stage:
         const parts = [...systemsOf(system)];
         kinds[i] = {
           system, life: duration(system) * tickRate, tail: tail(system) * tickRate, far: Math.min(FAR, drawDistance(system)), status: statusLook(system),
+          modeled: path.startsWith('particles/abilities/') && parts.some(part => part.data.render?.some(o => o.class === 'RenderModels' && o.ModelList?.length)),
           jumps: parts.flatMap(part => part.compiler.jumps),
           bodies: parts.some(({ data }) => [...data.init ?? [], ...data.op ?? []].some((o) => /Model|Bone|Hitbox/.test(o.class))),
         };
@@ -257,6 +260,11 @@ export function createEffects(replay: Replay & { effects: EffectStream }, stage:
       const kind = kinds[stream.effect[i]];
       if (!kind) continue;
       const start = stream.tick[i], stop = stream.cut[i] === ORPHANED && Number.isFinite(kind.life) ? -1 : stream.stop[i];
+      const row = stream.first[i];
+      if (kind.modeled && !Number.isFinite(kind.life) && row < stream.first[i + 1] && stream.point[row] === 0) {
+        const hero = stream.heroes[stream.anchor[row]];
+        attached[hero]?.push({ tick: start, kind });
+      }
       stops[i] = stop;
       ends[i] = stop < 0 ? start + (Number.isFinite(kind.life) ? kind.life : known.effects[stream.ids[stream.effect[i]]].startsWith('environment/') ? replay.sampleCount * replay.ticksPerSample : ENDLESS * tickRate) : Math.min(stop + (stream.cut[i] === 1 ? 0 : kind.tail), start + kind.life);
       const last = stream.first[i + 1] - 1;
@@ -791,7 +799,7 @@ export function createEffects(replay: Replay & { effects: EffectStream }, stage:
 
   const active: number[] = [];
   const visible: System[] = [];
-  let sought = -Infinity;
+  let sought = -Infinity, watched = -1;
 
   /** First effect that started after a tick. */
   function after(tick: number) {
@@ -808,18 +816,36 @@ export function createEffects(replay: Replay & { effects: EffectStream }, stage:
   function foresee(tick: number, frustum: THREE.Frustum) {
     if (Math.abs(tick - sought) < tickRate / 2) return;
     sought = tick;
+    prepareAttached();
     for (let id = after(tick); id < count && stream.tick[id] < tick + AHEAD * tickRate; id++) {
       const kind = kinds[stream.effect[id]];
       if (!kind || !inView(id, stream.tick[id], frustum)) continue;
-      for (const name of texturesOf(kind)) textures!.foresee(name);
-      if (kind.status) statuses!.foresee(kind.status);
+      prepareTextures(kind);
     }
   }
 
-  const texturesOf = (kind: Kind) => kind.textures ??= [...new Set([...systemsOf(kind.system)].flatMap((system) => draw!.texturesOf(system)).concat(kind.status?.images.map(([, name]) => name) ?? []))];
+  // A model has to load before its materials can even be requested.
+  function prepareAttached() {
+    const events = attached[watched];
+    const next = events?.[firstAtOrAfter(events, now)];
+    if (next) prepareTextures(next.kind);
+  }
+
+  function prepareTextures(kind: Kind) {
+    const names = kind.textures ??= [...new Set([...systemsOf(kind.system)].flatMap((system) => draw!.texturesOf(system)).concat(kind.status?.images.map(([, name]) => name) ?? []))];
+    for (const name of names) textures!.foresee(name);
+    if (kind.status) statuses!.foresee(kind.status);
+  }
 
   return {
     prepared,
+
+    follow(index: number) {
+      if (watched === index) return;
+      watched = index;
+      if (ready && frame) prepareAttached();
+      sought = -Infinity;
+    },
 
     setWalls(trace: typeof walls) {
       walls = trace;

@@ -172,6 +172,37 @@ async function settle(milliseconds = 0) {
   if (milliseconds) await new Promise((done) => setTimeout(done, milliseconds));
 }
 
+async function checkAttachedModel(replay: Replay, stream: EffectStream, names: Record<string, string>) {
+  const i = stream.effect.findIndex((kind) => names[stream.ids[kind]] === 'abilities/bookworm/bookworm_shield');
+  if (i < 0) return;
+  const shield = only(stream, i), hero = shield.heroes[shield.anchor[0]];
+  if (!(hero >= 0)) return;
+  const play = await player(replay, shield);
+  const { fetch } = globalThis;
+  let models = 0;
+  globalThis.fetch = (url) => {
+    if (String(url).includes('bookworm_shield.bin')) models++;
+    return fetch(url);
+  };
+  try {
+    play.update([0, 0, 0], shield.tick[0] - replay.tickRate * 10);
+    play.effects.follow((hero + 1) % replay.heroes.length);
+    await settle();
+    assert.equal(models, 0, 'no distant shield for another hero');
+    play.effects.follow(hero);
+    await settle();
+    assert.equal(models, 1, 'switching heroes while paused prepares the next attached model');
+    assert.equal(play.drawn().models, 0, 'preparing a model does not show it early');
+    play.effects.follow(-1);
+    play.effects.follow(hero);
+    await settle();
+    assert.equal(models, 1, 'reuse the pending model');
+  } finally {
+    globalThis.fetch = fetch;
+    play.effects.dispose();
+  }
+}
+
 /** What an effect looks like after a jump must not depend on the models that were drawn before it. */
 async function checkJumps(replay: Replay, stream: EffectStream) {
   const { effects, models } = JSON.parse(readFileSync('public/game/fx/index.json', 'utf8')) as { effects: Record<string, string>; models: Record<string, { attachments: [string, ...number[]][] }> };
@@ -405,6 +436,7 @@ export async function checkEffectsPlay(replay: Replay) {
     await checkMissingGroup(replay, stream);
     await checkJumps(replay, stream);
     const { effects: names } = JSON.parse(readFileSync('public/game/fx/index.json', 'utf8')) as { effects: Record<string, string> };
+    await checkAttachedModel(replay, stream, names);
     await checkPickupSides(replay, stream, names);
     await checkLeapColor(replay, stream, names);
     await checkDebris(replay, stream, names);

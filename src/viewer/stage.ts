@@ -193,12 +193,17 @@ export function createStage(container: HTMLElement) {
   const wide = new THREE.OrthographicCamera(-1e6, 1e6, 1e6, -1e6, -1e6, 1e6);
   wide.layers.set(WARMING);
 
+  async function canUpload() {
+    await breathe();
+    if (stage.renewing) await stage.renewing;
+    return !disposed && !renderer.getContext().isContextLost();
+  }
+
   /** Starts the shaders of these objects off the main thread, and waits for them. */
   async function compile(objects: Drawable[]) {
     const pending: Promise<unknown>[] = [];
     for (let i = 0; i < objects.length; i += WARM_BATCH) {
-      await breathe();
-      if (disposed) return;
+      if (!await canUpload()) return;
       const batch = new THREE.Group();
       batch.children = objects.slice(i, i + WARM_BATCH);
       // Shaders differ between drawing into the composer and onto the page.
@@ -246,14 +251,12 @@ export function createStage(container: HTMLElement) {
       const held = [uniforms, userData.uniforms].flatMap((values?: Record<string, THREE.IUniform>) => Object.values(values ?? {}).map(({ value }) => value));
       for (const value of [...Object.values({ ...own, ...userData }), ...held]) {
         if (!(value instanceof THREE.Texture)) continue;
-        await breathe();
-        if (disposed) return;
+        if (!await canUpload()) return;
         renderer.initTexture(value);
       }
     }
     for (let i = 0, most = 1; i < objects.length;) {
-      await breathe();
-      if (disposed) return;
+      if (!await canUpload()) return;
       // The first draw with a shader takes far longer than the ones after it, so at most one of those at a time.
       const batch: Drawable[] = [];
       for (let fresh = false; i < objects.length && batch.length < most; batch.push(objects[i++])) {
@@ -275,6 +278,7 @@ export function createStage(container: HTMLElement) {
     props: null as ReturnType<typeof createWalls> | null,
     collision: null as { solid: THREE.BufferGeometry[]; open: THREE.BufferGeometry[] } | null,
     snowHeight: null as THREE.DataTexture | null,
+    renewing: undefined as Promise<unknown> | undefined,
 
     resize() {
       const { clientWidth, clientHeight } = container;

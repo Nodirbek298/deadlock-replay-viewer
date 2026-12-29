@@ -85,7 +85,7 @@ export async function checkTextures() {
   assert.equal(closed, 1, 'any clone lets go of the picture');
 
   closed = 0;
-  const { plugin, filled } = pictures(() => [], true);
+  const { plugin, filled, release, renew } = pictures(() => [], true);
   const parser = {
     json: { textures: [{ source: 0 }, { source: 1 }] },
     loadTextureImage: (_index: number, _source: number, { load }: THREE.TextureLoader) => new Promise((done, fail) => { load('data:,same', done, undefined, fail); }),
@@ -97,6 +97,14 @@ export async function checkTextures() {
   assert.equal(one.source, other.source, 'models share a picture that they have in common');
   assert.ok(one.image && one.version && other.version);
   assert.equal(closed, 0, 'textures that share a picture do not close it before the graphics card has it');
+  const old = one.image;
+  let released = 0;
+  for (const texture of [one, other]) texture.addEventListener('dispose', () => released++);
+  release();
+  assert.equal(released, 2, 'both texture handles are released with the old context');
+  await renew();
+  assert.notEqual(one.image, old, 'restoration waits for the new pixels before drawing');
+  assert.equal(one.image, other.image, 'the replacement is shared too');
   Object.assign(globalThis, { createImageBitmap });
   await checkFiles();
   await checkAlpha();

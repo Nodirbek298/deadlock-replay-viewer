@@ -306,8 +306,9 @@ export function checkEffects() {
   flash.settle();
   const layers: (string | { start: number; count: number })[] = [];
   let lights: number[] = [];
+  const properties = new WeakMap();
   const renderer = {
-    shadowMap: {}, setRenderTarget() {},
+    properties, shadowMap: {}, setRenderTarget() {},
     render(scene: THREE.Scene) {
       if (scene === draw.scene) layers.push({ ...mesh.geometry.drawRange });
       else {
@@ -327,6 +328,15 @@ export function checkEffects() {
     { start: 0, count: 6 }, 'light', { start: 6, count: Infinity },
     'light', { start: 0, count: Infinity },
   ], 'refraction leaves the flash visible and does not clip the next frame');
+  const { params: rows, quads } = mesh.material[0].uniforms;
+  const textureHeights = () => [rows.value.image.height, quads.value.image.height];
+  const capacity = textureHeights();
+  for (const { value } of [rows, quads]) properties.set(value, {});
+  draw.pass.render(renderer, target, target);
+  assert.deepEqual(textureHeights(), [1, 1], 'uploads only the rows in use');
+  for (const { value } of [rows, quads]) properties.delete(value);
+  draw.pass.render(renderer, target, target);
+  assert.deepEqual(textureHeights(), capacity, 'a restored context can grow beyond the first frame');
   const beam = start(compileEffect((name) => systems[name], 'particles/npc/tier2boss/tier2boss_laser_beam_tgt_light.vpcf', known)!);
   for (let i = 0; i < 16; i++) {
     beam.step(STEP);

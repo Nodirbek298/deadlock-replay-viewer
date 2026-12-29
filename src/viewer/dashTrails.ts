@@ -23,6 +23,7 @@ const JUMP = 100;
 const END_GLOW = 0.09;
 const BOOTS = ['jet_0_L', 'jet_0_R'];
 const UP = new THREE.Vector3(0, 0, 1);
+const PLASMA = 'particle-beam_plasma_03';
 
 function jetHistory(replay: Replay, hero: HeroTrack, { library, object }: HeroModel) {
   if (!library) return;
@@ -55,7 +56,8 @@ function jetHistory(replay: Replay, hero: HeroTrack, { library, object }: HeroMo
 
 /** The jets of Shiv's boots while he dashes. */
 export function createDashTrails(replay: Replay, world: THREE.Group,
-  heroes: { hero: HeroTrack; group: THREE.Group; model: HeroModel | null; timeline?: { turnAt(sample: number): number } }[]) {
+  heroes: { hero: HeroTrack; group: THREE.Group; model: HeroModel | null; timeline?: { turnAt(sample: number): number } }[],
+  texture?: (name: string) => THREE.Texture | undefined) {
   const shiv = heroes.find(({ hero }) => hero.heroId === 19);
   if (!shiv) return () => {};
   const jets = new THREE.InstancedMesh(new THREE.PlaneGeometry(2, 2), new THREE.ShaderMaterial({
@@ -90,9 +92,12 @@ export function createDashTrails(replay: Replay, world: THREE.Group,
   geometry.setAttribute('position', places).setAttribute('way', ways).setAttribute('look', looks);
   geometry.setIndex([0, 1].flatMap((boot) => Array.from({ length: POINTS - 1 }, (_, i) => (boot * POINTS + i) * 2)
     .flatMap((v) => [v, v + 1, v + 2, v + 2, v + 1, v + 3])));
-  const flame = typeof document === 'undefined' ? new THREE.Texture()
-    : new THREE.TextureLoader().load('game/fx/textures/particle-beam_plasma_03.webp');
-  flame.wrapS = flame.wrapT = THREE.RepeatWrapping;
+  const flame = texture ? texture(PLASMA) : typeof document === 'undefined' ? new THREE.Texture()
+    : new THREE.TextureLoader().load(`game/fx/textures/${PLASMA}.webp`);
+  if (!texture && flame) {
+    flame.wrapS = flame.wrapT = THREE.RepeatWrapping;
+    flame.flipY = false;
+  }
   const ribbons = new THREE.Mesh(geometry, new THREE.ShaderMaterial({
     uniforms: { flame: { value: flame } },
     transparent: true, blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide,
@@ -103,7 +108,7 @@ export function createDashTrails(replay: Replay, world: THREE.Group,
         vec4 center = modelViewMatrix * vec4(position, 1.0);
         vec3 side = cross((modelViewMatrix * vec4(way, 0.0)).xyz, center.xyz);
         center.xyz += side * (look.x / max(length(side), 0.0001));
-        at = vec3(step(0.0, look.x), look.y / 100.0, look.z * smoothstep(12.0, 55.0, -center.z));
+        at = vec3(step(0.0, look.x), -look.y / 100.0, look.z * smoothstep(12.0, 55.0, -center.z));
         gl_Position = projectionMatrix * center;
       }`,
     fragmentShader: `
@@ -212,6 +217,11 @@ export function createDashTrails(replay: Replay, world: THREE.Group,
     }
     jets.visible = jets.count > 0;
     if (jets.visible) jets.instanceMatrix.needsUpdate = true;
+    if (ribbons.visible && texture) {
+      const image = texture(PLASMA);
+      ribbons.visible = !!image;
+      ribbons.material.uniforms.flame.value = image;
+    }
     if (ribbons.visible) places.needsUpdate = ways.needsUpdate = looks.needsUpdate = true;
   };
 }

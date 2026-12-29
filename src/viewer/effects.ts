@@ -57,9 +57,10 @@ const group = (path: string) => path.split('/').slice(1, path.split('/').length 
 
 const asText = async (bytes: ArrayBuffer) => new Response(new Response(bytes).body!.pipeThrough(new DecompressionStream('gzip'))).text();
 
-export function createTextures(sheets: Index['sheets'], materials: Index['materials'], loaded: () => void) {
+export function createTextures(loaded: () => void) {
   interface Entry { texture?: THREE.Texture; bytes: number; used: number; waits?: boolean }
   const entries = new Map<string, Entry>();
+  const restore: string[] = [];
   let frame = 0;
   let total = 0;
   let closed = false;
@@ -85,7 +86,6 @@ export function createTextures(sheets: Index['sheets'], materials: Index['materi
   };
 
   return {
-    sheets, materials,
     /** Fetches one that can wait until it is first drawn. */
     foresee(name: string) {
       const entry = entries.get(name) ?? add(name, true);
@@ -113,11 +113,18 @@ export function createTextures(sheets: Index['sheets'], materials: Index['materi
         total -= bytes;
       }
     },
-    /** Has all of them loaded again. */
-    renew() {
-      for (const { texture } of entries.values()) texture?.dispose();
+    release() {
+      for (const [name, entry] of entries) {
+        // Dash trails draw before trim advances the frame counter.
+        if (!entry.waits && entry.used >= frame - 1) restore.push(name);
+        entry.texture?.dispose();
+      }
       entries.clear();
       total = 0;
+    },
+    renew() {
+      for (const name of restore) if (!entries.has(name)) add(name, false);
+      restore.length = 0;
     },
     dispose() {
       closed = true;
@@ -187,7 +194,7 @@ interface Playing {
 // The opening and full views overlap on one canvas. Only their textures can outlive the handoff.
 interface TextureStore {
   views: number;
-  textures?: ReturnType<typeof createTextures>;
+  textures: ReturnType<typeof createTextures>;
 }
 
 const stores = new WeakMap<HTMLCanvasElement, TextureStore>();
@@ -197,9 +204,14 @@ export function createEffects(replay: Replay & { effects: EffectStream }, stage:
   unit: (handle: number) => EffectModel | undefined, requestDraw: () => void) {
   const { effects: stream, tickRate } = replay;
   const { world } = stage, canvas = stage.renderer.domElement;
-  const store: TextureStore = stores.get(canvas) ?? { views: 0 };
+  const store = stores.get(canvas) ?? { views: 0, textures: createTextures(requestDraw) };
+  const { textures } = store;
+  if (!store.views) {
+    stores.set(canvas, store);
+    canvas.addEventListener('webglcontextlost', textures.release);
+    canvas.addEventListener('webglcontextrestored', textures.renew);
+  }
   store.views++;
-  stores.set(canvas, store);
   const count = stream.effect.length;
   const kinds: (Kind | undefined)[] = [];
   const attached = heroes.map(() => [] as { tick: number; kind: Kind }[]);
@@ -207,7 +219,6 @@ export function createEffects(replay: Replay & { effects: EffectStream }, stage:
   const stops = new Int32Array(count);
   const long: number[] = [];
   let index: Index | undefined;
-  let textures: ReturnType<typeof createTextures> | undefined;
   let statuses: ReturnType<typeof createStatuses> | undefined;
   let draw: ReturnType<typeof createEffectDraw> | undefined;
   let bullets: ReturnType<typeof createBullets> | undefined;
@@ -284,13 +295,8 @@ export function createEffects(replay: Replay & { effects: EffectStream }, stage:
     }
     const systems = new Map(flown.map((path) => [path.slice(10, -5), compileEffect((name) => library.get(name), path, compiled)]));
     index = known;
-    if (!store.textures) {
-      store.textures = createTextures(known.sheets, known.materials, requestDraw);
-      canvas.addEventListener('webglcontextrestored', store.textures.renew);
-    }
-    textures = store.textures;
     statuses = createStatuses(textures.get, requestDraw);
-    draw = createEffectDraw(world, textures, stage.fog, requestDraw);
+    draw = createEffectDraw(world, { get: textures.get, sheets: known.sheets, materials: known.materials }, stage.fog, requestDraw);
     for (const system of systems.values()) if (system) for (const each of systemsOf(system)) for (const name of draw.texturesOf(each)) textures.foresee(name);
     flashes = stream.ids.map((id) => /muzzle|weapon_firing/.test(known.effects[id] ?? ''));
     bullets = createBullets(replay, weapons, known.effects, (name) => systems.get(name), surroundings, barrelOf);
@@ -847,12 +853,12 @@ export function createEffects(replay: Replay & { effects: EffectStream }, stage:
 
   function prepareTextures(kind: Kind) {
     const names = kind.textures ??= [...new Set([...systemsOf(kind.system)].flatMap((system) => draw!.texturesOf(system)).concat(kind.status?.images.map(([, name]) => name) ?? []))];
-    for (const name of names) textures!.foresee(name);
+    for (const name of names) textures.foresee(name);
     if (kind.status) statuses!.foresee(kind.status);
   }
 
   return {
-    prepared,
+    prepared, texture: textures.get,
 
     follow(index: number) {
       if (watched === index) return;
@@ -869,7 +875,7 @@ export function createEffects(replay: Replay & { effects: EffectStream }, stage:
 
     /** Call once models and camera are where they are drawn. */
     update(tick: number, frustum: THREE.Frustum, team?: Team, advancing = false) {
-      if (!ready || !draw || !textures || !statuses) return;
+      if (!ready || !draw || !statuses) return;
       // Orbit zoom can resize the heroes without advancing the clock.
       let resized = false;
       for (let i = 0; i < heroes.length; i++) {
@@ -952,10 +958,9 @@ export function createEffects(replay: Replay & { effects: EffectStream }, stage:
       statuses?.dispose();
       if (--store.views === 0) {
         stores.delete(canvas);
-        if (store.textures) {
-          canvas.removeEventListener('webglcontextrestored', store.textures.renew);
-          store.textures.dispose();
-        }
+        canvas.removeEventListener('webglcontextlost', textures.release);
+        canvas.removeEventListener('webglcontextrestored', textures.renew);
+        textures.dispose();
       }
     },
   };

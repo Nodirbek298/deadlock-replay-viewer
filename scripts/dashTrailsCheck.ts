@@ -69,10 +69,22 @@ export function checkDashTrails() {
   const long = { ...hero, moves: new Uint16Array(40).fill(DASH), health: new Uint16Array(40).fill(100),
     pos: Float32Array.from({ length: 120 }, (_, i) => i % 3 ? 0 : i * 547 / 96), ang: new Float32Array(80), motion: new Float32Array(160) };
   const wide = new THREE.Group().rotateX(-Math.PI / 2).add(group);
-  const dash = createDashTrails({ ...replay, sampleCount: 40 }, wide, [{ hero: long, group, model }]);
-  const shape = (wide.children[2] as THREE.Mesh).geometry.attributes;
+  let plasma: THREE.Texture | undefined;
+  const dash = createDashTrails({ ...replay, sampleCount: 40 }, wide, [{ hero: long, group, model }], name => {
+    assert.equal(name, 'particle-beam_plasma_03');
+    return plasma;
+  });
+  const beam = wide.children[2] as THREE.Mesh<THREE.BufferGeometry, THREE.ShaderMaterial>;
   group.position.x = 547;
   dash(64);
+  assert.ok(!beam.visible, 'a missing plasma image does not draw a solid ribbon');
+  plasma = new THREE.Texture();
+  const shape = beam.geometry.attributes;
+  dash(64);
+  assert.ok(beam.visible && beam.material.uniforms.flame.value === plasma);
+  plasma = new THREE.Texture();
+  dash(64);
+  assert.equal(beam.material.uniforms.flame.value, plasma, 'the trail uses a replacement texture after context restoration');
   const middle = Array.from({ length: points }, (_, i) => shape.position.getX(i * 2)), widths = Array.from({ length: points }, (_, i) => shape.look.getX(i * 2 + 1));
   const reach = middle[0] - middle[points - 1];
   assert.ok(reach > 145 && reach < 155, 'it spans a third of a second of movement, less what the boots blow back: ' + reach);

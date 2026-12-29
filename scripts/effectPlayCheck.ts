@@ -113,7 +113,7 @@ async function player(replay: Replay, stream: EffectStream, leaveDuringAdd = fal
     drawn() {
       let quads = 0, lights = 0, corners: number[] = [];
       pass.render({
-        autoClear: true, shadowMap: {}, setRenderTarget() {}, compile() {},
+        autoClear: true, properties: new WeakMap(), shadowMap: {}, setRenderTarget() {}, compile() {},
         render(scene: THREE.Scene) {
           const { geometry, material } = scene.children[0] as THREE.Mesh<THREE.BufferGeometry, THREE.ShaderMaterial | THREE.ShaderMaterial[]>;
           if (!Array.isArray(material)) {
@@ -208,7 +208,8 @@ async function checkAttachedModel(replay: Replay, stream: EffectStream, names: R
       full.update([0, 0, 0], shield.tick[0] - replay.tickRate * 10);
       await settle();
       assert.equal(symbols, 1, 'the full replay inherits the opening textures');
-      assert.equal(getEventListeners(canvas, 'webglcontextrestored').length, 1);
+      assert.equal(getEventListeners(canvas, 'webglcontextlost').length, 1);
+      canvas.dispatchEvent(new Event('webglcontextlost'));
       canvas.dispatchEvent(new Event('webglcontextrestored'));
       full.update([0, 0, 0], shield.tick[0] - replay.tickRate * 9);
       await settle();
@@ -216,6 +217,7 @@ async function checkAttachedModel(replay: Replay, stream: EffectStream, names: R
     } finally {
       full.effects.dispose();
     }
+    assert.equal(getEventListeners(canvas, 'webglcontextlost').length, 0);
     assert.equal(getEventListeners(canvas, 'webglcontextrestored').length, 0);
   } finally {
     globalThis.fetch = fetch;

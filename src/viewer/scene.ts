@@ -255,9 +255,9 @@ export function createView(container: HTMLElement, stage: Stage, replay: Replay,
   const snow = createSnowfall();
   snow.renderOrder = HERO_ORDER + 1;
   world.add(snow);
-  const updateDashTrails = createDashTrails(replay, world, heroes);
   const updateFlashes = createFlashes(replay, heroes, figures.find);
   const effects = replay.effects && createEffects({ ...replay, effects: replay.effects }, { ...stage, world }, heroes, figures.find, requestDraw);
+  const updateDashTrails = createDashTrails(replay, world, heroes, effects?.texture);
 
   const resolution = adaptiveResolution();
   let previousCpu = 0;

@@ -167,12 +167,11 @@ function swing(pose: BonePose, parents: number[], bone: number, place: Place) {
   put(pose, parents, bone, place, true);
 }
 
-/** Bends a limb so its end takes the place of another bone. */
-function reach(pose: BonePose, parents: number[], bone: number, target: number, weight: number) {
+/** Bends a limb so its end reaches the goal in model space. */
+function reach(pose: BonePose, parents: number[], bone: number, weight: number) {
   const middle = parents[bone];
   const top = parents[middle];
   if (!(top >= 0) || weight <= 0) return;
-  goal.read(pose, parents, target);
   upper.read(pose, parents, top);
   lower.read(pose, parents, middle);
   tip.read(pose, parents, bone);
@@ -212,6 +211,47 @@ function reach(pose: BonePose, parents: number[], bone: number, target: number, 
   tip.read(pose, parents, bone);
   tip.rotation.set(goal.rotation);
   put(pose, parents, bone, tip, true);
+}
+
+/** Height above the floor needed by the boot vertices in this bone's local space. */
+function clearance(vertices: number[], rotation: Float32Array) {
+  const [x, y, z, w] = rotation;
+  const a = 2 * (x * y + z * w), b = 1 - 2 * (x * x + z * z), c = 2 * (y * z - x * w);
+  let low = 0;
+  for (let i = 0; i < vertices.length; i += 3) low = Math.min(low, a * vertices[i] + b * vertices[i + 1] + c * vertices[i + 2]);
+  return -low;
+}
+
+/** Blending a slide into a stride can swing the foot below both clips' ankle targets. */
+export function footPlacement({ bones, parents }: ClipLibrary, soles: Map<string, number[]>) {
+  const feet = ['L', 'R'].flatMap(side => {
+    const ankle = bones.indexOf('ankle_' + side), ball = bones.indexOf('ball_' + side);
+    const heel = soles.get(bones[ankle]), toe = soles.get(bones[ball]);
+    if (!heel || !toe || parents[ball] !== ankle || bones[parents[ankle]] !== 'leg_lower_' + side) return [];
+    return [{ ankle, ball, target: bones.indexOf('leg_' + side + '_IKTARGET'), heel, toe }];
+  });
+  return (pose: BonePose) => {
+    for (const { ankle, ball, target, heel, toe } of feet) {
+      tip.read(pose, parents, ankle);
+      frame.read(pose, parents, ball);
+      const depth = Math.max(clearance(heel, tip.rotation) * tip.scale - tip.position[1],
+        clearance(toe, frame.rotation) * frame.scale - frame.position[1]);
+      if (depth <= 0) continue;
+      goal.read(pose, parents, target < 0 ? ankle : target);
+      // A target from another part of the stride must not drag the foot farther sideways than it sank.
+      const dx = goal.position[0] - tip.position[0], dz = goal.position[2] - tip.position[2];
+      const weight = Math.min(1, depth / Math.max(0.15, Math.hypot(dx, dz)));
+      goal.position[0] = tip.position[0] + dx * weight;
+      goal.position[2] = tip.position[2] + dz * weight;
+      mixRotation(goal.rotation, 0, tip.rotation, 0, goal.rotation, 0, weight);
+      for (let k = 0; k < 3; k++) local[k] = pose.position[ball * 3 + k] * tip.scale;
+      spin(local, goal.rotation, 0, local);
+      turn(frame.rotation, 0, goal.rotation, 0, pose.rotation, ball * 4);
+      goal.position[1] = Math.max(clearance(heel, goal.rotation) * tip.scale,
+        clearance(toe, frame.rotation) * frame.scale - local[1]);
+      reach(pose, parents, ankle, 1);
+    }
+  };
 }
 
 const masks: Float32Array[] = [];
@@ -270,11 +310,9 @@ export function taskRunner(library: ClipLibrary, current?: BonePose) {
       if (type === CACHE_WRITE) continue;
       if (type === FOLLOW || type === TWO_BONE_IK) {
         if (!pose) continue;
-        if (type === TWO_BONE_IK) reach(pose, parents, task.bone, task.target, weight);
-        else {
-          goal.read(pose, parents, task.target);
-          put(pose, parents, task.bone, goal, !task.translationOnly);
-        }
+        goal.read(pose, parents, task.target);
+        if (type === TWO_BONE_IK) reach(pose, parents, task.bone, weight);
+        else put(pose, parents, task.bone, goal, !task.translationOnly);
         continue;
       }
       const other = poses[task.b];

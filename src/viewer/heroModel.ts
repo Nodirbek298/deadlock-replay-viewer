@@ -23,7 +23,7 @@ import { mergeMoves } from '../animation/clips.ts';
 import { readLibrary } from '../animation/library.ts';
 import type { ClipLibrary } from '../animation/library.ts';
 import type { HeroPose } from '../replay/timeline.ts';
-import { MANTLE, ON_GROUND, ZIPLINE } from '../replay/types.ts';
+import { grounded } from '../animation/locomotion.ts';
 import type { HeroTrack, Replay } from '../replay/types.ts';
 
 const TRANSMISSION = 'KHR_materials_diffuse_transmission';
@@ -274,9 +274,7 @@ for (let i = 0; i < points.count; i++) {
 contact.setAttribute('color', opacity);
 contact.rotateX(-Math.PI / 2);
 
-export function grounded(flags: number) {
-  return !!(flags & ON_GROUND) && !(flags & (ZIPLINE | MANTLE));
-}
+export { grounded };
 
 const SETTLED = 5;
 
@@ -472,8 +470,8 @@ async function createBody(
       equipment(pose);
       const dead = Number.isFinite(pose.sinceDeath);
       if (!dead) fall?.rise();
-      const slide = dead ? 0 : animate(pose, scale).slide;
-      collide?.(slide, distant);
+      const floor = dead ? 0 : animate(pose, scale).floor;
+      collide?.(floor, distant);
       contacts(pose);
     },
   };

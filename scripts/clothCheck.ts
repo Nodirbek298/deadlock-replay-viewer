@@ -128,8 +128,8 @@ export function checkCloth(gltf: GLTF) {
   const animate = heroAnimator(scene, animations, hero, 1 / 32);
   const landing = Array.from({ length: 73 }, (_, i) => 1410 + i / 4);
   for (const tick of [4, 8, 12, 1340, 1346, 1347, 1348, 1349, 1350, 1351, 1352, 1353, 1354, 1355, 1356, 1384, ...landing, 1350]) {
-    const { slide } = animate({ sample: tick / 2, seconds: tick / 64, pitch: 0, turn: 0, sinceShot: Infinity,
+    const { floor } = animate({ sample: tick / 2, seconds: tick / 64, pitch: 0, turn: 0, sinceShot: Infinity,
       sinceCast: Infinity, sinceDeath: Infinity, ability: '' }, 1.6);
-    checkFrame(`zipline transition at tick ${tick}`, slide, tick < 1410 ? 2 : 3.5);
+    checkFrame(`zipline transition at tick ${tick}`, floor, tick < 1410 ? 2 : 3.5);
   }
 }

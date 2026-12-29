@@ -107,7 +107,7 @@ function scoreboardTick({ connection = [] }: HeroTrack, tick: number) {
 }
 
 /** The top bar, kill feed and followed hero's panel, drawn into `root`. */
-export function createHud(root: HTMLElement, replay: Replay, onSelect: (hero: number) => void,
+export function createHud(root: HTMLElement, minimap: HTMLCanvasElement, replay: Replay, onSelect: (hero: number) => void,
   onSpectate: (action: SpectatorAction) => void, requestDraw: () => void) {
   const state = {} as HeroState;
   const { heroes, tickRate, ticksPerSample, sampleCount } = replay;
@@ -470,7 +470,7 @@ export function createHud(root: HTMLElement, replay: Replay, onSelect: (hero: nu
   panel.append(watching, controls, stats, abilities, timers, district);
   root.replaceChildren(top, feed, panel, incoming);
   const reserved: DOMRect[] = [];
-  const panels = [top, watching, header, effects];
+  const panels = [top, watching, incoming, effects, bar, barText, stats, minimap];
   const resize = new ResizeObserver(() => {
     reserved.length = 0;
     for (const part of panels) {

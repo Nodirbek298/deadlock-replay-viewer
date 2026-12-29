@@ -378,7 +378,6 @@ export function createDamageOverlay(replay: Replay, ctx: CanvasRenderingContext2
   const setFont = (weight: number) => {
     if (weight !== set) ctx.font = `${set = weight} ${FONT_SIZE}px ${FONT}`;
   };
-  const widthOf = (value: string, size: number) => ctx.measureText(value).width * size / FONT_SIZE;
 
   function text(value: string, x: number, y: number, size: number, weight: number, color: string, opacity: number) {
     const scale = size / FONT_SIZE;
@@ -401,13 +400,27 @@ export function createDamageOverlay(replay: Replay, ctx: CanvasRenderingContext2
     let row = y;
     let box;
     while ((box = clash(row))) row = box.top - half - 1;
-    if (row !== y && (!rising || row < half)) {
+    if (row !== y && (!rising || row < half || y - row > 2 * size)) {
       let below = y;
       while ((box = clash(below))) below = box.bottom + half + 1;
       if (row < half || (below + half <= height && below - y < y - row)) row = below;
     }
-    labels.push({ left, right, top: row - half, bottom: row + half });
     return row;
+  }
+
+  function place(x: number, y: number, reach: number, size: number, extra = 0, rising = true) {
+    const half = size / 2;
+    x = clamp(x, reach, Math.max(reach, width - reach - extra));
+    y = clamp(y, half, height - half);
+    let row = freeRow(x - reach, x + reach + extra, y, size, rising);
+    // A tall damage report above the minimap can leave no room in this column.
+    const step = (2 * reach + extra + 1) * (x < width / 2 ? 1 : -1);
+    while (row + half > height && x + step >= reach && x + step + reach + extra <= width) {
+      x += step;
+      row = freeRow(x - reach, x + reach + extra, y, size, rising);
+    }
+    labels.push({ left: x - reach, right: x + reach + extra, top: row - half, bottom: row + half });
+    return { x, y: row };
   }
 
   /** Draws a number that pops up at `screen`, rises, drifts and fades. */
@@ -428,11 +441,16 @@ export function createDamageOverlay(replay: Replay, ctx: CanvasRenderingContext2
       x += x + shift < size || x + shift + size > width ? -shift : shift;
     }
     setFont(style.weight ?? 400);
-    const half = Math.max(size, widthOf(value, size)) / 2 + 1;
+    const metrics = ctx.measureText(value);
+    const reach = Math.max(FONT_SIZE / 2, metrics.width / 2, metrics.actualBoundingBoxLeft, metrics.actualBoundingBoxRight);
+    const half = reach * size / FONT_SIZE + Math.max(1, size / 12) + 1;
     const extra = icon?.naturalWidth ? 3 + size * 1.4 : 0;
-    y = freeRow(x - half, x + half + extra, y, extra ? size * 1.4 : size);
+    const tall = extra ? size * 1.4 : size;
+    if (Math.max(screen.x, x + half + extra) < 0 || Math.min(screen.x, x - half) > width) return;
+    if (Math.max(screen.y, y + tall / 2) < 0 || Math.min(screen.y, y - tall / 2) > height) return;
+    ({ x, y } = place(x, y, half, tall, extra));
     text(value, x, y, size, style.weight ?? 400, `rgb(${channel(0)} ${channel(1)} ${channel(2)})`, fade);
-    if (icon?.naturalWidth) ctx.drawImage(icon, x + widthOf(value, size) / 2 + 3, y - size * 0.7, size * 1.4, size * 1.4);
+    if (icon?.naturalWidth) ctx.drawImage(icon, x + metrics.width * size / FONT_SIZE / 2 + 3, y - size * 0.7, size * 1.4, size * 1.4);
   }
 
   function tintSoul(image: HTMLImageElement) {
@@ -457,9 +475,8 @@ export function createDamageOverlay(replay: Replay, ctx: CanvasRenderingContext2
     setFont(700);
     const icon = soul && soul.naturalWidth ? greenSoul ??= tintSoul(soul) : undefined;
     const beside = icon ? 38 * unit : 0;
-    const half = (widthOf(value, size) + beside) / 2;
-    const x = clamp(screen.x, half, Math.max(half, width - half));
-    const y = freeRow(x - half, x + half, clamp(screen.y, size, Math.max(size, height - size)), size, false);
+    const half = (ctx.measureText(value).width * size / FONT_SIZE + beside) / 2;
+    const { x, y } = place(screen.x, clamp(screen.y, size, Math.max(size, height - size)), half, size, 0, false);
     text(value, x + beside / 2, y, size, 700, SOUL_COLOR, opacity);
     if (!icon) return;
     const tall = 36 * unit;

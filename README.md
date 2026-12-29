@@ -22,7 +22,8 @@ Large replays can start while the viewer reads the rest of the file. You can see
 | Input | Action |
 | --- | --- |
 | Click a portrait | Follow that hero |
-| Hover, focus or tap an item | Inspect its components, bonuses and most recent purchase or sale. Quick Buy shows the remaining price after components and the next items in the queue. |
+| Hover, focus or tap an item | Inspect base stats, passive and active effects, components and the latest purchase or sale. Quick Buy shows the remaining price and queued items. |
+| Scroll over an item, swipe inside its card or use ↑ / ↓ or Page Up / Page Down with the item focused | Read longer cards without seeking |
 | `Esc` with an item card open | Close the card and keep following the hero |
 | `[` / `]`, `T` | Previous / next teammate, switch team |
 | `C`, `Esc` | Shoulder or orbit camera, whole map |
@@ -32,6 +33,8 @@ Large replays can start while the viewer reads the rest of the file. You can see
 | `Space`, `←` / `→`, `,` / `.` | Play or pause, seek 5 seconds, step one tick |
 | `I` / `O`, `L` | Set loop start / end, clear the loop |
 | `M`, `H` | Expand the map, hide the HUD |
+
+Item stats and base cooldowns come from the bundled game version. The timer beside the purchase shows the cooldown left at the current replay tick. Item summaries describe when an effect can trigger.
 
 The bar above a charged ability shows available uses in off-white and refill progress in green. The number inside the ability shows its separate cooldown. Until the replay establishes the capacity, a badge shows the current count.
 
@@ -57,6 +60,8 @@ npm run export-assets -- --game path/to/Deadlock --cli path/to/Source2Viewer-CLI
 ```
 
 Add `--only map|solid|light|sight|heroes|moves|clips|ragdolls|cameras|units|icons|status|abilities|fonts|effects|particles`, `--hero <hero id>` or `--unit <name>` to export part of it. The full export takes about an hour and needs 5 GiB of disk space and 8 GiB of memory.
+
+The icons export also writes `public/game/itemEffects.json`. It pairs the tooltip properties in `abilities.vdata` with short explanations in `scripts/itemNotes.json`. Review the explanations when item mechanics change. Values in braces use the corresponding property at export time.
 
 ### Particle effects
 

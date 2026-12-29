@@ -9,8 +9,10 @@ import { HERO_NAMES } from '../src/replay/heroNames.ts';
 import unitIcons from '../src/replay/unitIcons.json' with { type: 'json' };
 import assets from '../src/viewer/iconAssets.json' with { type: 'json' };
 import { abilityImage, damageImage, hasPicture, heroImage, unitImages } from '../src/viewer/icons.ts';
+import type { ItemEffect } from '../src/viewer/itemCard.ts';
 import { killDescription, labelFor, sourceLabel, transactionLabel } from '../src/viewer/labels.ts';
 import { investmentFill, shopItem } from '../src/viewer/shop.ts';
+import { itemEffects } from './itemEffects.mjs';
 
 export function checkReplayIcons(replay: Replay) {
   if (replay.matchId !== '149213230' && replay.matchId !== '147726071') return;
@@ -72,6 +74,43 @@ function checkShop(items: string[]) {
   assert.equal(investmentFill(Array(5).fill('upgrade_endurance'), 'vitality'), 34.5);
 }
 
+function checkItemEffects(items: string[], catalog: Record<string, ItemEffect[]>) {
+  assert.deepEqual(Object.keys(catalog).sort(), [...items].sort());
+  for (const [item, rows] of Object.entries(catalog)) {
+    assert.ok(rows.length && rows.filter(row => row.cooldown).length <= 1, item);
+    for (const { kind, text, stats, cooldown } of rows) {
+      assert.ok(['Innate', 'Passive', 'Active'].includes(kind), item);
+      assert.ok(stats.length || text || cooldown, item);
+      assert.doesNotMatch(text ?? '', /[{}<>]|undefined|NaN|\dmm\b/, item);
+      for (const [amount, label] of stats) {
+        assert.match(amount, /^[+-]?\d/, item);
+        assert.ok(label && !/[{}<>]|undefined|NaN|\dmm\b/.test(amount + label), item);
+      }
+    }
+  }
+  const [base, passive] = catalog.upgrade_pristine_emblem;
+  assert.deepEqual(base.stats, [['+60%', 'Bullet Velocity'], ['+8%', 'Weapon Damage'], ['+7', 'Spirit Power']]);
+  assert.match(passive.text!, /above 50% health/);
+  assert.deepEqual(passive.stats, [['+25%', 'Weapon Damage']]);
+  assert.ok(catalog.upgrade_magic_reach[0].stats.some(([, label]) => label === 'Imbued Ability Range'));
+  assert.equal(catalog.upgrade_grit[1].cooldown, 60);
+  assert.match(catalog.upgrade_restorative_locket[1].text!, /32m /);
+  const sample = {
+    m_mapAbilityProperties: {
+      AbilityCooldown: { m_strValue: 20 }, StunDuration: { m_strValue: '0.5' },
+      Speed: { m_strValue: '-0.7m', m_strLocTokenOverride: '#Move' },
+    },
+    m_vecTooltipSectionInfo: [{ m_eAbilitySectionType: 'EArea_Active', m_vecSectionAttributes: [{
+      m_vecImportantAbilityProperties: [{ m_strImportantProperty: 'StatusEffectStun', m_strStatusEffectValue: 'StunDuration' }],
+      m_vecAbilityProperties: ['Speed', 'Missing', 'AbilityCooldown'],
+    }] }],
+  };
+  const strings = new Map([['move_label', 'Move Speed'], ['move_postfix', ' m'], ['move_prefix', '{s:sign}'],
+    ['stunduration_label', 'Stun Duration'], ['stunduration_postfix', 's']]);
+  assert.deepEqual(itemEffects(sample, strings), [{ kind: 'Active', cooldown: 20, text: undefined,
+    stats: [['0.5s', 'Stun Duration'], ['-0.7m/s', 'Move Speed']] }]);
+}
+
 export async function checkIcons() {
   const data = (file: string) => JSON.parse(readFileSync('public/game/' + file + '.json', 'utf8'));
   const heroes: Record<string, { abilities: string[] }> = data('heroes');
@@ -90,6 +129,7 @@ export async function checkIcons() {
   const items = Object.keys(labels).filter(key => key.startsWith('upgrade_'));
   checkNames(labels);
   checkShop(items);
+  checkItemEffects(items, data('itemEffects'));
   const files = new Set(readdirSync('public/game/icons', { recursive: true, encoding: 'utf8' })
     .map(path => path.replaceAll('\\', '/')).filter(path => path.endsWith('.webp')));
   const paths = new Set([...Object.values(assets), ...Object.values(unitIcons), ...[...files].filter(p => p.startsWith('hud/')).map(p => p.slice(0, -5))]);

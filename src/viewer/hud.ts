@@ -14,7 +14,7 @@ import { write } from './frames.ts';
 import { abilityImage, damageImage, hasPicture, heroImage, hudImage, mapImage } from './icons.ts';
 import { effectLabel, killDescription, labelFor, labelsReady, sourceLabel, transactionLabel } from './labels.ts';
 import { teamColor } from './scene.ts';
-import { createItemCard } from './itemCard.ts';
+import { createItemCard, type ItemEffect } from './itemCard.ts';
 import { heroPower, investmentFill, levelProgress, quickbuyStatus } from './shop.ts';
 import { blowsTo, formatSouls, hurtFor, isLowHealth, recentLoss, soulCounts, soulsShown } from './vitals.ts';
 
@@ -31,6 +31,7 @@ const json = <T>(url: string, fallback: T): Promise<T> =>
     .then((response) => (response.ok ? response.json() : fallback))
     .catch(() => fallback);
 const heroInfo = json<Record<string, HeroInfo>>('game/heroes.json', {});
+const itemEffects = json<Record<string, ItemEffect[]>>('game/itemEffects.json', {});
 const BOOST = abilityId('citadel_ability_zipline_boost');
 
 const TEAM_NAMES = ['Hidden King', 'Archmother'];
@@ -461,7 +462,7 @@ export function createHud(root: HTMLElement, replay: Replay, onSelect: (hero: nu
     return { at, row, time };
   });
   stats.append(readouts, bar, resources, inventory, queue);
-  const itemCard = createItemCard(stats, replay);
+  const itemCard = createItemCard(stats, replay, itemEffects);
   panel.append(watching, controls, stats, abilities, timers, district);
   root.replaceChildren(top, feed, panel, incoming);
 

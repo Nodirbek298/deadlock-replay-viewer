@@ -104,6 +104,17 @@ export function checkTasks() {
   assert.ok(place(library, held, 'hand_R').rotation.angleTo(goal.rotation) < 1e-2);
   assert.ok(Math.abs(place(library, held, 'arm_lower_R').position.distanceTo(goal.position) - 0.4) < 2e-3, 'without stretching');
 
+  const folded = testLibrary([['fold', 1, false, { leg_lower_L: [[0, 1], [[0, 0, Math.PI - 0.1], [0, 0, Math.PI + 0.1]]] }]],
+    ['pelvis', 'leg_upper_L', 'leg_lower_L', 'ankle_L', 'prop']);
+  folded.rest.position.set([0.4, 0, 0, 0.4, 0, 0], 6);
+  new THREE.Quaternion().setFromEuler(new THREE.Euler(0, 0, 0.1)).toArray(folded.rest.rotation, 8);
+  const solve = taskRunner(folded);
+  for (const phase of [0, 0.5, 1, 0]) {
+    const leg = solve({ count: 2, tasks: [task({ type: SAMPLE, phase }), task({ type: TWO_BONE_IK, bone: 3, target: 4 })] });
+    near(place(folded, leg, 'ankle_L').position, 0.3, 0.4, 0, 'the foot reaches its target through a fold');
+    assert.ok(place(folded, leg, 'leg_lower_L').position.y < 0.4, 'the knee stays on the same side of the leg');
+  }
+
   const [clips, bones, masks] = recipeSizes(15)!;
   const table = testLibrary([
     ['weapon_run_n', 1, false, { spine_1: [[0, 0.5, 1], [[0, 0, 0], [0, 0, 1], [0, 0, 0]]] }],

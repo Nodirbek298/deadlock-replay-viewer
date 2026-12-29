@@ -168,7 +168,7 @@ function swing(pose: BonePose, parents: number[], bone: number, place: Place) {
 }
 
 /** Bends a limb so its end reaches the goal in model space. */
-function reach(pose: BonePose, parents: number[], bone: number, weight: number) {
+function reach(pose: BonePose, { parents, rest }: ClipLibrary, bone: number, weight: number) {
   const middle = parents[bone];
   const top = parents[middle];
   if (!(top >= 0) || weight <= 0) return;
@@ -192,7 +192,16 @@ function reach(pose: BonePose, parents: number[], bone: number, weight: number) 
   // Around the joint's own hinge, from the upper part towards the lower one.
   const x = to[1] * from[2] - to[2] * from[1], y = to[2] * from[0] - to[0] * from[2], z = to[0] * from[1] - to[1] * from[0];
   const size = Math.hypot(x, y, z);
-  if (size > 1e-6) {
+  const i = middle * 4;
+  const bend = Math.sign(rest.rotation[i + 2] * rest.rotation[i + 3]);
+  const along = pose.position[middle * 3] * upper.scale * pose.position[bone * 3] * lower.scale;
+  // A fully folded limb loses its bend direction. For a Z hinge, take it from the bind pose.
+  if (bend && along > 0.99999 * thigh * shin && Math.abs(pose.rotation[i]) + Math.abs(pose.rotation[i + 1]) < 1e-4) {
+    pose.rotation[i] = pose.rotation[i + 1] = 0;
+    pose.rotation[i + 2] = bend * Math.cos(wanted / 2);
+    pose.rotation[i + 3] = Math.sin(wanted / 2);
+    tip.read(pose, parents, bone);
+  } else if (size > 1e-6) {
     const half = (wanted - bent) / 2;
     const sine = Math.sin(half) / size;
     arc[0] = x * sine;
@@ -214,7 +223,8 @@ function reach(pose: BonePose, parents: number[], bone: number, weight: number) 
 }
 
 /** Retain a grip across a change of clips only when both recorded poses hold the same part of the weapon. */
-export function weaponBlend({ bones, parents }: ClipLibrary) {
+export function weaponBlend(library: ClipLibrary) {
+  const { bones, parents } = library;
   const weapon = bones.indexOf('weapon');
   const hands = ['R', 'L'].flatMap(side => {
     const hand = bones.indexOf('hand_' + side), grip = bones.indexOf('weaponHand_' + side);
@@ -250,7 +260,7 @@ export function weaponBlend({ bones, parents }: ClipLibrary) {
       goal.read(a, parents, grip);
       for (let k = 0; k < 3; k++) goal.position[k] += link.offset[k];
       goal.rotation.set(tip.rotation);
-      reach(a, parents, hand, 1);
+      reach(a, library, hand, 1);
       // Only the primary grip can move the weapon if the arm is too short.
       if (anchored) continue;
       anchored = true;
@@ -274,7 +284,8 @@ function clearance(vertices: number[], rotation: Float32Array) {
 export type FootHeight = (x: number, z: number) => number;
 
 /** Blending a slide into a stride can swing the foot below both clips' ankle targets. */
-export function footPlacement({ bones, parents }: ClipLibrary, soles: Map<string, number[]>) {
+export function footPlacement(library: ClipLibrary, soles: Map<string, number[]>) {
+  const { bones, parents } = library;
   const feet = ['L', 'R'].flatMap(side => {
     const ankle = bones.indexOf('ankle_' + side), ball = bones.indexOf('ball_' + side);
     const heel = soles.get(bones[ankle]), toe = soles.get(bones[ball]);
@@ -303,7 +314,7 @@ export function footPlacement({ bones, parents }: ClipLibrary, soles: Map<string
       turn(frame.rotation, 0, goal.rotation, 0, pose.rotation, ball * 4);
       goal.position[1] = Math.max(rear + clearance(heel, goal.rotation) * tip.scale,
         front + clearance(toe, frame.rotation) * frame.scale - local[1]);
-      reach(pose, parents, ankle, 1);
+      reach(pose, library, ankle, 1);
     }
   };
 }
@@ -365,7 +376,7 @@ export function taskRunner(library: ClipLibrary, current?: BonePose) {
       if (type === FOLLOW || type === TWO_BONE_IK) {
         if (!pose) continue;
         goal.read(pose, parents, task.target);
-        if (type === TWO_BONE_IK) reach(pose, parents, task.bone, weight);
+        if (type === TWO_BONE_IK) reach(pose, library, task.bone, weight);
         else put(pose, parents, task.bone, goal, !task.translationOnly);
         continue;
       }

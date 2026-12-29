@@ -185,7 +185,15 @@ async function checkJumps(replay: Replay, stream: EffectStream) {
     heroes[hero].group.position.fromArray(at);
     heroes[hero].group.add(object.add(joint));
     heroes[hero].model = { object };
+    update(at, tick);
+    const arrived = drawn().corners;
     const posed = jump();
+    assert.deepEqual(arrived, posed, effects[stream.ids[stream.effect[i]]] + ' on model arrival while paused');
+    object.visible = false;
+    update(at, tick - 1);
+    object.visible = true;
+    update(at, tick);
+    assert.deepEqual(drawn().corners, posed, effects[stream.ids[stream.effect[i]]] + ' on a single step after the model arrived');
     object.visible = false;
     const after = jump();
     playing.dispose();

@@ -8,6 +8,45 @@ export function updateOrbit(controls: OrbitControls) {
   controls.enableDamping = true;
 }
 
+// When frames keep arriving slower than SLOW_FRAME ms, well after the CPU finished its part, the GPU
+// is behind and the resolution drops a step; after a run of frames faster than FAST_FRAME it rises.
+const MIN_PIXEL_RATIO = 1;
+const PIXEL_RATIO_STEP = 0.15;
+const SLOW_FRAME = 24;
+const FAST_FRAME = 18;
+const GPU_BEHIND = 6;
+const SLOW_RUN = 30;
+const FAST_RUN = 180;
+// Longer gaps are a hidden tab or a pause, not a slow frame.
+const STALLED = 250;
+
+export function adaptiveResolution() {
+  let lastFrame = -Infinity;
+  let slowFrames = 0;
+  let fastFrames = 0;
+  return (playing: boolean, ratio: number, best: number, started: number, cpu: number) => {
+    if (!playing) {
+      lastFrame = -Infinity;
+      slowFrames = fastFrames = 0;
+      return best;
+    }
+    const gap = started - lastFrame;
+    lastFrame = started;
+    if (gap > STALLED) return ratio;
+    slowFrames = gap > SLOW_FRAME && gap - cpu > GPU_BEHIND ? slowFrames + 1 : 0;
+    fastFrames = gap < FAST_FRAME ? fastFrames + 1 : 0;
+    if (slowFrames >= SLOW_RUN && ratio > MIN_PIXEL_RATIO) {
+      slowFrames = 0;
+      return Math.max(MIN_PIXEL_RATIO, ratio - PIXEL_RATIO_STEP);
+    }
+    if (fastFrames >= FAST_RUN && ratio < best) {
+      fastFrames = 0;
+      return Math.min(best, ratio + PIXEL_RATIO_STEP);
+    }
+    return ratio;
+  };
+}
+
 let resumed = 0;
 
 /** Lets the page draw and answer in the middle of long work, once that has taken half a frame since it last did. */

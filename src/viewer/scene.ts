@@ -18,7 +18,7 @@ import type { Opening } from './figures.ts';
 import { createProps } from './props.ts';
 import { labelFor } from './labels.ts';
 import { mapSeconds, veilOpening } from './mapMaterials.ts';
-import { updateOrbit } from './frames.ts';
+import { adaptiveResolution, updateOrbit } from './frames.ts';
 import { createDashTrails } from './dashTrails.ts';
 import { createEffects } from './effects.ts';
 import { createFlashes } from './damageFlash.ts';
@@ -43,17 +43,6 @@ const FOLLOW_DISTANCE = 1800;
 // Of the map's env_cubemap_fog. Its haze by height starts above the roofs.
 const SHOULDER_HAZE: [number, number] = [1000, 27000];
 const LABEL_HEIGHT = 240;
-// When frames keep arriving slower than SLOW_FRAME ms, well after the CPU finished its part, the GPU
-// is behind and the resolution drops a step; after a run of frames faster than FAST_FRAME it rises.
-const MIN_PIXEL_RATIO = 1;
-const PIXEL_RATIO_STEP = 0.15;
-const SLOW_FRAME = 24;
-const FAST_FRAME = 18;
-const GPU_BEHIND = 6;
-const SLOW_RUN = 30;
-const FAST_RUN = 180;
-// Longer gaps are a hidden tab or a pause, not a slow frame.
-const STALLED = 250;
 // Larger than life so heroes stay readable from the overview camera.
 const HERO_SCALE = 1.6;
 const CAST_SECONDS = 2;
@@ -269,31 +258,8 @@ export function createView(container: HTMLElement, stage: Stage, replay: Replay,
   const updateFlashes = createFlashes(replay, heroes, figures.find);
   const effects = replay.effects && createEffects({ ...replay, effects: replay.effects }, { ...stage, world }, heroes, figures.find, requestDraw);
 
-  let lastFrame = 0;
-  let slowFrames = 0;
-  let fastFrames = 0;
-  const setResolution = (ratio: number) => {
-    renderer.setPixelRatio(ratio);
-    composer.setPixelRatio(ratio);
-    composer.setSize(container.clientWidth, container.clientHeight);
-  };
-  const adaptResolution = (started: number) => {
-    const gap = started - lastFrame;
-    lastFrame = started;
-    if (gap > STALLED) return;
-    const cpu = performance.now() - started;
-    slowFrames = gap > SLOW_FRAME && gap - cpu > GPU_BEHIND ? slowFrames + 1 : 0;
-    fastFrames = gap < FAST_FRAME ? fastFrames + 1 : 0;
-    const ratio = renderer.getPixelRatio();
-    const best = Math.min(devicePixelRatio, MAX_PIXEL_RATIO);
-    if (slowFrames >= SLOW_RUN && ratio > MIN_PIXEL_RATIO) {
-      setResolution(Math.max(MIN_PIXEL_RATIO, ratio - PIXEL_RATIO_STEP));
-      slowFrames = 0;
-    } else if (fastFrames >= FAST_RUN && ratio < best) {
-      setResolution(Math.min(best, ratio + PIXEL_RATIO_STEP));
-      fastFrames = 0;
-    }
-  };
+  const resolution = adaptiveResolution();
+  let previousCpu = 0;
 
   const fit = () => {
     const { clientWidth, clientHeight } = container;
@@ -522,9 +488,15 @@ export function createView(container: HTMLElement, stage: Stage, replay: Replay,
     },
 
     update(tick: number, playing: boolean, advancing: boolean) {
-      const best = Math.min(devicePixelRatio, MAX_PIXEL_RATIO);
-      if (!playing && renderer.getPixelRatio() !== best) setResolution(best);
       const started = performance.now();
+      const ratio = renderer.getPixelRatio();
+      const next = resolution(playing, ratio, Math.min(devicePixelRatio, MAX_PIXEL_RATIO), started, previousCpu);
+      // Resizing clears the canvas, so do it before drawing this frame.
+      if (next !== ratio) {
+        renderer.setPixelRatio(next);
+        composer.setPixelRatio(next);
+        composer.setSize(container.clientWidth, container.clientHeight);
+      }
       const seconds = tick / replay.tickRate;
       const close = followed >= 0 && shoulder;
       for (const entry of heroes) {
@@ -667,8 +639,7 @@ export function createView(container: HTMLElement, stage: Stage, replay: Replay,
       effects?.update(tick, frustum, followed < 0 ? undefined : heroes[followed].hero.team, advancing);
       composer.render();
       labelRenderer.render(labels, camera);
-      if (playing) adaptResolution(started);
-      else lastFrame = slowFrames = fastFrames = 0;
+      previousCpu = performance.now() - started;
     },
 
     setOverlays(visible: boolean) {

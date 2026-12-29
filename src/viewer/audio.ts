@@ -180,13 +180,13 @@ export function createReplayAudio() {
   let master: GainNode;
   let volume = 0;
   const clips = new Map<Sound, AudioBuffer>();
-  const playing = new Set<AudioBufferSourceNode>();
+  const playing = new Map<AudioBufferSourceNode, number>();
   const next = new Map<Sound | 'nearbyMove', { until: number; priority: number }>();
   let lastTick: number | undefined;
   let lastHero = -1;
 
   function reset() {
-    for (const source of playing) source.stop();
+    for (const source of playing.keys()) source.stop();
     playing.clear();
     next.clear();
     lastTick = undefined;
@@ -231,7 +231,22 @@ export function createReplayAudio() {
       const gate = cue.spatial && sound !== 'nearby' && sound !== 'pulse' ? 'nearbyMove' : sound;
       const previous = next.get(gate);
       if (previous && now < previous.until && previous.priority >= cue.priority) continue;
-      if (playing.size >= (cue.spatial ? 8 : 12)) continue;
+      if (cue.spatial && playing.size >= 8) continue;
+      if (playing.size >= 12) {
+        // Only trade a fading tail for a new cue, never cut through an attack.
+        let tail: AudioBufferSourceNode | undefined;
+        let progress = 0.5;
+        for (const [source, start] of playing) {
+          const played = (now - start) * source.playbackRate.value / source.buffer!.duration;
+          if (played > progress) {
+            progress = played;
+            tail = source;
+          }
+        }
+        if (!tail) continue;
+        tail.stop();
+        playing.delete(tail);
+      }
       const gap = cue.priority ? (sound === 'soul' ? 0.065 : 0.048) : interval[sound];
       next.set(gate, { until: now + gap, priority: cue.priority });
       if (!clips.has(sound)) clips.set(sound, synthesize(context, sound));
@@ -244,7 +259,7 @@ export function createReplayAudio() {
       stereo.pan.value = cue.pan;
       source.connect(level).connect(stereo).connect(master);
       source.onended = () => playing.delete(source);
-      playing.add(source);
+      playing.set(source, now);
       source.start();
     }
   }

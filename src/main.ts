@@ -656,7 +656,7 @@ function frame(now: number) {
   playButton.classList.toggle('playing', playback.willPlay);
   const press = playback.willPlay ? 'Pause' : 'Play';
   if (playButton.ariaLabel !== press) playButton.ariaLabel = press;
-  view.update(tick, playback.playing);
+  view.update(tick, playback.playing, playback.playing && tick > from);
   if (recording) recording.update(playback, from, rate, volume.valueAsNumber / 100, audioStart.valueAsNumber);
   else if (volume.valueAsNumber) audio.update(playback, selected, from, view.listener);
   if (!document.body.hasAttribute('data-clean')) {

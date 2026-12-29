@@ -521,7 +521,7 @@ export function createView(container: HTMLElement, stage: Stage, replay: Replay,
       return { x, y: -z, z: y, rightX: m[0], rightY: -m[2] };
     },
 
-    update(tick: number, playing: boolean) {
+    update(tick: number, playing: boolean, advancing: boolean) {
       const best = Math.min(devicePixelRatio, MAX_PIXEL_RATIO);
       if (!playing && renderer.getPixelRatio() !== best) setResolution(best);
       const started = performance.now();
@@ -593,7 +593,7 @@ export function createView(container: HTMLElement, stage: Stage, replay: Replay,
         if (model) {
           model.object.visible = drawn;
           const distance = sight.subVectors(position, camera.position).length();
-          const still = close && index !== followed && timeline.state.health > 0 && canWait(distance, tick - entry.moved);
+          const still = close && index !== followed && timeline.state.health > 0 && canWait(distance, tick - entry.moved, advancing);
           model.object.matrixWorldAutoUpdate = !still;
           if (!still) entry.moved = drawn ? tick : NaN;
           if (drawn && !still && index !== posed) model.animate(timeline.pose, index !== followed && distance > clothRange * scale);
@@ -641,7 +641,7 @@ export function createView(container: HTMLElement, stage: Stage, replay: Replay,
         label.position.copy(group.position).setZ(group.position.z + LABEL_HEIGHT * scale);
       });
       updateUnitPlates(tick, close && overlays ? camera : null, frustum, pixels, wallDistance, followed);
-      figures.update(tick, frustum, camera.position, wallDistance, stage.sees, close && overlays);
+      figures.update(tick, frustum, camera.position, wallDistance, stage.sees, close && overlays, advancing);
       props.update(tick);
       updateFlashes(tick, close ? followed : -1);
 

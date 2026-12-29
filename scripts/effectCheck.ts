@@ -205,6 +205,23 @@ export function checkEffects() {
   checkHeight(60 - 10 / Math.PI);
   for (let i = 0; i < 32; i++) apple.step(STEP);
   checkHeight(60);
+  const barrage = start(compileEffect(name => systems[name], 'particles/npc/tier2boss/tier2boss_barrage_explosion_ground.vpcf', known)!);
+  barrage.setPoint(0, 420, -170, 60);
+  barrage.setPoint(1, 240, 360, 0);
+  barrage.settle();
+  barrage.step(STEP);
+  const marks = barrage.children.find(child => child.system.path.endsWith('_ground_trace.vpcf'))!;
+  assert.equal(marks.count, 20);
+  assert.deepEqual([...marks.points.slice(POINT_SIZE, POINT_SIZE + 3)], [240, 360, 160]);
+  assert.equal(barrage.points[POINT_SIZE + 2], 0, 'remapping a child point leaves the parent alone');
+  let previous = -1;
+  for (let i = 0; i < marks.count * ROW; i += ROW) {
+    const radius = Math.hypot(marks.now[i] - 420, marks.now[i + 1] + 170);
+    assert.ok(radius > previous && radius <= 240.001, 'Walker scorch marks spread out inside the blast');
+    assert.equal(marks.now[i + 2], 3, 'each mark lands just above the ground');
+    previous = radius;
+  }
+  assert.ok(previous > 220);
   const trail = start(compileEffect((name) => systems[name], 'particles/generic/spirit_orb_ambient_trail_dark.vpcf', known)!);
   trail.setPoint(1, 1, 1, 1);
   for (let i = 0; i < 20; i++) {

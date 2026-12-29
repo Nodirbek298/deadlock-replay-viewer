@@ -241,10 +241,10 @@ export function createUnitPlates(replay: Replay, labels: THREE.Object3D, teamCol
   }
 
   return (tick: number, camera: THREE.PerspectiveCamera | null, frustum: THREE.Frustum, pixels: number,
-    walls: ReturnType<typeof createWalls> | null, followed: number) => {
+    walls: ReturnType<typeof createWalls> | null, followed: number, advancing: boolean) => {
     for (const plate of shown.values()) {
       plate.label.visible = false;
-      if (followed !== watched) plate.seenAt = Infinity;
+      if (!advancing || followed !== watched) plate.seenAt = Infinity;
     }
     watched = followed;
     if (camera) {

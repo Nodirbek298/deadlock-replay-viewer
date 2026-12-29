@@ -591,7 +591,7 @@ checkDelayedHits();
 checkEffects();
 checkBodies();
 checkLifetime();
-checkAudio();
+await checkAudio();
 await checkRecording();
 checkUltimate();
 await checkIcons();

@@ -1,11 +1,57 @@
 import assert from 'node:assert/strict';
 import type { Entity } from '@deademx/deadlock';
 import { movementSound, recordShieldContact, trooperMeleeSound } from '../src/replay/soundEvents.ts';
+import { Playback } from '../src/replay/playback.ts';
 import { replayFixture } from './replayFixture.ts';
 import type { ShieldContact, TrooperMeleeSound } from '../src/replay/types.ts';
-import { replaySounds } from '../src/viewer/audio.ts';
+import { createReplayAudio, replaySounds } from '../src/viewer/audio.ts';
 
-export function checkAudio() {
+async function checkLoopStart() {
+  const shot = (tick: number) => ({ tick, hero: 0, x: 0, y: 0, z: 0, pitch: 0, yaw: 0, team: 0 });
+  const player = new Playback(replayFixture({ sampleCount: 20, shots: [shot(1), shot(2), shot(5)] }));
+  const listener = { x: 0, y: 0, z: 0, rightX: 1, rightY: 0 };
+  const { AudioContext, document } = globalThis;
+  const heard: number[] = [];
+  let now = 0;
+  const connect = (node: unknown) => node;
+  class Context {
+    state = 'running';
+    sampleRate = 8000;
+    get currentTime() { return now / 1000; }
+    createBuffer(_: number, length: number) { return { getChannelData: () => new Float32Array(length) }; }
+    createGain() { return { gain: { setTargetAtTime() {} }, connect }; }
+    createDynamicsCompressor() { return { threshold: {}, ratio: {}, connect }; }
+    createStereoPanner() { return { pan: {}, connect }; }
+    createBufferSource() { return { playbackRate: {}, start: () => heard.push(player.tick), stop() {}, connect }; }
+  }
+  try {
+    Object.assign(globalThis, { AudioContext: Context, document: { hidden: false } });
+    const audio = createReplayAudio();
+    await audio.setVolume(0.25);
+    const frame = (step: number) => {
+      const from = player.tick;
+      now += step * 1000 / player.replay.tickRate;
+      player.advance(now, 1);
+      audio.update(player, 0, from, listener);
+    };
+    player.seek(1);
+    player.markIn();
+    player.seek(6);
+    player.markOut();
+    frame(0);
+    assert.equal(heard.length, 0, 'marking the loop while paused is silent');
+    player.toggle();
+    for (const step of [0, 0, 1, 3, 1]) frame(step);
+    assert.deepEqual(heard, [1, 5, 1], 'play the first shot once on entry and again after a nearby shot across the loop boundary');
+    assert.equal(replaySounds(player.replay, 0, 4, 1, listener, player).get('shot')?.rate,
+      replaySounds(player.replay, 0, 0, 1, listener).get('shot')?.rate, 'equal cues in a single wrap favor the new pass');
+  } finally {
+    Object.assign(globalThis, { AudioContext, document });
+  }
+}
+
+export async function checkAudio() {
+  await checkLoopStart();
   const listener = { x: 0, y: 0, z: 100, rightX: 0, rightY: -1 };
   const muzzle = { x: 0, y: 0, z: 100, pitch: 0, yaw: 0, team: 0 };
   const swings: TrooperMeleeSound[] = [];

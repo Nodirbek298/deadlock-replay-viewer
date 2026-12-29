@@ -36,9 +36,9 @@ export function replaySounds(replay: Replay, selected: number, from: number, tic
   let cues = new Map<Sound, Cue>();
   if (loop?.wraps && loop.loopStart !== undefined && loop.loopEnd !== undefined) {
     // The out point is exclusive. Even at high speed each cue competes only once per frame.
-    if (loop.wraps > 1 || tick >= from) tick = loop.loopEnd - 1;
-    else cues = replaySounds(replay, selected, from, loop.loopEnd - 1, listener);
-    from = loop.loopStart - 1;
+    if (loop.wraps > 1 || tick >= from) from = loop.loopStart - 1;
+    else cues = replaySounds(replay, selected, loop.loopStart - 1, tick, listener);
+    tick = loop.loopEnd - 1;
   }
   function add(sound: Sound, gain: number, rate: number, priority = 0, pan?: number) {
     if (!(gain > 0)) return;
@@ -183,13 +183,9 @@ export function createReplayAudio() {
   let lastTick: number | undefined;
   let lastHero = -1;
 
-  function stopVoices() {
+  function reset() {
     for (const source of playing) source.stop();
     playing.clear();
-  }
-
-  function reset() {
-    stopVoices();
     next.clear();
     lastTick = undefined;
   }
@@ -222,9 +218,9 @@ export function createReplayAudio() {
       return;
     }
     if (!wraps && tick === lastTick && selected === lastHero) return;
-    if (lastTick !== undefined && (lastTick !== from || selected !== lastHero)) reset();
-    if (wraps) stopVoices();
-    else if (tick < from) return reset();
+    if (!wraps && tick < from) return reset();
+    if (wraps || (lastTick !== undefined && (lastTick !== from || selected !== lastHero))) reset();
+    if (!wraps && lastTick === undefined && from === player.loopStart && player.loopEnd !== undefined) from--;
     lastTick = tick;
     lastHero = selected;
     if (!wraps && Math.floor(tick) <= Math.floor(from)) return;

@@ -159,15 +159,22 @@ export function createFigures(replay: Replay, parent: THREE.Object3D, rehearse: 
   const waiting = [...kinds.values()].sort((a, b) => Number(!!b.nearby) - Number(!!a.nearby) || a.from - b.from);
   const ask = ({ name, nearby }: Kind) => load(figureUrl(name), nearby ? RANK.nearby : RANK.later);
   let rushing = 0;
-  const hurry = (kind: Kind) => {
-    kind.missed = true;
-    load(figureUrl(kind.name), RANK.now);
-    const i = waiting.indexOf(kind);
-    if (i > 0) waiting.unshift(...waiting.splice(i, 1));
+  const missed = new Map<Kind, number>();
+  const hurry = () => {
+    const first: Kind[] = [];
+    for (const [kind] of [...missed].sort((a, b) => a[1] - b[1])) {
+      kind.missed = true;
+      load(figureUrl(kind.name), RANK.now);
+      const i = waiting.indexOf(kind);
+      if (i >= 0) first.push(...waiting.splice(i, 1));
+    }
+    missed.clear();
+    waiting.unshift(...first);
     // Those that go by first appearance may all be held up by downloads that come last.
-    if (i < 0 || rushing === LOADED_AT_ONCE) return;
-    rushing++;
-    fetchKinds(true).finally(() => rushing--);
+    while (waiting[0]?.missed && rushing < LOADED_AT_ONCE) {
+      rushing++;
+      fetchKinds(true).finally(() => rushing--);
+    }
   };
   let settle = () => {};
   /** Once all that is in sight at the opening can be drawn. */
@@ -272,7 +279,9 @@ export function createFigures(replay: Replay, parent: THREE.Object3D, rehearse: 
         } else if (kind && !kit && !kind.missed) {
           actor.place(last);
           seen.set(position.set(at.x, at.y, at.z), REACH).applyMatrix4(parent.matrixWorld);
-          if (frustum.intersectsSphere(seen) && sees(seen)) hurry(kind);
+          if (frustum.intersectsSphere(seen) && sees(seen)) {
+            missed.set(kind, Math.min(missed.get(kind) ?? Infinity, seen.center.distanceToSquared(eye)));
+          }
         }
         let copy = shown.get(actor);
         if (copy && (!visible || copy.kind !== kind)) {
@@ -318,6 +327,7 @@ export function createFigures(replay: Replay, parent: THREE.Object3D, rehearse: 
         if (handle !== undefined) inView.set(handle, actor);
         mark(actor, copy);
       }
+      if (missed.size) hurry();
       bars.flush();
     },
   };

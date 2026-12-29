@@ -179,9 +179,10 @@ async function checkLoading() {
     return new Response('no model');
   };
   try {
-    const figures = ['start', ...Array.from({ length: 12 }, (_, i) => `behind${i}`), 'ahead'].map((model, i): Figure => ({
+    const distances = new Map([['farther', 2500], ['ahead', 1000], ['nearest', 150]]);
+    const figures = ['start', ...Array.from({ length: 12 }, (_, i) => `behind${i}`), ...distances.keys()].map((model, i): Figure => ({
       looks: [{ tick: i ? 100 : 0, model, skin: 0, scale: 1, mask: 1, invulnerable: false }], until: 9999, poses: new Uint32Array(), width: 1,
-      path: Float32Array.of(0, model === 'ahead' ? 1000 : -5000, 0, 0, 0),
+      path: Float32Array.of(0, distances.get(model) ?? -5000, 0, 0, 0),
     }));
     const replay = { heroes: [], units: [], objectives: [], figures, tickRate: 64, unitStride: 1, ticksPerSample: 1, sampleCount: 9999 } as unknown as Replay;
     const units = createFigures(replay, new THREE.Group(), async () => {}, () => {});
@@ -192,6 +193,7 @@ async function checkLoading() {
       await wait(16);
     }
     assert.ok(asked.includes('ahead') && asked.length < 10, `loaded ${asked} while playing`);
+    assert.deepEqual(asked.filter(name => distances.has(name)), ['nearest', 'ahead', 'farther'], 'visible models load nearest first');
     await wait(600);
     assert.equal(new Set(asked).size, figures.length, 'the rest comes as soon as the match is paused');
   } finally {

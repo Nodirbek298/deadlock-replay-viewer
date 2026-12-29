@@ -11,7 +11,7 @@ import type { Replay } from '../src/replay/types.ts';
 import { createEffectDraw } from '../src/viewer/effectDraw.ts';
 import type { Material } from '../src/viewer/effectDraw.ts';
 import attachments from '../src/viewer/effectAttachments.json' with { type: 'json' };
-import { AT, compileEffect, Compiler, POINT_SIZE, ROW, STEP, System, systemsOf } from '../src/viewer/effectSim.ts';
+import { AT, compileEffect, Compiler, duration, POINT_SIZE, ROW, STEP, System, systemsOf, tail } from '../src/viewer/effectSim.ts';
 import type { CompiledSystem, Sheet, SystemData } from '../src/viewer/effectSim.ts';
 
 const FX = 'public/game/fx';
@@ -489,6 +489,37 @@ export function checkEffects() {
     assert.ok(draw.quads > 0 && draw.batches <= 3, `${path} draws ${draw.quads} quads in ${draw.batches} batches`);
     for (const part of systemsOf(system)) for (const name of draw.texturesOf(part)) assert.ok(asked.add(name));
   }
+  for (const copy of [true, false]) {
+    const impact = compileEffect(name => name === 'parent' ? {
+      nInitialParticles: 3, flConstantLifespan: 0.5, op: [{ class: 'Decay' }], child: [{ ref: 'fragments' }],
+    } : {
+      flConstantLifespan: 0.25, op: [{ class: 'Decay' }],
+      emit: [{ class: 'InstantaneousEmitter', nParticlesToEmit: 2, flInitFromKilledParentParticles: 1 }],
+      init: copy ? [0, 2].map(nAttributeToCopy => ({ class: 'InitFromParentKilled', nAttributeToCopy })) : [{ class: 'CreateFromParentParticles' }],
+    }, 'parent')!;
+    assert.equal(duration(impact), 0.75);
+    assert.equal(tail(impact), 0.75);
+    const source = start(impact), [fragments] = source.children;
+    source.step(STEP);
+    source.step(STEP);
+    assert.equal(fragments.count, 0, 'a burst waits for the parent particle to expire');
+    for (let k = 0; k < 3; k++) source.now.set([10 + k, 0, 0, 5 + k, 0, 0], k * ROW);
+    source.kill(0);
+    source.kill(2 * ROW);
+    source.step(STEP);
+    assert.equal(source.now[0], 11);
+    assert.equal(fragments.count, 4);
+    for (const [k, x] of [10, 10, 12, 12].entries()) {
+      assert.equal(fragments.now[k * ROW], x, 'each burst keeps its own origin through compaction');
+      assert.equal(fragments.now[k * ROW + 3], copy ? x - 5 : x);
+    }
+    source.step(STEP);
+    assert.equal(fragments.count, 4, 'each death triggers only once');
+    source.end(true);
+    source.step(STEP);
+    assert.equal(fragments.count, 0, 'cutting the effect clears it without a new burst');
+  }
+
   const repelled = start(compileEffect(() => ({
     nInitialParticles: 3, op: [{ class: 'BasicMovement' }],
     force: [{ class: 'IntraParticleForce', flRepulsionMinDistance: 0, flRepulsionMaxDistance: 20, flRepulsionMaxStrength: 400 }],

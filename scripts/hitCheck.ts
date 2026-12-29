@@ -72,7 +72,10 @@ export function checkHits() {
   const ctx = {
     canvas: { clientWidth: 800, clientHeight: 600 }, clearRect() { angles.length = overlay.length = 0; places.clear(); },
     arc(_x: number, _y: number, _r: number, a: number, b: number) { angles.push(Math.round((a + b) * 90 / Math.PI)); },
-    measureText(text: string) { return { width: text.length * 6 }; },
+    measureText(text: string) {
+      const width = text.length * 6;
+      return { width, actualBoundingBoxLeft: width / 2 + 3, actualBoundingBoxRight: width / 2 };
+    },
     save() {}, restore() { origin = { x: 0, y: 0 }; zoom = 1; },
     translate(x: number, y: number) { origin = { x, y }; }, scale(x: number) { zoom = x; },
     fillText(this: CanvasRenderingContext2D, text: string, x: number, y: number) {
@@ -204,6 +207,28 @@ export function checkHits() {
       }
     }
   }
+
+  const edges = createDamageOverlay({ ...replay, hits: [], unitHits: [
+    { ...strike, x: -399, type: 'spirit', damage: 155, emphasized: true },
+    { ...strike, x: 399, damage: 133, emphasized: true },
+    { ...strike, x: 900, damage: 11 },
+    { ...strike, x: 0, y: 251, type: 'spirit', damage: 65 },
+  ] }, ctx, world, camera, () => '#fff');
+  const report = [{ left: 700, right: 800, top: 100, bottom: 320 }];
+  for (const tick of [14, 1, 14]) {
+    edges(tick, 0, 64, report);
+    if (tick === 1) assert.deepEqual(overlay, []);
+    else {
+      assert.ok(places.get('155')!.x >= 0.6 * textSize + 1, 'keep the first digit of a hit at the left edge');
+      assert.ok(places.get('133')!.x <= 800 - textSize / 2, 'keep the last digit even when the number drifts off screen');
+      assert.ok(places.get('133')!.y > 320, 'move to the closer edge of the damage report');
+      assert.ok(places.get('65')!.y >= 4.5, 'keep a rising hit at the upper edge');
+      assert.ok(!places.has('11'), 'do not pin distant offscreen hits to the edge');
+    }
+  }
+
+  edges(14, 0, 64, [...report, { left: 700, right: 800, top: 320, bottom: 600 }, { left: 0, right: 800, top: 0, bottom: 100 }]);
+  assert.ok(places.get('133')!.x < 700 && places.get('133')!.y < 600, 'move beside a full column of panels');
 
   const strip = [{ left: 400, right: 600, top: 0, bottom: 310 }];
   draw(15, 0, 64, strip);
@@ -351,8 +376,11 @@ export function checkHits() {
   class Portrait { naturalWidth = 32; }
   Object.assign(globalThis, { Image: Portrait });
   try {
-    ctx.drawImage = () => { drawTargets.push(0); };
+    ctx.drawImage = (_icon, x, _y, width: number = 0) => { drawTargets.push(x + width); };
     const trap = { ...neutral, damage: 20, target: { ...camp, kind: 'Slide Trap' as const, states: [] } };
+    const atEdge = createDamageOverlay({ ...replay, hits: [], unitHits: [{ ...trap, x: 399 }] }, ctx, world, camera, () => '#fff');
+    atEdge(3, 0, 64);
+    assert.ok(drawTargets[0] <= 800, 'keep the icon beside the damage inside the screen');
     const drawTrap = createDamageOverlay({ ...replay, hits: [], unitHits: [trap] }, ctx, world, camera, () => '#fff');
     for (const tick of [3, 67, 2, 3]) {
       drawTargets.length = 0;

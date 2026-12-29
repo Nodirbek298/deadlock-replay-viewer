@@ -288,7 +288,7 @@ async function start(replay: Replay, opening: Opening, endTick?: number) {
   selected = -1;
   document.body.dataset.camera = 'orbit';
   fights = findFights(replay);
-  drawHud = createHud(hud, replay, select, spectate, requestDraw);
+  drawHud = createHud(hud, minimap, replay, select, spectate, requestDraw);
   setZoom(0);
   const opened = view = createView(viewport, openStage(), replay, fights, select, requestDraw, setZoom, opening);
   view.setShoulder(shoulder);
@@ -333,7 +333,7 @@ async function extend(replay: Replay) {
   next.show(look);
   view = next;
   fights = found;
-  drawHud = createHud(hud, replay, select, spectate, requestDraw);
+  drawHud = createHud(hud, minimap, replay, select, spectate, requestDraw);
   drawMinimap = map;
   setPlayback(new Playback(replay));
 }

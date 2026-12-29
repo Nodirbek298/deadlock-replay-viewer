@@ -2,7 +2,7 @@
 
 The HUD follows Deadlock's own Panorama files, in `panorama/layout` and `panorama/styles` of `pak01_dir.vpk`. Sizes are in Panorama pixels, on a screen 1080 pixels high. In the CSS one such pixel is `var(--p)`. "Frame" means the value was measured on a frame of the game's replay at 1600×900, because the style sheet scales or moves the panel at run time.
 
-Colours used throughout, from `citadel_base_styles.css`: Amber `#D4860B`, Sapphire `#4D75C3`, off-white `#FFEFD7`, off-black `#10130D`, soul green `#99FFD6`. Fonts are Valve Oracle, Valve Pulp and, in the damage report, Radiance from `panorama/fonts`.
+Colours used throughout, from `citadel_base_styles.css`: Amber `#D4860B`, Sapphire `#4D75C3`, off-white `#FFEFD7`, off-black `#10130D`, soul green `#99FFD6`. The viewer bundles Valve Oracle, Valve Pulp and Radiance from `panorama/fonts`. The level uses Retail Text Demo or Noto Sans where available, with Radiance as the bundled fallback.
 
 The game blends its HUD in linear light and a browser does not, so a faint light shape looks fainter here at the same opacity. Where that shows, the opacity is raised to match the frames.
 
@@ -70,6 +70,8 @@ The game blends its HUD in linear light and a browser does not, so a faint light
 | Minimap objectives | `hud_minimap` `.map_button.boss` | From frame | Team | Moved outwards by `m_MiniMapOffsets` in `generic_data.vdata`: side lanes' guards 500 units, Shrines 400, Patron 1000 |
 | Minimap shops | `hud_minimap` | From frame | Soul green | Where heroes can buy, moved by the same list |
 | View cone | `hud_minimap` `.client_cone_fov` | 65% of the map | `#9DFFDC` at 40% for the game's 15% (frame) | Under the streets, from the followed hero |
+
+In replay 149213230 at 1600×900, follow Shiv at ticks 1037, 2125 and 5152, then rewind to 1037. The level should change from 0 to 1 and back, with a soft shadow inside the jar. Check that the ability-point count stays centred beneath the middle two abilities, the soul icon has a dark edge against the bright floor at 5152 and the balance goes from 600 to 46 and back. On a narrow screen the item slots should remain clear of both counts.
 
 ## Around the crosshair
 

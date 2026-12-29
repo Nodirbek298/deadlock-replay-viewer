@@ -69,6 +69,25 @@ export function castRoom(x: number, width: number) {
   return [width / 2 + offset - 4, width / 2 - offset - 4];
 }
 
+/** The shoulder plate grows upward on narrow screens. Its name and cast stop shrinking at 9px. */
+export function heroPlateBox(x: number, y: number, scale: number, width: number, compact: boolean, name: number, fit: number, cast: number) {
+  const font = compact ? Math.max(scale, 9 / 13) : scale;
+  const half = name / 2 * (compact ? Math.max(scale, 9 / (13 * fit)) : scale);
+  let left = x - Math.max(50 * scale, half), right = x + Math.max(46 * scale, half);
+  let rise = 40 * scale + (name ? 20 * font : 0);
+  if (cast) {
+    const size = compact ? Math.max(scale, 9 / 11) : scale;
+    const length = cast * size;
+    const start = x < 0 || x > width ? x - length / 2 : THREE.MathUtils.clamp(x - length / 2, 4, width - 4 - length);
+    left = Math.min(left, start);
+    right = Math.max(right, start + length);
+    rise = 46 * scale + 18 * font + 16 * size;
+  }
+  // A hurt plate tilts by up to three degrees around its origin.
+  const pad = Math.max(rise, x - left, right - x) * 0.053 + 1;
+  return { left: left - pad, right: right + pad, top: y - rise - pad, bottom: y - 17 * scale + pad };
+}
+
 export function plateOpacity(distance: number, range = RANGE) {
   return THREE.MathUtils.clamp((range + FADE - distance) / FADE, 0, 1);
 }

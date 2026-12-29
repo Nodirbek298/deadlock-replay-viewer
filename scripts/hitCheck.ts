@@ -284,11 +284,17 @@ export function checkHits() {
     protect(tick, 1, 64);
     assert.deepEqual(overlay, [], 'the game shows no numbers for healing or shields on oneself');
   }
+  for (const tick of [2, 4, 1, 4]) {
+    protect(tick, -1, 64);
+    assert.deepEqual(overlay, tick === 1 ? [] : [tick === 2 ? '33' : '38'], 'orbit sums only shield hits already seen');
+  }
   const partial = createDamageOverlay({ ...replay, heroes: [replay.heroes[0], actor(1, 0)],
     absorptions: [{ ...shield, damage: hit.damage, amount: 7.9 }, { ...shield, attacker: -1, amount: 50 }] },
     ctx, world, camera, () => '#fff');
   partial(2, 0, 64);
   assert.deepEqual(overlay, ['27', 'hit'], 'one number for the damage and the whole points a shield took of it');
+  partial(2, -1, 64);
+  assert.deepEqual(overlay, ['27'], 'orbit shows the same total without counting nonhero sources or duplicating health loss');
 
   const victim = actor(1, 0);
   victim.view = Float32Array.of(0, 0, 64, 0, 90, 64);

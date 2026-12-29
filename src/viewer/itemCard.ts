@@ -1,0 +1,140 @@
+import { formatClock } from '../replay/sample.ts';
+import { lastAtOrBefore } from '../replay/timeline.ts';
+import type { ItemTransaction, Replay } from '../replay/types.ts';
+import { write } from './frames.ts';
+import { abilityImage, hudImage } from './icons.ts';
+import { labelFor, transactionLabel } from './labels.ts';
+import { itemDetails, shopItem } from './shop.ts';
+
+const ROMAN = ['', 'I', 'II', 'III', 'IV', 'V'];
+const amount = new Intl.NumberFormat('en-US').format;
+
+export function createItemCard(parent: HTMLElement, replay: Replay) {
+  const card = document.createElement('aside');
+  card.className = card.id = 'item-card';
+  card.setAttribute('role', 'tooltip');
+  card.hidden = true;
+  parent.append(card);
+
+  const footer = document.createElement('footer');
+  const receipt = document.createElement('span');
+  const time = document.createElement('b');
+  footer.append(receipt, time);
+  let target: HTMLElement | undefined;
+  let history: ItemTransaction[] = [];
+  let tick = 0;
+  let items: string[] = [];
+  let balance: number | undefined;
+  let queue: string[] | undefined;
+  let details: ReturnType<typeof itemDetails>;
+  let orders: ItemTransaction[] = [];
+
+  function hide() {
+    if (!target) return false;
+    target.removeAttribute('aria-describedby');
+    target = undefined;
+    card.hidden = true;
+    return true;
+  }
+
+  function refresh() {
+    if (!target) return;
+    if (!target.isConnected) return hide();
+    if (target.parentElement?.classList.contains('queue')) {
+      const { price } = details ?? {};
+      const status = target.parentElement.dataset.status;
+      write(receipt, price === undefined ? 'Quick Buy' : 'Quick Buy · ' + amount(price));
+      write(time, status === 'full' ? 'Inventory full' : status === 'locked' ? 'Slot locked'
+        : balance === undefined || price === undefined ? '' : balance >= price ? 'Ready' : amount(balance) + ' held · ' + amount(price - balance) + ' short');
+      return;
+    }
+    const order = lastAtOrBefore(history, tick);
+    write(receipt, order ? transactionLabel(order, false) + ' · ' + formatClock(replay.clock[Math.floor(order.tick / replay.ticksPerSample)]) : 'Equipped');
+    write(time, target.dataset.cooldown && !order?.sell ? target.dataset.cooldown + 's left' : '');
+  }
+
+  function show(tile: HTMLElement) {
+    hide();
+    target = tile;
+    const item = tile.dataset.item!;
+    const queued = tile.parentElement?.classList.contains('queue');
+    details = itemDetails(item, queued ? items : undefined);
+    history = queued ? [] : orders.filter(order => order.item === item);
+    card.className = 'item-card ' + (details?.kind ?? '');
+    const header = document.createElement('header');
+    const heading = document.createElement('div');
+    const title = document.createElement('strong');
+    title.textContent = labelFor(item);
+    heading.append(title);
+    if (details) {
+      const subtitle = document.createElement('small');
+      subtitle.textContent = details.kind + ' · Tier ' + ROMAN[details.tier];
+      heading.append(subtitle);
+    }
+    header.append(abilityImage(item, ''), heading);
+    if (details?.total) {
+      const price = document.createElement('b');
+      price.append(hudImage('soul'), amount(details.total));
+      price.setAttribute('aria-label', amount(details.total) + ' souls');
+      header.append(price);
+    }
+    card.replaceChildren(header);
+    const bonuses = [];
+    if (details?.weapon) bonuses.push('+' + details.weapon + '% Weapon Damage');
+    if (details?.spirit) bonuses.push('+' + details.spirit + ' Spirit Power');
+    if (bonuses.length) {
+      const stats = document.createElement('div');
+      stats.textContent = bonuses.join(' · ');
+      card.append(stats);
+    }
+    for (const part of details?.components ?? []) {
+      const row = document.createElement('div');
+      row.append(abilityImage(part.item, ''), labelFor(part.item));
+      const label = document.createElement('small');
+      label.textContent = queued ? part.owned ? 'Owned' : 'Needed' : 'Component';
+      row.append(label);
+      card.append(row);
+    }
+    card.append(footer);
+    if (queued && queue && queue.length > 1) {
+      const next = document.createElement('div');
+      next.className = 'up-next';
+      next.append('Next');
+      for (const name of queue.slice(1, 8)) next.append(abilityImage(name, labelFor(name)));
+      if (queue.length > 8) next.append('+' + (queue.length - 8));
+      card.append(next);
+    }
+    refresh();
+    card.hidden = false;
+    tile.setAttribute('aria-describedby', card.id);
+  }
+
+  return {
+    hide,
+    tile(tile: HTMLElement, item: string) {
+      const { kind = '', tier = 0 } = shopItem(item) ?? {};
+      tile.className = 'item ' + kind;
+      tile.dataset.item = item;
+      tile.tabIndex = 0;
+      tile.setAttribute('aria-label', labelFor(item));
+      tile.append(abilityImage(item, ''));
+      if (tier) tile.appendChild(document.createElement('small')).textContent = ROMAN[tier];
+      tile.onpointerenter = event => { if (event.pointerType !== 'touch') show(tile); };
+      tile.onpointerleave = () => { if (target === tile && document.activeElement !== tile) hide(); };
+      tile.onfocus = () => show(tile);
+      tile.onblur = () => { if (target === tile) hide(); };
+      tile.onclick = () => { if (target !== tile) show(tile); };
+    },
+    update(at: number, carried: string[], purchases: ItemTransaction[], wanted?: string[], souls?: number) {
+      const changed = items !== carried || queue !== wanted;
+      tick = at;
+      items = carried;
+      orders = purchases;
+      queue = wanted;
+      balance = souls;
+      if (!target) return;
+      if (changed && target.isConnected) show(target);
+      else refresh();
+    },
+  };
+}

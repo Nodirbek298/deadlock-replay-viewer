@@ -20,6 +20,8 @@ export interface ReloadState extends Cooldown {
 
 export interface ChargeState extends Cooldown {
   count: number;
+  /** Known from a full count and any subsequent confirmed grants. */
+  capacity?: number;
 }
 
 export interface UltimateState extends Cooldown {

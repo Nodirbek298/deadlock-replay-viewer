@@ -2167,6 +2167,7 @@ body[data-map] #map-view {
 }
 
 body[data-map] .abilities,
+body[data-map] .item-card,
 body[data-map] .active-effects,
 body[data-map] .district,
 body[data-map] #crosshair {
@@ -2737,15 +2738,15 @@ body[data-map] #hud :is(button, .ability, .item, .timers, .incoming, .boost, .so
 }
 
 :is(.inventory, .queue) .item {
-  --kind: var(--weapon);
   position: relative;
   pointer-events: auto;
   background: #f3e6cf;
   overflow: hidden;
 }
 
-:is(.inventory, .queue) .item.spirit { --kind: var(--spirit); }
-:is(.inventory, .queue) .item.vitality { --kind: var(--vitality); }
+.item, .item-card { --kind: var(--weapon); }
+.item.spirit, .item-card.spirit { --kind: var(--spirit); }
+.item.vitality, .item-card.vitality { --kind: var(--vitality); }
 
 .queue {
   position: absolute;
@@ -2894,27 +2895,111 @@ body[data-map] #hud :is(button, .ability, .item, .timers, .incoming, .boost, .so
   paint-order: stroke fill;
 }
 
-.inventory .item:is(:hover, :focus) {
-  overflow: visible;
+.item:focus-visible, .item[aria-describedby] {
+  outline: 2px solid var(--paper);
+  outline-offset: 1px;
 }
 
-.inventory:has(.item:is(:hover, :focus)) {
-  position: relative;
-}
-
-.inventory .item:is(:hover, :focus)::before {
-  content: attr(aria-label);
-  width: max-content;
-  pointer-events: none;
-  z-index: 1;
+.item-card {
   position: absolute;
-  bottom: calc(100% + 0.25em);
+  bottom: calc(100% + 8px);
   left: 0;
-  padding: 0.4em 0.7em;
-  border-left: 2px solid var(--kind);
-  color: var(--paper);
-  background: #10130df2;
-  font-size: max(12px, 14 * var(--p));
+  z-index: 2;
+  width: min(94vw, 23em);
+  pointer-events: none;
+  background: #151612fa;
+  border-top: 3px solid var(--kind);
+  box-shadow: 0 3px 16px #0009;
+  font-size: clamp(12px, 16 * var(--p), 18px);
+  text-shadow: none;
+}
+
+.item-card > * {
+  display: flex;
+  align-items: center;
+  gap: 0.5em;
+  padding: 0.28em 0.75em;
+}
+
+.item-card img {
+  width: 1.35em;
+  aspect-ratio: 1;
+  object-fit: contain;
+  background: var(--paper);
+  border-radius: 7%;
+}
+
+.item-card header {
+  background: color-mix(in srgb, var(--kind) 14%, transparent);
+  padding-block: 0.65em;
+}
+
+.item-card header > img {
+  width: 3em;
+}
+
+.item-card strong {
+  display: block;
+  font: 700 1.2em/1.1 var(--text-font);
+}
+
+.item-card small {
+  margin-left: auto;
+  font-size: 0.9em;
+  color: var(--kind);
+  text-transform: capitalize;
+}
+
+.item-card b {
+  margin-left: auto;
+  white-space: nowrap;
+  color: var(--shardlight);
+}
+
+.item-card b img {
+  width: 1.25em;
+  background: none;
+  vertical-align: middle;
+  margin-right: 0.2em;
+}
+
+.item-card footer {
+  background: #06070696;
+  padding-block: 0.55em;
+}
+
+.item-card .up-next {
+  gap: 0.35em;
+  color: #dccfb8;
+}
+
+@media (max-width: 549px) {
+  .item-card {
+    position: fixed;
+    top: clamp(76px, 50vh - 200px, 28vh);
+    bottom: auto;
+    left: 50%;
+    translate: -50% 0;
+  }
+}
+
+@media (max-height: 450px) {
+  .item-card {
+    position: fixed;
+    top: max(76px, 9px + 147 * var(--portrait-unit));
+    bottom: auto;
+    left: 8px;
+    translate: none;
+    font-size: 11px;
+  }
+
+  .item-card > :is(div, header, footer) {
+    padding: 0.14em 0.55em;
+  }
+
+  .item-card header > img {
+    width: 2.3em;
+  }
 }
 
 .stamina {
@@ -3144,6 +3229,27 @@ body:has(.ammo.reloading:not([hidden])) #crosshair {
     conic-gradient(var(--shardlight) calc(var(--fill) * 1turn), #514c44 0);
 }
 
+.charges.segments {
+  display: block;
+  top: auto;
+  bottom: calc(100% + max(4px, 10 * var(--p)));
+  left: 0;
+  width: 100%;
+  height: max(6px, 9 * var(--p));
+  aspect-ratio: auto;
+  border: 1px solid var(--ink);
+  border-radius: 2px;
+  background: var(--ink);
+}
+
+.charges.segments::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(to right, var(--paper) var(--full), var(--shardlight) var(--full) var(--fill), #544d44 var(--fill));
+  mask: repeating-linear-gradient(to right, #000 0 calc(var(--step) - 1px), transparent calc(var(--step) - 1px) var(--step));
+}
+
 .ability.locked {
   border-color: color-mix(in srgb, var(--team) 45%, transparent);
   background: #10130d30;
@@ -3264,6 +3370,7 @@ body[data-camera='orbit'] .ammo::after {
   }
 
   #hud {
+    --portrait-unit: min(98vw / 1260, 0.16vh);
     display: grid;
     grid-template-rows: auto minmax(0, 1fr);
     padding-top: 5px;
@@ -3271,7 +3378,7 @@ body[data-camera='orbit'] .ammo::after {
   }
 
   .topbar {
-    --p: min(98vw / 1260, 0.16vh);
+    --p: var(--portrait-unit);
     position: relative;
     left: auto;
     top: 0;
@@ -3366,6 +3473,18 @@ body[data-camera='orbit'] .ammo::after {
 
   .net-worth {
     font-size: 8px;
+  }
+
+  .queue {
+    left: calc(100% + 4px);
+    width: 28px;
+    height: 28px;
+    bottom: 0;
+  }
+
+  .queue .item {
+    width: 100%;
+    height: 100%;
   }
 
   .inventory {

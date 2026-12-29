@@ -22,6 +22,8 @@ Large replays can start while the viewer reads the rest of the file. You can see
 | Input | Action |
 | --- | --- |
 | Click a portrait | Follow that hero |
+| Hover, focus or tap an item | Inspect its components, bonuses and most recent purchase or sale. Quick Buy shows the remaining price after components and the next items in the queue. |
+| `Esc` with an item card open | Close the card and keep following the hero |
 | `[` / `]`, `T` | Previous / next teammate, switch team |
 | `C`, `Esc` | Shoulder or orbit camera, whole map |
 | Drag | Orbit |
@@ -30,6 +32,8 @@ Large replays can start while the viewer reads the rest of the file. You can see
 | `Space`, `←` / `→`, `,` / `.` | Play or pause, seek 5 seconds, step one tick |
 | `I` / `O`, `L` | Set loop start / end, clear the loop |
 | `M`, `H` | Expand the map, hide the HUD |
+
+The bar above a charged ability shows available uses in off-white and refill progress in green. The number inside the ability shows its separate cooldown. Until the replay establishes the capacity, a badge shows the current count.
 
 ## Development
 

@@ -4,7 +4,7 @@ import { crouchEase } from '../src/replay/crouch.ts';
 import { recordChange } from '../src/replay/playerState.ts';
 import { lastAtOrBefore } from '../src/replay/timeline.ts';
 import type { Change, Replay } from '../src/replay/types.ts';
-import { heroPower, itemCost, levelProgress, quickbuyStatus } from '../src/viewer/shop.ts';
+import { heroPower, itemCost, itemDetails, levelProgress, quickbuyStatus } from '../src/viewer/shop.ts';
 
 export function checkPlayerState() {
   const list: Change<number>[] = [];
@@ -21,6 +21,15 @@ export function checkPlayerState() {
 
   assert.deepEqual([[0, 0], [0, 1e9], [99, 1e9]].map(([level, souls]) => levelProgress(level, souls)), [0, 1, 1]);
   const [cheap, dear] = ['upgrade_endurance', 'upgrade_extra_charge'];
+  assert.equal(itemDetails('upgrade_unknown'), undefined);
+  assert.equal(itemDetails('__proto__'), undefined);
+  assert.equal(itemDetails('upgrade_scrooges_ledger')?.price, undefined, 'zero investment does not mean free');
+  assert.deepEqual(itemDetails('upgrade_sharpshooter', ['upgrade_long_range']), {
+    kind: 'weapon', tier: 3, total: 3200, price: 1600, weapon: 10, spirit: undefined,
+    components: [{ item: 'upgrade_long_range', owned: true }, { item: 'upgrade_high_velocity_mag', owned: false }],
+  });
+  assert.equal(itemDetails('upgrade_sharpshooter', ['upgrade_long_range', 'upgrade_high_velocity_mag'])?.price, 800);
+  assert.equal(itemDetails('upgrade_sharpshooter')?.price, 3200, 'equipped cards show full price');
   const price = itemCost(cheap, []);
   const shop = (items: string[], inventorySlots: number, souls: number, queue = [cheap, dear]) =>
     quickbuyStatus(queue, { items, inventorySlots }, souls);
@@ -77,7 +86,9 @@ export function checkPlayerData(replay: Replay) {
     // The recorded items trail a purchase, and several can arrive together.
     const carried = heroes[hero].stats!.findLast(stats => stats.tick < tick - 6)?.items ?? [];
     const together = purchases.slice(0, i).filter(other => other.hero === hero && other.tick > tick - 10).map(other => other.item);
-    assert.equal(-itemCost(item, [...carried, ...together]), delta, `${heroes[hero].hero} buys ${item} at ${tick}`);
+    const owned = [...carried, ...together];
+    assert.equal(itemDetails(item, owned)?.price, itemCost(item, owned));
+    assert.equal(-itemCost(item, owned), delta, `${heroes[hero].hero} buys ${item} at ${tick}`);
   }
   if (first) {
     const shrine = bossKills.find(({ kind }) => kind === 'Shrine')!;
@@ -92,6 +103,13 @@ export function checkPlayerData(replay: Replay) {
     const gone = heroes.find(h => h.connection?.length)!;
     assert.deepEqual(gone.connection, [{ tick: 26410, value: 'lost' }, { tick: 45569, value: 'abandoned' }]);
   } else {
+    const doorman = heroes.find(h => h.heroId === 69)!;
+    const order = lastAtOrBefore(doorman.quickbuy!, 30231)?.value[0];
+    assert.equal(order, 'upgrade_pristine_emblem');
+    assert.deepEqual(itemDetails(order, lastAtOrBefore(doorman.stats!, 30231)!.items), {
+      kind: 'weapon', tier: 2, total: 1600, price: 800, weapon: 8, spirit: 7,
+      components: [{ item: 'upgrade_high_velocity_mag', owned: true }],
+    });
     assert.deepEqual(rejuvenators[1].map(({ value }) => value.count), [1, 2, 3, 2, 1, 0]);
     assert.equal(rejuvenators[1][0].value.until, 74348 + 180 * tickRate, 'the buff lasts three minutes');
     assert.ok(heroes.every(h => !!h.rejuvenated?.length === (h.team === 1)), 'the whole team is rejuvenated');

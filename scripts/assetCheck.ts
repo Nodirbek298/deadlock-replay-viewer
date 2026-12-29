@@ -3,6 +3,7 @@ import { createHash } from 'node:crypto';
 import { readdir, readFile } from 'node:fs/promises';
 
 import { loadAsset } from '../src/viewer/assets.ts';
+import { createTextures } from '../src/viewer/effects.ts';
 import { lightUniforms, loadLight } from '../src/viewer/lighting.ts';
 import { readGlb, splitMap } from './split-map.ts';
 
@@ -122,6 +123,25 @@ export async function checkAssets() {
     ends.get('another')!('bytes');
     ends.get('gun')!('bytes');
     await gun;
+
+    Object.assign(globalThis, { createImageBitmap: async () => ({ width: 4096, height: 4096, close() {} }) });
+    const effects = createTextures({}, {}, () => {});
+    effects.get('visible');
+    effects.foresee('next');
+    assert.equal(await seen(), 'game/fx/textures/visible.webp', 'future effects wait for the current frame');
+    effects.get('next');
+    assert.equal(await seen(), 'game/fx/textures/next.webp', 'seeking ahead promotes the waiting effect');
+    ends.get('game/fx/textures/visible.webp')!('bytes');
+    ends.get('game/fx/textures/next.webp')!('bytes');
+    await settle();
+    const next = effects.get('next');
+    assert.ok(next);
+    for (let i = 0; i < 120; i++) effects.trim();
+    effects.foresee('next');
+    effects.get('visible');
+    effects.trim();
+    assert.equal(effects.get('next'), next, 'a texture needed again soon survives eviction');
+    effects.dispose();
   } finally {
     replace(caches);
     Object.assign(globalThis, { fetch, setTimeout, createImageBitmap });

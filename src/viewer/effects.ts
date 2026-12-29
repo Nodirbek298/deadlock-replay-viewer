@@ -57,7 +57,7 @@ const group = (path: string) => path.split('/').slice(1, path.split('/').length 
 
 const asText = async (bytes: ArrayBuffer) => new Response(new Response(bytes).body!.pipeThrough(new DecompressionStream('gzip'))).text();
 
-function createTextures(sheets: Index['sheets'], materials: Index['materials'], loaded: () => void) {
+export function createTextures(sheets: Index['sheets'], materials: Index['materials'], loaded: () => void) {
   interface Entry { texture?: THREE.Texture; bytes: number; used: number; waits?: boolean }
   const entries = new Map<string, Entry>();
   let frame = 0;
@@ -88,7 +88,8 @@ function createTextures(sheets: Index['sheets'], materials: Index['materials'], 
     sheets, materials,
     /** Fetches one that can wait until it is first drawn. */
     foresee(name: string) {
-      if (!entries.has(name)) add(name, true);
+      const entry = entries.get(name) ?? add(name, true);
+      entry.used = frame;
     },
     get(name: string) {
       const entry = entries.get(name) ?? add(name, false);
@@ -805,7 +806,7 @@ export function createEffects(replay: Replay & { effects: EffectStream }, stage:
     for (let id = after(tick); id < count && stream.tick[id] < tick + AHEAD * tickRate; id++) {
       const kind = kinds[stream.effect[id]];
       if (!kind || !inView(id, stream.tick[id], frustum)) continue;
-      for (const name of texturesOf(kind)) textures!.get(name);
+      for (const name of texturesOf(kind)) textures!.foresee(name);
       if (kind.status) statuses!.foresee(kind.status);
     }
   }

@@ -161,7 +161,8 @@ export function createStatuses(texture: (name: string) => THREE.Texture | undefi
     show(wear: () => StatusUniforms, look: Look, { now, count }: System, id: number, seconds: number) {
       if (!count) return;
       const warp = look.warp ? warpOf(look.warp) : null;
-      const ready = look.images.every(([, name]) => texture(name)) && (!look.warp || warp);
+      let ready = !look.warp || !!warp;
+      for (const [, name] of look.images) if (!texture(name)) ready = false;
       if (!ready) return;
       const body = wear();
       if (worn.get(body)! > id) return;

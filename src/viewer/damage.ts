@@ -328,10 +328,12 @@ export function createDamageOverlay(replay: Replay, ctx: CanvasRenderingContext2
   function unitPoint(hit: UnitHit, tick: number) {
     const { target, handle } = hit;
     if (isTrooper(hit)) {
-      if (!troopers.has(hit)) troopers.set(hit, replay.units.find((unit) => unit.handle === handle && sampleUnit(replay, unit, hit.tick, state)));
+      if (!troopers.has(hit)) troopers.set(hit, replay.units.find((unit) =>
+        unit.handle === handle && (unit.deathTick === hit.tick || sampleUnit(replay, unit, hit.tick, state))));
       const unit = troopers.get(hit);
-      if (!unit || !sampleUnit(replay, unit, tick, state)) return false;
-      screen.set(state.x, state.y, state.z);
+      if (!unit) return false;
+      if (sampleUnit(replay, unit, tick, state)) screen.set(state.x, state.y, state.z);
+      else screen.fromArray(unit.pos, unit.pos.length - 4);
       return true;
     }
     if (unitAt(replay, target!, tick, screen)) return true;

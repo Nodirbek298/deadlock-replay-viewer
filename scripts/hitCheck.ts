@@ -93,6 +93,16 @@ export function checkHits() {
   assert.ok(Math.abs(places.get('28')!.x - 520) < 1, 'souls show over the place they came from');
   draw(20, 0, 64);
   assert.ok(places.get('63')!.y < early.y, 'numbers rise');
+  assert.ok(Math.abs(places.get('63')!.x - early.x) < 4, 'the number stays over the last position when a trooper goes dormant');
+  const moving = { ...battle.units[0], dormantTick: undefined, deathTick: 16, pos: Int16Array.of(0, 0, 0, 0, 80, 0, 0, 0) };
+  const finish = createDamageOverlay({ ...battle, units: [moving], unitHits: [strike, { ...strike, tick: 16, damage: 65 }] },
+    ctx, world, camera, () => '#fff');
+  for (const tick of [16, 2, 20]) {
+    finish(tick, 0, 64);
+    const x = places.get('63')!.x;
+    assert.ok(Math.abs(x - early.x - (tick === 2 ? 20 : 80)) < 4, 'follow the struck trooper through death and rewind');
+    if (tick >= 16) assert.ok(Math.abs(places.get('65')!.x - x) < 6, 'a killing blow belongs over the same trooper');
+  }
   draw(40, 0, 64);
   assert.deepEqual(overlay.filter(text => text !== 'hit'), ['64', '63', '28'], 'every hit has its own number');
   assert.ok(places.get('64')!.y - places.get('63')!.y > 10, 'an earlier number has already risen out of the way');

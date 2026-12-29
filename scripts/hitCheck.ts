@@ -103,6 +103,20 @@ export function checkHits() {
     assert.ok(Math.abs(x - early.x - (tick === 2 ? 20 : 80)) < 4, 'follow the struck trooper through death and rewind');
     if (tick >= 16) assert.ok(Math.abs(places.get('65')!.x - x) < 6, 'a killing blow belongs over the same trooper');
   }
+  const rapid = createDamageOverlay({ ...battle, unitHits: [strike, { ...strike, tick: 4, damage: 21 }, { ...strike, tick: 6, damage: 22 }] },
+    ctx, world, camera, () => '#fff');
+  for (const tick of [9, 2, 9]) {
+    rapid(tick, 0, 64);
+    if (tick === 2) assert.ok(Math.abs(places.get('63')!.y - early.y) < 4);
+    else {
+      assert.ok(places.get('22')!.y - places.get('63')!.y >= 8, 'rapid hits on a trooper stay readable');
+      assert.ok(places.get('21')!.x - places.get('22')!.x > 18, 'successive bullets alternate columns');
+    }
+  }
+  const adjacent = createDamageOverlay({ ...battle, units: [...battle.units, { ...battle.units[0], handle: 10 }],
+    unitHits: [strike, { ...strike, handle: 10, damage: 17 }] }, ctx, world, camera, () => '#fff');
+  adjacent(9, 0, 64);
+  assert.ok(Math.abs(places.get('17')!.y - places.get('63')!.y) >= 8, 'hits on adjacent troopers stay separate at the same screen position');
   draw(40, 0, 64);
   assert.deepEqual(overlay.filter(text => text !== 'hit'), ['64', '63', '28'], 'every hit has its own number');
   assert.ok(places.get('64')!.y - places.get('63')!.y > 10, 'an earlier number has already risen out of the way');

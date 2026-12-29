@@ -165,6 +165,8 @@ interface Playing {
   bodies: (Body | undefined)[];
   /** Next tick to simulate. */
   next: number;
+  target: number;
+  stride: number;
   /** Next change of a control point. */
   row: number;
   bindings: Binding[];
@@ -701,7 +703,7 @@ export function createEffects(replay: Replay & { effects: EffectStream }, stage:
   function start(id: number, kind: Kind): Playing {
     const bodies: (Body | undefined)[] = [];
     const root = new System(kind.system, Math.imul(id + 1, 0x9e3779b1) >>> 0, { world: surroundings, bodies });
-    return { id, kind, root, bodies, next: stream.tick[id], row: stream.first[id], bindings: [], slides: -1, shown: true, current: false, used: frame };
+    return { id, kind, root, bodies, next: stream.tick[id], target: -1, stride: 1, row: stream.first[id], bindings: [], slides: -1, shown: true, current: false, used: frame };
   }
 
   /** Runs an effect up to the start of a tick. Returns false if it ran out of time first. */
@@ -709,7 +711,12 @@ export function createEffects(replay: Replay & { effects: EffectStream }, stage:
     const { root, id } = item;
     const first = stream.tick[id], stop = stops[id];
     const exact = tick - EXACT * tickRate;
-    const stride = Math.max(1, Math.ceil((exact - item.next) / COARSE_STEPS));
+    // A paused seek must take the same steps even if it spans several frames.
+    if (item.target !== tick) {
+      item.target = tick;
+      item.stride = Math.max(1, Math.ceil((exact - item.next) / COARSE_STEPS));
+    }
+    const { stride } = item;
     for (let n = 1; item.next <= tick; n++) {
       if (n % 8 === 0 && performance.now() > deadline) return false;
       const at = item.next;

@@ -94,15 +94,18 @@ async function player(replay: Replay, stream: EffectStream, leaveDuringAdd = fal
       wearer.model = { object: wearer.group, status: () => uniforms };
       return uniforms;
     },
-    update([x, y, z]: number[], tick: number, near = 500, team?: Team) {
+    update([x, y, z]: number[], tick: number, near = 500, team?: Team, budgetChecks = Infinity) {
       camera.position.set(x - near * 0.8, z + near * 0.5, -y + near * 0.33);
       camera.lookAt(x, z + 40, -y);
       camera.updateMatrixWorld();
-      // However long it takes: a frame that runs out of time leaves out what it did not get to.
       const { now } = performance;
-      performance.now = () => 0;
-      effects.update(tick, frustum.setFromProjectionMatrix(matrix.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse)), team);
-      performance.now = now;
+      let checks = 0;
+      performance.now = () => ++checks > budgetChecks ? 1000 : 0;
+      try {
+        effects.update(tick, frustum.setFromProjectionMatrix(matrix.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse)), team);
+      } finally {
+        performance.now = now;
+      }
     },
     /** Quads, models and lights of the last update, and where the quads are. */
     drawn() {
@@ -242,6 +245,32 @@ async function checkPickupSides(replay: Replay, stream: EffectStream, names: Rec
   if (replay.matchId === '149213230' || replay.matchId === '147726071') assert.equal(tested.size, 6);
 }
 
+async function checkCatchUp(replay: Replay, stream: EffectStream, names: Record<string, string>) {
+  if (replay.matchId !== '149213230' && replay.matchId !== '147726071') return;
+  const first = replay.matchId === '149213230';
+  const name = first ? 'abilities/shiv/shiv_rage_buff' : 'modifiers/respawn_credit_buff';
+  const tick = first ? 46013 : 77264;
+  const i = stream.effect.findIndex((kind, j) => names[stream.ids[kind]] === name && stream.tick[j] === (first ? 45313 : 74348));
+  assert.ok(i >= 0);
+  const hero = stream.heroes[stream.anchor[stream.first[i]]];
+  const pos = replay.heroes[hero].pos, at = [...pos.subarray(tick * 3, tick * 3 + 3)];
+  const play = await player(replay, only(stream, i));
+  play.update(at, tick);
+  await settle(20);
+  play.update(at, tick);
+  const before = play.drawn().corners;
+  assert.ok(before.length);
+  for (const checks of [3, 5, 7]) {
+    play.update(at, stream.tick[i] - 1);
+    play.update(at, tick, 500, undefined, checks);
+    assert.equal(play.drawn().quads, 0, 'a partial simulation stays hidden');
+    play.update(at, tick);
+    const after = play.drawn().corners;
+    assert.ok(after.length === before.length && before.every((value, j) => value === after[j]), name + ' after a frame runs out of time');
+  }
+  play.effects.dispose();
+}
+
 /** Every effect of the demo has to draw something, for the viewer draws nothing of its own in its place. */
 export async function checkEffectsPlay(replay: Replay) {
   const { fetch: realFetch, createImageBitmap: realBitmap, OffscreenCanvas: realCanvas } = globalThis;
@@ -258,6 +287,7 @@ export async function checkEffectsPlay(replay: Replay) {
     await checkJumps(replay, stream);
     const { effects: names } = JSON.parse(readFileSync('public/game/fx/index.json', 'utf8')) as { effects: Record<string, string> };
     await checkPickupSides(replay, stream, names);
+    await checkCatchUp(replay, stream, names);
     const all = new Map<number, number[]>();
     stream.effect.forEach((kind, i) => {
       const list = all.get(kind);

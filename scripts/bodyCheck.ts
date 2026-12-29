@@ -63,6 +63,13 @@ function checkStatuses() {
   const body = statusUniforms(), texture = new THREE.Texture();
   const statuses = createStatuses(() => texture, () => {});
   run(32);
+  const credit = statusLook(compile('particles/status_fx/status_fx_respawn_credit.vpcf'))!;
+  const requested: string[] = [];
+  const pending = createStatuses(name => { requested.push(name); return undefined; }, () => {});
+  pending.show(() => body, credit, root, 0, 2);
+  assert.deepEqual(requested, credit.images.map(([, name]) => name), 'request every layer on the first frame');
+  assert.equal(body.statusSize.value.x, 0);
+  pending.dispose();
   statuses.show(() => body, look, root, 5, 2);
   assert.deepEqual(body.statusSize.value.toArray(), [1, 50, 0]);
   assert.deepEqual(body.statusDrift.value.toArray(), [0, 0, 80]);

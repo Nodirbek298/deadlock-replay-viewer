@@ -326,6 +326,7 @@ async function checkDebris() {
 
 export async function checkUnits() {
   assert.ok(canWait(6500, 3, true) && canWait(3000, 1, true), 'distant rigs can share frames during playback');
+  assert.ok(!canWait(6500, 3, true, true) && !canWait(3000, 1, true, true), 'a changed look cannot reuse the old head or body');
   assert.ok(!canWait(6500, 3, false) && !canWait(3000, 1, false), 'pause, scrubbing and single steps must land on the requested tick');
   assert.ok(!canWait(6500, -1, true) && !canWait(500, 1, true));
   checkRecipes();

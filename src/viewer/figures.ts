@@ -70,8 +70,8 @@ const HEAD_FX: Record<string, THREE.Vector3> = {
 };
 const FAR: [distance: number, ticks: number][] = [[6000, 3.5], [2500, 1.9]];
 /** Whether one that last moved some ticks ago can wait: far off, 20 to 35 times a second are enough. */
-export const canWait = (distance: number, passed: number, advancing: boolean) =>
-  advancing && passed >= 0 && passed < (FAR.find(([least]) => distance > least)?.[1] ?? 0);
+export const canWait = (distance: number, passed: number, advancing: boolean, appearanceChanged = false) =>
+  advancing && !appearanceChanged && passed >= 0 && passed < (FAR.find(([least]) => distance > least)?.[1] ?? 0);
 /** Ticks for which the units there are at any time in them are listed together. */
 const SPAN = 1024;
 const UP = new THREE.Vector3(0, 0, 1);
@@ -296,7 +296,7 @@ export function createFigures(replay: Replay, parent: THREE.Object3D, rehearse: 
           parent.add(copy.model.object);
         }
         const { model } = copy;
-        const still = !broken && canWait(seen.center.distanceTo(eye), tick - copy.moved, advancing);
+        const still = !broken && canWait(seen.center.distanceTo(eye), tick - copy.moved, advancing, copy.moved < look.tick);
         model.object.matrixWorldAutoUpdate = !still;
         if (still) {
           if (handle !== undefined) inView.set(handle, actor);

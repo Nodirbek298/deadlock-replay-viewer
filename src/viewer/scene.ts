@@ -565,8 +565,8 @@ export function createView(container: HTMLElement, stage: Stage, replay: Replay,
         if (model) {
           model.object.visible = drawn;
           const distance = sight.subVectors(position, camera.position).length();
-          const still = close && index !== followed && timeline.state.health > 0 && !timeline.appearanceChanged &&
-            canWait(distance, tick - entry.moved, advancing);
+          const still = close && index !== followed && timeline.state.health > 0 &&
+            canWait(distance, tick - entry.moved, advancing, timeline.appearanceChanged);
           model.object.matrixWorldAutoUpdate = !still;
           if (!still) entry.moved = drawn ? tick : NaN;
           if (drawn && !still && index !== posed) model.animate(timeline.pose, index !== followed && distance > clothRange * scale);

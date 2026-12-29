@@ -12,7 +12,7 @@ import {
 import type { PoseTask } from '../src/replay/recipe.ts';
 import type { HeroPose } from '../src/replay/timeline.ts';
 import { ON_GROUND, PARRY } from '../src/replay/types.ts';
-import type { HeroTrack } from '../src/replay/types.ts';
+import type { HeroTrack, RecipeTrack } from '../src/replay/types.ts';
 
 type Clip = [name: string, seconds: number, additive: boolean, tracks: Record<string, [times: number[], euler: [number, number, number][]]>];
 
@@ -111,12 +111,17 @@ export function checkTasks() {
   const rows = [[0.8, 0.5], [0.95, 0.55], [0.1, 0.6], [0.25, 0.02], [0.4, 0.02]].map(([stride, aim]) =>
     bits([0, wide], [stride * 65535, 16], [1, wide], [aim * 65535, 16], [255, 8], [0, 1]));
   const last = bits([0, wide], [0, 16], [0, wide], [0, 16], [0, wide], [0.3 * 65535, 16], [0, 8], [0, 1], [0, 8], [0, 1]);
-  const recipes = {
+  const sparse = ({ topology, ends, ...rest }: RecipeTrack): RecipeTrack => ({
+    ...rest,
+    topology: Uint16Array.from({ length: topology.length * 2 }, (_, i) => i % 2 ? 0 : topology[i / 2]),
+    ends: Uint32Array.from({ length: ends.length * 2 }, (_, i) => ends[Math.floor(i / 2)]),
+  });
+  const recipes = sparse({
     sizes: [clips, bones, masks],
     topology: new Uint16Array(24).fill(1, 0, 5).fill(2, 22, 23),
     ends: Uint32Array.from({ length: 24 }, (_, i) => rows.slice(0, i + 1).flat().length + (i < 22 ? 0 : last.length)),
     data: Uint8Array.from([...rows.flat(), ...last]),
-  };
+  });
   const topologies = [undefined, Uint8Array.of(SAMPLE, 0, 0, SAMPLE, 0, 0, ADDITIVE, 0, 1),
     Uint8Array.of(SAMPLE, 0, 0, SAMPLE, 0, 0, SAMPLE, 0, 0, BLEND, 0, 1, BLEND, 3, 2)];
   const hero = {
@@ -131,10 +136,10 @@ export function checkTasks() {
     bones: table.bones.with(2, 'hand_R').with(4, 'weapon').with(5, 'weaponHand_R'),
     rest: { ...table.rest, position: table.rest.position.slice().fill(0, 15, 18) },
   };
-  const carry = recordedPose(carrying, { ...hero, recipes: {
+  const carry = recordedPose(carrying, { ...hero, recipes: sparse({
     sizes: recipes.sizes, topology: Uint16Array.of(1, 2), ends: Uint32Array.of(start.length, start.length + end.length),
     data: Uint8Array.from([...start, ...end]),
-  } }, [undefined, Uint8Array.of(SAMPLE, 0, 0, FOLLOW, 0, 0), Uint8Array.of(...topologies[1]!, FOLLOW, 2, 0)])!;
+  }) }, [undefined, Uint8Array.of(SAMPLE, 0, 0, FOLLOW, 0, 0), Uint8Array.of(...topologies[1]!, FOLLOW, 2, 0)])!;
   for (const tick of [0, 0.5, 1, 1.5, 2, 1]) {
     const held = carry(tick)!;
     assert.ok(place(carrying, held, 'weaponHand_R').position.distanceTo(place(carrying, held, 'hand_R').position) < 1e-5,
@@ -182,7 +187,7 @@ export function checkTasks() {
     ends: Uint32Array.from(records, (_, i) => records.slice(0, i + 1).flat().length),
     data: Uint8Array.from(records.flat()),
   };
-  const stored = recordedPose(table, { ...hero, recipes: track }, [...topologies,
+  const stored = recordedPose(table, { ...hero, recipes: sparse(track) }, [...topologies,
     Uint8Array.of(SAMPLE, 0, 0, CACHE_WRITE, 0, 0, SAMPLE, 0, 0, ADDITIVE, 1, 2),
     Uint8Array.of(CACHE_READ, 0, 0, SAMPLE, 0, 0, ADDITIVE, 0, 1)])!;
   const angles = (at: number) => new THREE.Euler().setFromQuaternion(new THREE.Quaternion().fromArray(stored(at)!.rotation, 4), 'ZYX');

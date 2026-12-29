@@ -599,7 +599,8 @@ export function createEffectDraw(world: THREE.Object3D, textures: Textures, fog:
         },
       };
     }
-    if (o.class === 'RenderOmni2Light') {
+    const beam = o.class === 'RenderLightBeam';
+    if (beam || o.class === 'RenderOmni2Light') {
       const other = ['nLightType', 'nBrightnessUnit', 'flLuminaireRadius', 'flOuterConeAngle', 'hLightCookie', 'nColorBlendType'].find((field) => field in o);
       if (other) {
         z.unsupported.add('light with ' + other);
@@ -607,7 +608,8 @@ export function createEffectDraw(world: THREE.Object3D, textures: Textures, fog:
       }
       return {
         ...NO_LOOK, o, lamp: {
-          intensity: z.num(o.flBrightnessLumens, 1000), reach: z.num(o.flRange, 512), linearity: z.num(0), skirt: z.num(o.flSkirt, 0.1), scale: z.vec(o.vColorBlend, [1, 1, 1]),
+          beam, intensity: z.num(beam ? o.flBrightnessLumensPerMeter : o.flBrightnessLumens, 1000), reach: z.num(o.flRange, 512),
+          linearity: z.num(0), skirt: z.num(o.flSkirt, 0.1), scale: z.vec(o.vColorBlend, [1, 1, 1]),
         },
       };
     }

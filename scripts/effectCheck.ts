@@ -296,9 +296,17 @@ export function checkEffects() {
   flash.step(STEP);
   flash.settle();
   const layers: (string | { start: number; count: number })[] = [];
+  let lights: number[] = [];
   const renderer = {
     shadowMap: {}, setRenderTarget() {},
-    render(scene: THREE.Scene) { layers.push(scene === draw.scene ? { ...mesh.geometry.drawRange } : 'light'); },
+    render(scene: THREE.Scene) {
+      if (scene === draw.scene) layers.push({ ...mesh.geometry.drawRange });
+      else {
+        layers.push('light');
+        const { uniforms } = (scene.children[0] as THREE.Mesh<THREE.BufferGeometry, THREE.ShaderMaterial>).material;
+        lights = Array.from(uniforms.lights.value.slice(0, uniforms.count.value * 12));
+      }
+    },
   } as unknown as THREE.WebGLRenderer;
   const target = new THREE.WebGLRenderTarget();
   draw.fill([flash, ripple], 1);
@@ -310,6 +318,32 @@ export function checkEffects() {
     { start: 0, count: 6 }, 'light', { start: 6, count: Infinity },
     'light', { start: 0, count: Infinity },
   ], 'refraction leaves the flash visible and does not clip the next frame');
+  const beam = start(compileEffect((name) => systems[name], 'particles/npc/tier2boss/tier2boss_laser_beam_tgt_light.vpcf', known)!);
+  for (let i = 0; i < 16; i++) {
+    beam.step(STEP);
+    beam.settle();
+  }
+  const measure = (system: System) => {
+    lights = [];
+    draw.fill([system], 1);
+    draw.pass.render(renderer, target, target);
+    return lights;
+  };
+  const first = measure(beam);
+  assert.equal(first.length, 48, 'four segments follow the Walker color gradient');
+  assert.deepEqual(first.slice(8, 11), [37.5, 0, 0]);
+  assert.ok(first[5] > first[41] && first[41] > 0, 'the light turns red toward the target');
+  beam.setPoint(1, 300, 0, 60);
+  beam.step(STEP);
+  beam.settle();
+  assert.ok(Math.abs(measure(beam)[4] / first[4] - 2) < 0.01, 'twice the length emits twice the light');
+  for (let i = 1; i < beam.count; i++) beam.now.copyWithin(i * ROW + AT[6], AT[6], AT[6] + 3);
+  assert.equal(measure(beam).length, 12, 'a uniform beam takes one light slot');
+  beam.setPoint(1, 0, 0, 60);
+  beam.step(STEP);
+  beam.settle();
+  assert.deepEqual(measure(beam), [], 'coincident endpoints give no light');
+  assert.equal(measure(flash)[11], 0, 'point lights never reuse the previous beam');
   target.dispose();
   const state = (system: System): number[] => [system.count, ...system.now.subarray(0, system.count * ROW), ...system.children.flatMap(state)];
   for (const [path, ticks] of [

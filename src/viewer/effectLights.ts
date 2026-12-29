@@ -46,7 +46,8 @@ const fragmentShader = `
   uniform vec3 eye, haze;
   uniform vec2 hazeRange;
   // The place from the eye and the range of each light, then its color and how fast it fades before its end.
-  uniform vec4 lights[${MAX_LIGHTS * 2}];
+  // A beam also has an offset to its end and the inverse squared length.
+  uniform vec4 lights[${MAX_LIGHTS * 3}];
   uniform int count;
   varying vec3 place;
   ${LIGHT_AT}
@@ -61,12 +62,20 @@ const fragmentShader = `
     if (dot(outward, place) > 0.0) outward = -outward;
     vec3 sum = vec3(0.0);
     for (int i = 0; i < count; i++) {
-      vec4 light = lights[i * 2];
+      vec4 light = lights[i * 3], color = lights[i * 3 + 1], span = lights[i * 3 + 2];
       vec3 to = light.xyz - at;
-      float square = dot(to, to);
+      vec3 closest = to + span.xyz * clamp(-dot(to, span.xyz) * span.w, 0.0, 1.0);
+      float square = dot(closest, closest);
       if (square >= light.w * light.w) continue;
       float away = sqrt(square);
-      sum += lights[i * 2 + 1].rgb * max(0.0, dot(outward, to)) / max(away, 1e-3) / max(square, 1.0) * smoothstep(0.0, 1.0, (1.0 - away / light.w) * lights[i * 2 + 1].w);
+      float diffuse;
+      if (span.w > 0.0) {
+        // Integrate cosine over squared distance along the beam, independent of its particle count.
+        vec3 end = to + span.xyz;
+        float a = max(length(to), 1e-3), b = max(length(end), 1e-3);
+        diffuse = dot(outward, to / a + end / b) / max(a * b + dot(to, end), 1.0);
+      } else diffuse = dot(outward, to) / max(away, 1e-3) / max(square, 1.0);
+      sum += color.rgb * max(0.0, diffuse) * smoothstep(0.0, 1.0, (1.0 - away / light.w) * color.w);
     }
     // Also leaves out what is not a number, which bloom would spread.
     if (!(sum.r + sum.g + sum.b > 0.0)) discard;
@@ -84,7 +93,8 @@ const fragmentShader = `
   }`;
 
 export interface Lamp {
-  /** Lumens if it has a skirt. */
+  beam?: boolean;
+  /** Lumens if it has a skirt, per meter for a beam. */
   intensity: Num;
   /** Its range, or without a skirt how many times that is its particle's radius. */
   reach: Num;
@@ -102,7 +112,7 @@ export const lightMaterial = (uniforms: Record<string, THREE.IUniform> = {}) => 
 
 /** Lights the picture around particles as the game's deferred lighting does, without the shine. */
 export function createEffectLights(world: THREE.Object3D, shared: Record<string, THREE.IUniform>, toLinear: (x: number) => number, unseen: (x: number, y: number, z: number, reach: number) => boolean) {
-  const lights = new Float32Array(MAX_LIGHTS * 8), scaled = [1, 1, 1], color = [0, 0, 0];
+  const lights = new Float32Array(MAX_LIGHTS * 12), scaled = [1, 1, 1], color = [0, 0, 0];
   const count = { value: 0 }, frame = { value: new THREE.Vector4() };
   const material = lightMaterial({ ...shared, lights: { value: lights }, count, frame });
   const geometry = new THREE.BufferGeometry().setAttribute('position', new THREE.BufferAttribute(new Float32Array([0, 0, 0, 1, 0, 0, 0, 1, 0, 1, 1, 0]), 3));
@@ -126,16 +136,43 @@ export function createEffectLights(world: THREE.Object3D, shared: Record<string,
     },
 
     /** Systems come farthest first, so that the nearest lights are the ones kept. */
-    add({ intensity, reach, linearity, skirt, scale }: Lamp, s: System, eye: THREE.Vector3, camera: THREE.PerspectiveCamera) {
+    add({ intensity, reach, linearity, skirt, scale, beam }: Lamp, s: System, eye: THREE.Vector3, camera: THREE.PerspectiveCamera) {
       const { now } = s;
-      for (let i = 0, end = s.count * ROW; i < end; i += ROW) {
-        const strength = intensity(s, i) * now[i + ALPHA], radius = reach(s, i) * (skirt ? 1 : now[i + RADIUS]);
+      const end = (beam ? s.count - 1 : s.count) * ROW;
+      let step = ROW;
+      if (beam) {
+        // A uniform straight beam needs just one light. Keep the stops of color gradients.
+        step = end;
+        for (let i = ROW; i <= end; i += ROW) {
+          const c = i + COLOR;
+          if (now[c] !== now[COLOR] || now[c + 1] !== now[COLOR + 1] || now[c + 2] !== now[COLOR + 2]) {
+            step = ROW;
+            break;
+          }
+        }
+      }
+      for (let i = 0; i < end; i += step) {
+        const last = beam ? i + step : i;
+        let dx = 0, dy = 0, dz = 0, length = 0, alpha = now[i + ALPHA];
+        if (beam) {
+          dx = now[last] - now[i];
+          dy = now[last + 1] - now[i + 1];
+          dz = now[last + 2] - now[i + 2];
+          length = Math.hypot(dx, dy, dz);
+          if (!(length > 1e-3)) continue;
+          for (let j = i + ROW; j <= last; j += ROW) alpha += now[j + ALPHA];
+          alpha /= step / ROW + 1;
+        }
+        const strength = intensity(s, i) * alpha, radius = reach(s, i) * (skirt ? 1 : now[i + RADIUS]);
         if (!(strength > 0 && radius > 0)) continue;
         const x = now[i], y = now[i + 1], z = now[i + 2];
-        if (unseen(x, y, z, radius)) continue;
+        if (unseen(x + dx / 2, y + dy / 2, z + dz / 2, radius + length / 2)) continue;
         scale(s, i, scaled);
-        for (let k = 0; k < 3; k++) color[k] = toLinear(Math.min(1, Math.max(0, now[i + COLOR + k] * scaled[k]))) * strength;
-        let range = radius, match = LUMEN;
+        for (let k = 0; k < 3; k++) {
+          const channel = (now[i + COLOR + k] + now[last + COLOR + k]) * 0.5;
+          color[k] = toLinear(Math.min(1, Math.max(0, channel * scaled[k]))) * strength;
+        }
+        let range = radius, match = beam ? LUMEN * length * 0.0254 : LUMEN;
         if (!skirt) {
           const l = Math.min(1, Math.max(0, linearity(s, -1))), q = 1 - l;
           const line = l < 0.001 ? 0 : l, square = q < 0.001 ? 0 : q;
@@ -147,15 +184,20 @@ export function createEffectLights(world: THREE.Object3D, shared: Record<string,
           match = full * at / (line + square * at);
         }
         if (!(range > 0)) continue;
-        const to = added++ % MAX_LIGHTS * 8;
+        const to = added++ % MAX_LIGHTS * 12;
         lights[to] = x - eye.x;
         lights[to + 1] = y - eye.y;
         lights[to + 2] = z - eye.z;
         lights[to + 3] = range;
         for (let k = 0; k < 3; k++) lights[to + 4 + k] = color[k] * match;
         lights[to + 7] = 1 / Math.max(1e-3, skirt ? skirt(s, i) : SKIRT);
+        lights[to + 8] = dx;
+        lights[to + 9] = dy;
+        lights[to + 10] = dz;
+        lights[to + 11] = beam ? 1 / (length * length) : 0;
         count.value = Math.min(added, MAX_LIGHTS);
         widen(center.set(x, y, z).applyMatrix4(mesh.matrixWorld).applyMatrix4(camera.matrixWorldInverse), range, camera);
+        if (beam) widen(center.set(x + dx, y + dy, z + dz).applyMatrix4(mesh.matrixWorld).applyMatrix4(camera.matrixWorldInverse), range, camera);
       }
     },
 

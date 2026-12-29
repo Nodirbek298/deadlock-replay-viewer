@@ -24,6 +24,9 @@ import { readLibrary } from '../animation/library.ts';
 import type { ClipLibrary } from '../animation/library.ts';
 import type { HeroPose } from '../replay/timeline.ts';
 import { grounded } from '../animation/locomotion.ts';
+import type { FootHeight } from '../animation/tasks.ts';
+import { footGround } from './walls.ts';
+import type { createWalls } from './walls.ts';
 import type { HeroTrack, Replay } from '../replay/types.ts';
 
 const TRANSMISSION = 'KHR_materials_diffuse_transmission';
@@ -307,7 +310,7 @@ export function footContacts(model: THREE.Object3D, hero: HeroTrack) {
   });
   const heel = new THREE.Vector3();
   const tip = new THREE.Vector3();
-  return ({ sample, sinceDeath }: Pick<HeroPose, 'sample' | 'sinceDeath'>) => {
+  return ({ sample, sinceDeath }: Pick<HeroPose, 'sample' | 'sinceDeath'>, ground?: FootHeight) => {
     const i = Math.floor(sample);
     const flags = hero.moves[i];
     for (const { ankle, toe, shadow } of feet) {
@@ -315,12 +318,15 @@ export function footContacts(model: THREE.Object3D, hero: HeroTrack) {
       if (Number.isFinite(sinceDeath) || !hero.health[i] || !grounded(flags)) continue;
       model.worldToLocal(ankle.getWorldPosition(heel));
       model.worldToLocal(toe.getWorldPosition(tip));
-      const height = Math.min(heel.y, tip.y) + model.position.y;
+      const rear = ground?.(heel.x, heel.z) ?? 0, front = ground?.(tip.x, tip.z) ?? 0;
+      const height = Math.min(heel.y - rear, tip.y - front) + model.position.y;
       if (height > 0.35) continue;
       shadow.material.opacity = 0.62 * (1 - THREE.MathUtils.smoothstep(height, 0.04, 0.35));
-      shadow.position.lerpVectors(heel, tip, 0.55).setY(0.025 - model.position.y);
-      shadow.rotation.y = Math.atan2(tip.x - heel.x, tip.z - heel.z);
-      shadow.scale.set(0.22, 1, 0.2 + Math.hypot(tip.x - heel.x, tip.z - heel.z));
+      shadow.position.lerpVectors(heel.setY(rear), tip.setY(front), 0.55);
+      shadow.position.y += 0.025 - model.position.y;
+      const length = Math.hypot(tip.x - heel.x, tip.z - heel.z);
+      shadow.rotation.set(Math.atan2(rear - front, length), Math.atan2(tip.x - heel.x, tip.z - heel.z), 0, 'YXZ');
+      shadow.scale.set(0.22, 1, 0.2 + length);
       shadow.visible = true;
     }
   };
@@ -389,7 +395,7 @@ export interface HeroModel extends Body {
   flash(): ShadedHero['uniforms'];
   status(): ShadedHero['uniforms'];
   object: THREE.Object3D;
-  animate(pose: HeroPose, distant?: boolean): void;
+  animate(pose: HeroPose, distant?: boolean, walls?: ReturnType<typeof createWalls> | null): void;
 }
 
 /** Gives a hero's parts their materials, and draws them over again for outlines and the x-ray. Returns what the hero's passes need. */
@@ -469,15 +475,15 @@ async function createBody(
   };
   return {
     model, parts,
-    animate(pose: HeroPose, scale: number, distant?: boolean) {
+    animate(pose: HeroPose, scale: number, distant?: boolean, ground?: FootHeight) {
       parts.muzzle = pose.alternateForm ? bow : muzzle;
       model.visible = !pose.hidden;
       equipment(pose);
       const dead = Number.isFinite(pose.sinceDeath);
       if (!dead) fall?.rise();
-      const floor = dead ? 0 : animate(pose, scale).floor;
+      const floor = dead ? 0 : animate(pose, scale, ground).floor;
       collide?.(floor, distant);
-      contacts(pose);
+      contacts(pose, ground);
     },
   };
 }
@@ -502,7 +508,7 @@ export async function createHeroModel(
   let shown: typeof own | undefined;
   const heroModel: HeroModel = {
     ...own.parts, object, solid: uniforms.solid, flash: () => uniforms, status: () => uniforms,
-    animate(pose, distant) {
+    animate(pose, distant, walls) {
       const body = bodies.get(pose.body) ?? own;
       if (body !== shown) {
         // A model out of the scene costs nothing.
@@ -510,7 +516,9 @@ export async function createHeroModel(
         object.children[0].clear().add(body.model);
       }
       setHeroSeconds(pose.sample * sampleSeconds);
-      body.animate(pose, scale * (object.parent?.scale.x ?? 1), distant);
+      const ground = walls && !distant && !Number.isFinite(pose.sinceDeath) && grounded(hero.moves[Math.floor(pose.sample)])
+        ? footGround(object, walls) : undefined;
+      body.animate(pose, scale * (object.parent?.scale.x ?? 1), distant, ground);
       Object.assign(heroModel, body.parts);
     },
   };

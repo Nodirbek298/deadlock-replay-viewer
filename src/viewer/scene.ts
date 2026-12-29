@@ -370,7 +370,7 @@ export function createView(container: HTMLElement, stage: Stage, replay: Replay,
         pose.body = body;
         group.position.set(state.x, state.y, state.z);
         group.rotation.z = THREE.MathUtils.degToRad(state.bodyYaw);
-        model.animate(pose);
+        model.animate(pose, false, wallDistance);
       };
       const earlier = last - HELD * replay.tickRate;
       const steady = !!hero.health[Math.max(0, Math.floor(earlier / replay.ticksPerSample))];
@@ -569,7 +569,7 @@ export function createView(container: HTMLElement, stage: Stage, replay: Replay,
             canWait(distance, tick - entry.moved, advancing, timeline.appearanceChanged);
           model.object.matrixWorldAutoUpdate = !still;
           if (!still) entry.moved = drawn ? tick : NaN;
-          if (drawn && !still && index !== posed) model.animate(timeline.pose, index !== followed && distance > clothRange * scale);
+          if (drawn && !still && index !== posed) model.animate(timeline.pose, index !== followed && distance > clothRange * scale, wallDistance);
           if (model.solid) {
             const depth = sight.dot(look);
             model.solid.value = !close || !timeline.state.health ? 1 : index === followed ? solidity(depth, 50)

@@ -222,6 +222,8 @@ function clearance(vertices: number[], rotation: Float32Array) {
   return -low;
 }
 
+export type FootHeight = (x: number, z: number) => number;
+
 /** Blending a slide into a stride can swing the foot below both clips' ankle targets. */
 export function footPlacement({ bones, parents }: ClipLibrary, soles: Map<string, number[]>) {
   const feet = ['L', 'R'].flatMap(side => {
@@ -230,13 +232,16 @@ export function footPlacement({ bones, parents }: ClipLibrary, soles: Map<string
     if (!heel || !toe || parents[ball] !== ankle || bones[parents[ankle]] !== 'leg_lower_' + side) return [];
     return [{ ankle, ball, target: bones.indexOf('leg_' + side + '_IKTARGET'), heel, toe }];
   });
-  return (pose: BonePose) => {
+  return (pose: BonePose, ground?: FootHeight) => {
     for (const { ankle, ball, target, heel, toe } of feet) {
       tip.read(pose, parents, ankle);
       frame.read(pose, parents, ball);
-      const depth = Math.max(clearance(heel, tip.rotation) * tip.scale - tip.position[1],
-        clearance(toe, frame.rotation) * frame.scale - frame.position[1]);
-      if (depth <= 0) continue;
+      const heelDepth = clearance(heel, tip.rotation) * tip.scale - tip.position[1];
+      const toeDepth = clearance(toe, frame.rotation) * frame.scale - frame.position[1];
+      const rear = ground?.(tip.position[0], tip.position[2]) ?? 0;
+      const front = ground?.(frame.position[0], frame.position[2]) ?? 0;
+      if (heelDepth + rear <= 0 && toeDepth + front <= 0) continue;
+      const depth = Math.max(0, heelDepth, toeDepth);
       goal.read(pose, parents, target < 0 ? ankle : target);
       // A target from another part of the stride must not drag the foot farther sideways than it sank.
       const dx = goal.position[0] - tip.position[0], dz = goal.position[2] - tip.position[2];
@@ -247,8 +252,8 @@ export function footPlacement({ bones, parents }: ClipLibrary, soles: Map<string
       for (let k = 0; k < 3; k++) local[k] = pose.position[ball * 3 + k] * tip.scale;
       spin(local, goal.rotation, 0, local);
       turn(frame.rotation, 0, goal.rotation, 0, pose.rotation, ball * 4);
-      goal.position[1] = Math.max(clearance(heel, goal.rotation) * tip.scale,
-        clearance(toe, frame.rotation) * frame.scale - local[1]);
+      goal.position[1] = Math.max(rear + clearance(heel, goal.rotation) * tip.scale,
+        front + clearance(toe, frame.rotation) * frame.scale - local[1]);
       reach(pose, parents, ankle, 1);
     }
   };

@@ -422,6 +422,32 @@ export function createSolid(tiles: THREE.BufferGeometry[]) {
 const aboveFeet = new THREE.Vector3();
 const down = new THREE.Vector3(0, -1, 0);
 
+/** Height in model meters. Interpolate on a fixed grid so a curb doesn't lift a foot in one tick. */
+export function footGround(model: THREE.Object3D, trace: ReturnType<typeof createWalls>) {
+  model.updateWorldMatrix(true, false);
+  const matrix = model.matrixWorld;
+  const scale = aboveFeet.setFromMatrixColumn(matrix, 1).length();
+  const step = 14, rise = 22, reach = 31;
+  const at = (x: number, z: number) => {
+    const height = reach - trace(aboveFeet.set(x, matrix.elements[13] + reach, z), down, reach);
+    // Fade out high props instead of snapping to their tops when the hero steps past.
+    return Math.min(height, rise) * (1 - THREE.MathUtils.smoothstep(height, 26, reach));
+  };
+  const sample = (u: number, v: number, width: number) => {
+    const left = Math.floor(u / width) * width, back = Math.floor(v / width) * width;
+    const across = (u - left) / width;
+    const a = THREE.MathUtils.lerp(at(left, back), at(left + width, back), across);
+    const b = THREE.MathUtils.lerp(at(left, back + width), at(left + width, back + width), across);
+    return THREE.MathUtils.lerp(a, b, (v - back) / width);
+  };
+  return (x: number, z: number) => {
+    const { x: u, z: v } = aboveFeet.set(x, 0, z).applyMatrix4(matrix);
+    const height = sample(u, v, step);
+    // Confirm large rises closer to the boot so a neighboring ledge cannot lift it.
+    return (height > 1 ? Math.min(height, sample(u, v, step / 2) + 1) : height) / scale;
+  };
+}
+
 export function orbitClearance(trace: ReturnType<typeof createWalls> | null, feet: THREE.Vector3, radius: number) {
   if (!trace || radius <= 0) return 0;
   // Start above the feet so a slightly sunken landing sample still hits the floor.

@@ -603,6 +603,7 @@ const fight = { ...synthetic, heroes: [{ ...hero, health: Uint16Array.of(100, 50
   { tick: 5, attacker: 0, victim: 1, damage: 80, kind: 'Gun damage' },
   { tick: 7, attacker: 1, victim: 0, damage: 5, kind: 'Gun damage' },
   { tick: 7, attacker: 1, victim: 0, damage: 4, kind: 'Ability', ability: 'blast', type: 'spirit' },
+  { tick: 13, attacker: 0, victim: 1, damage: 51, kind: 'Gun damage' },
   { tick: 14, attacker: 1, victim: 0, damage: 0, preDamage: 7, kind: 'Gun damage' },
 ], absorptions: [
   { ...hit, tick: 9, amount: 23.75, damage: 0 },
@@ -645,6 +646,9 @@ assert.equal(taken(14, 600).length, 4);
 assert.deepEqual(taken(15 + 30 * synthetic.tickRate, 30), [], 'recent window expires');
 assert.equal(taken(7, 30)[0].damage, 12, 'recent window rewinds');
 assert.deepEqual(taken(7, 0, true).map((r) => [r.kind, r.victim, r.damage]), [['Gun damage', 1, 80]], 'damage dealt');
+assert.equal(taken(13, 0, true)[0].damage, 51, 'the first outgoing hit after respawn starts its own report');
+assert.equal(report(13, 0, true).ended, false);
+assert.equal(taken(12, 0, true)[0].damage, 80, 'rewind restores the last life before the first new hit');
 assert.equal(taken(7)[0].damage, 12, 'rewind and aggregate same-tick hits');
 const damageAt = damageTimeline({ ...synthetic, heroes: [hero, hero], hits: [
   hit, { ...hit, tick: 4, damage: 7 }, { ...hit, tick: 8, damage: 40 },

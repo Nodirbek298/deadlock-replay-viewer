@@ -965,9 +965,19 @@ export function createEffectDraw(world: THREE.Object3D, textures: Textures, fog:
       }
     },
 
-    RenderRopes(look, s, row) {
+    RenderRopes: function rope(look, s, row, start = 0, end = -1) {
+      if (s.bolt && end < 0) {
+        // Interpolation stops at each tip, even when another branch follows in the same buffer.
+        for (const stop of s.bolt.ends) {
+          rope(look, s, row, start, Math.min(stop, s.count));
+          if (stop >= s.count) break;
+          start = stop;
+        }
+        return;
+      }
       const { n, o } = look;
-      const { now, count } = s;
+      const { now } = s;
+      const count = end < 0 ? s.count : end - start;
       if (count < 2) return;
       const { dots, byNormal } = look, closed = !!o.bClosedLoop && count > 2, flat = look.turn === 2, limited = !!o.bEnableFadingAndClamping;
       const least = Math.max(1, o.nMinTesselation ?? 1), top = Math.min(16, Math.max(least, o.nMaxTesselation ?? 128));
@@ -983,15 +993,15 @@ export function createEffectDraw(world: THREE.Object3D, textures: Textures, fog:
       }
       const shift = n.scroll(s, -1) * s.time + n.shift(s, -1), along = n.along(s, -1);
       const spans = closed ? count : count - 1;
-      const at = (k: number) => (closed ? (k + count) % count : Math.min(count - 1, Math.max(0, k))) * ROW;
+      const at = (k: number) => (start + (closed ? (k + count) % count : Math.min(count - 1, Math.max(0, k)))) * ROW;
       const wideAt = (i: number) => now[i + RADIUS] * n.radius(s, i);
       const reachOf = (i: number, j: number) => size3(now[j] - now[i], now[j + 1] - now[i + 1], now[j + 2] - now[i + 2]);
       let travelled = 0;
       let before = false;
-      pickFrame(look, s, 0);
+      pickFrame(look, s, at(0));
       // Of the four particles that a piece is bent by, the last three are those of the next one.
-      let w0 = 0, w1 = wideAt(at(-1)), w2 = wideAt(0), w3 = wideAt(ROW);
-      let last = 0, length = reachOf(at(-1), 0), following = reachOf(0, ROW);
+      let w0 = 0, w1 = wideAt(at(-1)), w2 = wideAt(at(0)), w3 = wideAt(at(1));
+      let last = 0, length = reachOf(at(-1), at(0)), following = reachOf(at(0), at(1));
       let r2 = 0, g2 = 0, b2 = 0, shaded = 0, known = -1;
       for (let k = 0; k < spans; k++) {
         const i0 = at(k - 1), i1 = at(k), i2 = at(k + 1), i3 = at(k + 2);

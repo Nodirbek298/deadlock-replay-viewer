@@ -24,6 +24,17 @@ export interface SystemData extends Fields {
   child?: { ref: string; delay?: number; endCap?: boolean }[];
 }
 
+export interface Sheet {
+  columns: number;
+  rows: number;
+  /** First frame, number of frames and whether they loop. */
+  sequences: [number, number, number][];
+}
+
+export function sequenceAt(sheet: Sheet, sequence: number) {
+  return sheet.sequences[Math.max(0, Math.round(sequence)) % sheet.sequences.length];
+}
+
 /** File name of a texture under public/game/fx/textures, as scripts/export-assets.mjs makes it. */
 export const textureName = (path: string) => path.replace(/^materials\//, '').replace(/\.\w+$/, '').replaceAll('/', '-');
 
@@ -142,6 +153,7 @@ export class Compiler {
   slots = 0;
   /** The renderer of the system that draws models, if any. */
   model?: Operator;
+  sheet?: Sheet;
 
   /** A number that lasts between steps, per running system. */
   slot() {
@@ -678,6 +690,12 @@ export const INIT: Record<string, Maker<PerParticle>> = {
     return (s, i) => {
       const t = random(s.seed, s.now[i + ID], salt);
       for (let k = 0; k < 3; k++) s.now[i + at + k] = low[k] + (high[k] - low[k]) * t;
+    };
+  },
+  SequenceLifeTime({ flFramerate = 30 }, { sheet }) {
+    return (s, i) => {
+      const frames = sheet && sequenceAt(sheet, s.now[i + SEQUENCE])?.[1];
+      if (frames && flFramerate > 0) s.now[i + LIFE] = frames / flFramerate;
     };
   },
   RandomSequence: (o, z) => randomSequence(o, z, SEQUENCE),
@@ -2235,7 +2253,7 @@ export const PRE: Record<string, Maker<PerStep>> = {
 };
 
 /** Work that shows nothing on screen, so leaving it out changes no picture. */
-const UNSEEN = new Set(['RenderScreenShake', 'SetUserEvent', 'SequenceLifeTime']);
+const UNSEEN = new Set(['RenderScreenShake', 'SetUserEvent']);
 
 type Weigh = (s: System) => number;
 interface Weighed {
@@ -2288,11 +2306,15 @@ function most(input: unknown, fallback: number): number {
   return UNKNOWN;
 }
 
-function longest(data: SystemData) {
+function longest(data: SystemData, sheet?: Sheet) {
   const decays = (kind: RegExp) => data.op?.some((o) => kind.test(o.class) && o.nOpEndCapState !== 'ENDCAP_ON');
   if (!decays(/^(Decay|FadeAndKill|FadeAndKillForTracers)$/)) return decays(/^(AlphaDecay|RadiusDecay|DistanceCull|VelocityDecay)$/) ? UNKNOWN : Infinity;
   let life = data.flConstantLifespan ?? 1;
   for (const o of [...data.init ?? [], ...data.op ?? []]) {
+    if (o.class === 'SequenceLifeTime' && sheet?.sequences.length) {
+      const fps = o.flFramerate ?? 30;
+      if (fps > 0) life = Math.max(...sheet.sequences.map(([, count]) => count)) / fps;
+    }
     if ((o.nOutputField ?? 3) !== 1 && o.nFieldOutput !== 1) continue;
     if (!/^(InitFloat|SetFloat)$/.test(o.class)) return UNKNOWN;
     const top = most(o.InputValue, 0);
@@ -2317,13 +2339,21 @@ function lastEmission(data: SystemData) {
 
 export type Library = (path: string) => SystemData | undefined;
 
-export function compileEffect(library: Library, path: string, known = new Map<string, CompiledSystem>()): CompiledSystem | undefined {
+export function compileEffect(library: Library, path: string, known = new Map<string, CompiledSystem>(), sheets?: Record<string, Sheet>): CompiledSystem | undefined {
   const existing = known.get(path);
   if (existing) return existing;
   const data = library(path);
   if (!data) return;
   const z = new Compiler();
   z.model = data.render?.find((o) => o.class === 'RenderModels');
+  let init = data.init;
+  const timer = init?.find(o => o.class === 'SequenceLifeTime');
+  if (init && timer && sheets) {
+    const textures: Fields[] = data.render?.flatMap(o => o.vecTexturesInput ?? []) ?? [];
+    z.sheet = textures.map(t => t.hTexture && sheets[textureName(t.hTexture)]).find(Boolean);
+    // Some files list the timer before RandomSequence chooses the frames.
+    init = init.filter(o => o !== timer).concat(timer);
+  }
   const fading = new Set<number>();
   const weigh = (o: Operator): Weigh | undefined => {
     const strength = z.num(o.flOpStrength, 1);
@@ -2367,14 +2397,14 @@ export function compileEffect(library: Library, path: string, known = new Map<st
   const compiled: CompiledSystem = {
     data, path, group: data.nGroupID ?? 0,
     // Files list a few operators under either heading.
-    pre: list(data.pre, PRE, OP), emit: list(data.emit, EMIT), init: list(data.init, INIT).map(({ run }) => run), op: list(data.op, OP, PRE), lone: [],
+    pre: list(data.pre, PRE, OP), emit: list(data.emit, EMIT), init: list(init, INIT).map(({ run }) => run), op: list(data.op, OP, PRE), lone: [],
     force: list(data.force, FORCE), constrain: list(data.constrain, CONSTRAIN), children: [],
-    slots: 0, max: data.nMaxParticles || 1000, far: data.flMaxDrawDistance ?? Infinity, blank, life: longest(data), emits: lastEmission(data), compiler: z, unsupported: z.unsupported,
+    slots: 0, max: data.nMaxParticles || 1000, far: data.flMaxDrawDistance ?? Infinity, blank, life: longest(data, z.sheet), emits: lastEmission(data), compiler: z, unsupported: z.unsupported,
   };
   compiled.lone = compiled.op.filter(({ alone }) => alone);
   known.set(path, compiled);
   for (const { ref, delay = 0, endCap = false } of data.child ?? []) {
-    const system = compileEffect(library, ref, known);
+    const system = compileEffect(library, ref, known, sheets);
     if (system) compiled.children.push({ system, delay, endCap });
   }
   compiled.slots = z.slots;

@@ -11,9 +11,9 @@ import type { StatusUniforms } from './bodyStatus.ts';
 import { bulletEffects, createBullets } from './bullets.ts';
 import type { Trace, Weapons } from './bullets.ts';
 import { createEffectDraw } from './effectDraw.ts';
-import type { Material, Sheet } from './effectDraw.ts';
+import type { Material } from './effectDraw.ts';
 import { axesOf, compileEffect, drawDistance, duration, POINTS, rotate, STEP, System, systemsOf, tail } from './effectSim.ts';
-import type { Body, CompiledSystem, SystemData } from './effectSim.ts';
+import type { Body, CompiledSystem, Sheet, SystemData } from './effectSim.ts';
 import type { Stage } from './stage.ts';
 import { bytesOf, loadTexture } from './textures.ts';
 import type { createWalls } from './walls.ts';
@@ -261,9 +261,10 @@ export function createEffects(replay: Replay & { effects: EffectStream }, stage:
       wanted = next;
     }
     const compiled = new Map<string, CompiledSystem>();
+    const compile = (path: string) => compileEffect((name) => library.get(name), path, compiled, known.sheets);
     let since = performance.now();
     for (const [i, path] of paths.entries()) {
-      const system = path ? compileEffect((name) => library.get(name), path, compiled) : undefined;
+      const system = path ? compile(path) : undefined;
       if (system) {
         const parts = [...systemsOf(system)];
         kinds[i] = {
@@ -293,7 +294,7 @@ export function createEffects(replay: Replay & { effects: EffectStream }, stage:
       if (last >= stream.first[i] && stream.point[last] === SHOWN && !stream.place[last * 3]) ends[i] = Math.min(ends[i], stream.at[last]);
       if (ends[i] - start > LONG * tickRate) long.push(i);
     }
-    const systems = new Map(flown.map((path) => [path.slice(10, -5), compileEffect((name) => library.get(name), path, compiled)]));
+    const systems = new Map(flown.map((path) => [path.slice(10, -5), compile(path)]));
     index = known;
     statuses = createStatuses(textures.get, requestDraw);
     draw = createEffectDraw(world, { get: textures.get, sheets: known.sheets, materials: known.materials }, stage.fog, requestDraw);

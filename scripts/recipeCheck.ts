@@ -111,6 +111,13 @@ export async function checkRecorded({ matchId, heroes, topologies, ticksPerSampl
       assert.ok(other, `${hero.hero} plays the clips of ${body}`);
       return [body, other] as const;
     })));
+    if (matchId === '149213230' || matchId === '147726071') {
+      for (let i = 0; i < hero.health.length; i++) {
+        if (!hero.health[i] || hero.health[i - 1]) continue;
+        const body = bodyAt(hero, i * ticksPerSample);
+        assert.ok((body ? others.get(body) : play)?.(i), `hero ${hero.heroId} has a pose on spawn at ${i}`);
+      }
+    }
     for (let i = 0; i < hero.health.length; i += 101) {
       if (!hero.health[i]) continue;
       samples++;

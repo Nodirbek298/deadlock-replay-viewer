@@ -131,7 +131,17 @@ export function recordedPose(library: ClipLibrary, hero: HeroTrack, topologies: 
     const index = Math.floor(at);
     let here = index;
     while (here >= 0 && here > index - HOLD && !read(here, now, cache)) here--;
-    if (here < 0 || here <= index - HOLD) return;
+    if (here < 0 || here <= index - HOLD) {
+      // A new life can start up to three samples before its first recorded pose.
+      const atSample = Math.floor(sample);
+      let spawn = atSample;
+      while (spawn > 0 && spawn > atSample - 3 && hero.health[spawn - 1]) spawn--;
+      for (let i = index + 1; i * RECIPE_STEP <= spawn + 3; i++) {
+        if (hero.health.subarray(atSample, i * RECIPE_STEP + 1).includes(0)) break;
+        if (read(i, now, cache)) return run(now, cache);
+      }
+      return;
+    }
     if (at === here) return run(now, cache);
     if (here < index && hero.health.subarray(here * RECIPE_STEP, Math.floor(sample) + 1).includes(0)) return;
     let there = index + 1;

@@ -137,6 +137,14 @@ export function checkTasks() {
   }
   assert.ok(play(14), 'hold the last pose through a short gap');
   assert.equal(play(40), undefined);
+  const respawn = recordedPose(table, { ...hero, health: hero.health.slice().fill(0, 12, 41) }, topologies)!;
+  const first = respawn(44)!.rotation.slice();
+  for (const tick of [41, 42.5, 43, 41]) {
+    assert.equal(respawn(40.5), undefined, 'do not show a new life before the hero revives');
+    assert.deepEqual(respawn(tick)?.rotation, first, 'use the first recorded pose while the spawn animation arrives');
+  }
+  const brief = recordedPose(table, { ...hero, health: hero.health.slice().fill(0, 12, 41).fill(0, 42, 44) }, topologies)!;
+  assert.equal(brief(41), undefined, 'do not take an animation from the next life');
   const saved = bits([0, wide], [0.25 * 65535, 16], [36, 6], [1, wide], [65535, 16], [255, 8], [0, 1]);
   const cached = (slot: number, aim: number) => bits([slot, 6], [1, wide], [aim * 65535, 16], [255, 8], [0, 1]);
   const records = [rows[0], saved, cached(36, 0.5), cached(36, 0.25), [], [], rows[0]];

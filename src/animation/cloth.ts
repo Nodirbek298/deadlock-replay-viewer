@@ -112,14 +112,14 @@ export function bindCloth({ scene, animations }: Pick<GLTF, 'scene' | 'animation
 export const isGarment = (geometry: THREE.BufferGeometry) => panels.has(geometry);
 
 export function createClothCollision(model: THREE.Object3D) {
-  const collisions: ((slide: number, distant: boolean) => void)[] = [];
+  const collisions: ((floor: number, distant: boolean) => void)[] = [];
   model.traverse((mesh) => {
     if (!(mesh instanceof THREE.SkinnedMesh)) return;
     const panel = panels.get(mesh.geometry);
     if (panel) collisions.push(garment(model, mesh, panel));
   });
-  if (collisions.length) return (slide = 0, distant = false) => {
-    for (const collide of collisions) collide(slide, distant);
+  if (collisions.length) return (floor = 0, distant = false) => {
+    for (const collide of collisions) collide(floor, distant);
   };
 }
 
@@ -256,8 +256,8 @@ function garment(model: THREE.Object3D, mesh: THREE.SkinnedMesh, panel: Seam[]) 
 
   let moved = false;
   /** Cloth too `distant` to tell hangs as its bones leave it. */
-  return (slide: number, distant: boolean) => {
-    if (distant || (!segments.length && !slide)) {
+  return (floor: number, distant: boolean) => {
+    if (distant || (!segments.length && !floor)) {
       if (!moved) return;
       moved = false;
       for (const { vertices, rest } of points) {
@@ -362,7 +362,7 @@ function garment(model: THREE.Object3D, mesh: THREE.SkinnedMesh, panel: Seam[]) 
       point.copy(rest);
       if (Math.abs(skin.determinant()) > 1e-5) {
         point.copy(posed);
-        const lift = Math.max(0, 0.025 - model.position.y - point.y) * slide;
+        const lift = Math.max(0, 0.025 - model.position.y - point.y) * floor;
         point.y += lift;
         point.z -= lift * 0.85;
         point.applyMatrix4(skin.invert());

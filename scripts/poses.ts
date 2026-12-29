@@ -416,8 +416,8 @@ export async function checkModels(runner: HeroTrack) {
       });
       assert.ok(parts.length);
       hero.moves[0] = ON_GROUND | SLIDE;
-      const { slide } = animate({ ...pose, sinceShot: Infinity });
-      collide?.(slide);
+      const { floor } = animate({ ...pose, sinceShot: Infinity });
+      collide?.(floor);
       scene.updateMatrixWorld(true);
       for (const [part, i] of parts) {
         const y = part.localToWorld(part.getVertexPosition(i, position)).y;
@@ -638,11 +638,21 @@ export async function checkSeeks(replay: Replay) {
     const seek = (tick: number) => {
       timeline.update(tick);
       equip(timeline.pose);
-      const { slide, riding } = animate(timeline.pose);
-      collide?.(slide);
+      const { floor, riding } = animate(timeline.pose);
+      collide?.(floor);
       scene.updateMatrixWorld(true);
       return riding;
     };
+    if (replay.matchId === '147726071' && hero.heroId === 10) {
+      const coat = scene.getObjectByName('chronobody');
+      assert.ok(coat instanceof THREE.SkinnedMesh);
+      const point = new THREE.Vector3();
+      for (const [tick, vertex] of [[42612, 2685], [60650, 890], [60652, 2655], [42616, 2625]]) {
+        seek(tick);
+        coat.localToWorld(coat.getVertexPosition(vertex, point));
+        assert.ok(point.y >= 0, `tick ${tick} coat below the ground at ${point.y}`);
+      }
+    }
     const check = (tick: number) => {
       seek(tick);
       if (timeline.state.health) {

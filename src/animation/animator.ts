@@ -127,6 +127,6 @@ export function heroAnimator(
       rig!.write(native);
     }
     if (riding) ride?.apply(riding, size, native ? 0 : riding);
-    return { slide: sliding, riding };
+    return { slide: sliding, riding, floor: motion.floor };
   };
 }

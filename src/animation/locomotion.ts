@@ -5,6 +5,10 @@ import type { HeroPose } from '../replay/timeline.ts';
 import type { HeroTrack } from '../replay/types.ts';
 import { add } from './clips.ts';
 
+export function grounded(flags: number) {
+  return !!(flags & ON_GROUND) && !(flags & (ZIPLINE | MANTLE));
+}
+
 // Units per second, from the spread of hero speeds in a match.
 const IDLE_BELOW = 60;
 // How long a turn, a change of speed or a raised hand takes to show.
@@ -416,7 +420,7 @@ export function createLocomotion(hero: HeroTrack, sampleSeconds: number, actions
     let settled = 0;
     let aloft = 0;
     let moving = 0;
-    let grounded = 0;
+    let groundWeight = 0;
     let guard = 0;
     let reload = 0;
     // A shot after the reload ends takes precedence over its fading pose.
@@ -447,7 +451,7 @@ export function createLocomotion(hero: HeroTrack, sampleSeconds: number, actions
         const flags = moves[j];
         const elapsed = (time - clock(started[j])) * sampleSeconds;
         const current = mode(flags);
-        if (current === ON_GROUND && j >= landings[a]) grounded += weight;
+        if (current === ON_GROUND && j >= landings[a]) groundWeight += weight;
         if (current === SLIDE) {
           sliding += weight;
           add(slide, weight, Math.max(0, elapsed - intro));
@@ -491,8 +495,10 @@ export function createLocomotion(hero: HeroTrack, sampleSeconds: number, actions
     }
 
     const landed = (sample - landings[a]) * sampleSeconds;
-    if (land && landings[a] >= 0 && settled && landed < land.getClip().duration) add(land, grounded / settled, landed, false);
+    if (land && landings[a] >= 0 && settled && landed < land.getClip().duration) add(land, groundWeight / settled, landed, false);
 
-    return { body, sliding, aloft, moving, guard, reload, riding, staged };
+    // The floor stays put as a slide or dash blends into the next pose.
+    const floor = grounded(moves[a]) && (sliding || body || (moves[a] & (SLIDE | DASH))) ? 1 : sliding;
+    return { body, sliding, aloft, moving, guard, reload, riding, staged, floor };
   };
 }

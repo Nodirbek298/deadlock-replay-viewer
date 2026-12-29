@@ -136,14 +136,12 @@ interface Burst {
   age: number;
 }
 
-const allHits = (replay: Replay): (Hit | UnitHit)[] =>
-  [...replay.hits, ...(replay.unitHits ?? [])].sort((a, b) => a.tick - b.tick);
-
 /** What each number over a hero or unit counts: the damage that got through and what a shield took of it. */
-function damageNumbers(hits: (Hit | UnitHit)[], absorptions: Absorption[]) {
+function damageNumbers(replay: Replay) {
+  const hits = [...replay.hits, ...(replay.unitHits ?? [])].sort((a, b) => a.tick - b.tick);
   const key = ({ tick, attacker, victim, type }: Hit | Absorption) => [tick, attacker, victim, type].join();
   const blocked = new Map<string, Hit>();
-  for (const block of absorptions) {
+  for (const block of replay.absorptions ?? []) {
     const { tick, attacker, victim, type, crit, emphasized } = block;
     if (attacker < 0 || attacker === victim) continue;
     const damage = Math.floor(block.amount);
@@ -161,7 +159,7 @@ function damageNumbers(hits: (Hit | UnitHit)[], absorptions: Absorption[]) {
   return [...numbers, ...blocked.values()].sort((a, b) => a.tick - b.tick);
 }
 
-export function damageTimeline(replay: Replay, hits = allHits(replay)) {
+export function damageTimeline(replay: Replay, hits = damageNumbers(replay)) {
   const objectives = new Set(replay.objectives.map(({ target }) => target));
   const groups: Burst[] = [];
   const latest = new Map<string, Burst>();
@@ -273,15 +271,14 @@ export function createDamageOverlay(replay: Replay, ctx: CanvasRenderingContext2
   camera: THREE.Camera, teamColor: (team: number) => string, requestDraw?: () => void,
   sightAt?: (hero: number, tick: number, sight: THREE.Ray) => void) {
   const { lerp, clamp } = THREE.MathUtils;
-  const hits = allHits(replay);
-  const damageAt = damageTimeline(replay, hits);
+  const numbers = damageNumbers(replay);
+  const damageAt = damageTimeline(replay, numbers);
   // Souls for a hero kill are told by the kill feed.
   const awards = runningTotals((replay.soulAwards ?? []).filter(({ heroKill }) => !heroKill),
     ({ hero, handle }) => `${hero}:${handle}`, replay.tickRate);
   const heals = runningTotals(replay.heals ?? [], ({ from, to }) => `${from}:${to}`, 0.1 * replay.tickRate);
   const shown = new Set<number>();
   const blocks = replay.absorptions ?? [];
-  const numbers = damageNumbers(hits, blocks);
   const incoming = replay.incoming?.filter(hit => hit.sourceYaw !== undefined && !hit.periodicAbility) ?? [];
   const bearings: number[] = [];
   const recipient = {} as HeroState;

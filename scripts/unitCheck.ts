@@ -253,6 +253,15 @@ async function checkModels() {
     world.rotation.z = 0;
     world.updateMatrixWorld(true);
 
+    const body = model.getObjectByProperty('isSkinnedMesh', true) as THREE.SkinnedMesh;
+    const shared = body.material;
+    trooper.wear(look, false, 0.25);
+    assert.notEqual(body.material, shared, 'fading one body leaves the shared skin alone');
+    const worn = trooper.flash();
+    assert.equal(worn.unitFade.value, 0.25);
+    trooper.wear(look, false);
+    assert.equal(worn.unitFade.value, 1, 'orbit, rewind and reuse restore the whole body');
+
     const pieces = model.children.filter((child) => child.userData.piece);
     assert.ok(pieces.length > 5 && pieces.every((piece) => !piece.visible));
     const places = () => pieces.map((piece) => piece.position.clone());

@@ -3,7 +3,7 @@ import * as THREE from 'three';
 import { placeFigure, sampleHero, sampleUnit } from '../replay/sample.ts';
 import type { HeroState, UnitState } from '../replay/sample.ts';
 import { firstAtOrAfter, lastAtOrBefore } from '../replay/timeline.ts';
-import type { Figure, Look, Replay, Team, UnitTarget } from '../replay/types.ts';
+import type { Figure, Look, Objective, Replay, Team, UnitTarget } from '../replay/types.ts';
 import { RANK } from './assets.ts';
 import { createFigureModel, figureUrl, loadFigure, loadSkins, sizeOf, updateFigureClock } from './figureModel.ts';
 import type { Burst, FigureKit, FigureModel } from './figureModel.ts';
@@ -39,6 +39,7 @@ interface Actor {
   side?: Team;
   from: number;
   until: number;
+  objective?: Objective;
   /** Lane troopers come by the dozen, with shadows too small to matter. */
   shadow: boolean;
   place(tick: number): void;
@@ -92,8 +93,8 @@ export function createFigures(replay: Replay, parent: THREE.Object3D, rehearse: 
       return state ? state.health / state.maxHealth : 1;
     };
   };
-  const standing = (figure: Figure, until = figure.until, target?: UnitTarget): Actor => ({
-    figure, from: figure.looks[0].tick, until, shadow: true, handle: target?.handle,
+  const standing = (figure: Figure, until = figure.until, target?: UnitTarget, objective?: Objective): Actor => ({
+    figure, objective, from: figure.looks[0].tick, until, shadow: true, handle: target?.handle,
     place: (tick) => placeFigure(figure, tick, at), health: healthOf(target), breaks: target ? target.states.at(-1)?.health === 0 : !!figure.breaks,
   });
   const actors: Actor[] = [];
@@ -109,10 +110,11 @@ export function createFigures(replay: Replay, parent: THREE.Object3D, rehearse: 
     });
   }
   for (const target of replay.neutrals ?? []) if (target.figure) actors.push(standing(target.figure, target.until, target));
-  for (const { figure, core, target } of replay.objectives) {
+  for (const objective of replay.objectives) {
+    const { figure, core, target } = objective;
     // The Patron shrinks away into its core. The demo keeps it on, at full size again a while later.
-    if (figure) actors.push(standing(figure, core?.tick, target));
-    if (core?.figure) actors.push(standing(core.figure, undefined, target));
+    if (figure) actors.push(standing(figure, core?.tick, target, objective));
+    if (core?.figure) actors.push(standing(core.figure, undefined, target, objective));
   }
   for (const figure of replay.figures ?? []) actors.push(standing(figure));
   // Until then they are drawn with the others of their kind.
@@ -202,7 +204,7 @@ export function createFigures(replay: Replay, parent: THREE.Object3D, rehearse: 
   const inView = new Map<number, Actor>();
   const bars = createTrooperBars();
   parent.add(bars.mesh);
-  const seen = new THREE.Sphere();
+  const seen = new THREE.Sphere(), bounds = new THREE.Box3();
   const position = new THREE.Vector3(), turn = new THREE.Quaternion(), scale = new THREE.Vector3();
   const placed = new THREE.Matrix4();
   const point = new THREE.Vector3();
@@ -235,7 +237,7 @@ export function createFigures(replay: Replay, parent: THREE.Object3D, rehearse: 
       waiting.length = 0;
     },
 
-    update(tick: number, frustum: THREE.Frustum, eye: THREE.Vector3, trace: Trace, sees: Stage['sees'], withBars = false, advancing = false) {
+    update(tick: number, frustum: THREE.Frustum, eye: THREE.Vector3, trace: Trace, sees: Stage['sees'], withBars = false, advancing = false, shoulder?: THREE.Vector3) {
       updateFigureClock(tick / tickRate);
       if (tick !== drawnTick) moved = performance.now();
       drawnTick = tick;
@@ -298,7 +300,15 @@ export function createFigures(replay: Replay, parent: THREE.Object3D, rehearse: 
         copy.held.group.rotation.z = THREE.MathUtils.degToRad(at.yaw);
         model.object.quaternion.copy(turn);
         model.object.scale.copy(scale);
-        model.wear(look, broken);
+        const { objective } = actor, box = objective?.target?.box;
+        let fade = 1;
+        if (shoulder && !broken && box && objective?.destroyedTick != null && tick >= objective.destroyedTick) {
+          bounds.min.fromArray(box.min).add(position);
+          bounds.max.fromArray(box.max).add(position);
+          bounds.applyMatrix4(parent.matrixWorld);
+          fade = THREE.MathUtils.smoothstep(Math.min(bounds.distanceToPoint(eye), bounds.distanceToPoint(shoulder)), 0, 80);
+        }
+        model.wear(look, broken, fade);
         if (broken) {
           model.shatter(actor.burst!, since);
           continue;

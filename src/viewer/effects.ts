@@ -184,11 +184,22 @@ interface Playing {
   used: number;
 }
 
+// The opening and full views overlap on one canvas. Only their textures can outlive the handoff.
+interface TextureStore {
+  views: number;
+  textures?: ReturnType<typeof createTextures>;
+}
+
+const stores = new WeakMap<HTMLCanvasElement, TextureStore>();
+
 /** Plays every particle effect the demo names, from the game's own particle systems, at any tick. */
 export function createEffects(replay: Replay & { effects: EffectStream }, stage: Stage, heroes: EffectModel[],
   unit: (handle: number) => EffectModel | undefined, requestDraw: () => void) {
   const { effects: stream, tickRate } = replay;
-  const { world } = stage;
+  const { world } = stage, canvas = stage.renderer.domElement;
+  const store: TextureStore = stores.get(canvas) ?? { views: 0 };
+  store.views++;
+  stores.set(canvas, store);
   const count = stream.effect.length;
   const kinds: (Kind | undefined)[] = [];
   const attached = heroes.map(() => [] as { tick: number; kind: Kind }[]);
@@ -273,8 +284,11 @@ export function createEffects(replay: Replay & { effects: EffectStream }, stage:
     }
     const systems = new Map(flown.map((path) => [path.slice(10, -5), compileEffect((name) => library.get(name), path, compiled)]));
     index = known;
-    textures = createTextures(known.sheets, known.materials, requestDraw);
-    stage.renderer.domElement.addEventListener('webglcontextrestored', textures.renew);
+    if (!store.textures) {
+      store.textures = createTextures(known.sheets, known.materials, requestDraw);
+      canvas.addEventListener('webglcontextrestored', store.textures.renew);
+    }
+    textures = store.textures;
     statuses = createStatuses(textures.get, requestDraw);
     draw = createEffectDraw(world, textures, stage.fog, requestDraw);
     for (const system of systems.values()) if (system) for (const each of systemsOf(system)) for (const name of draw.texturesOf(each)) textures.foresee(name);
@@ -935,8 +949,14 @@ export function createEffects(replay: Replay & { effects: EffectStream }, stage:
       if (ready && draw) stage.removeEffects(draw.pass);
       ready = false;
       draw?.dispose();
-      textures?.dispose();
       statuses?.dispose();
+      if (--store.views === 0) {
+        stores.delete(canvas);
+        if (store.textures) {
+          canvas.removeEventListener('webglcontextrestored', store.textures.renew);
+          store.textures.dispose();
+        }
+      }
     },
   };
 }

@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { Playback, replayEvents } from '../src/replay/playback.ts';
 import type { Fight } from '../src/replay/fights.ts';
 import { replayFixture } from './replayFixture.ts';
-import { replayFrames } from '../src/viewer/frames.ts';
+import { adaptiveResolution, replayFrames } from '../src/viewer/frames.ts';
 
 export function checkTransport() {
   const objective = { kind: 'Guardian' as const, team: 0, x: 0, y: 0, z: 0, yaw: 0, spawnTick: 0 };
@@ -47,6 +47,19 @@ export function checkTransport() {
   assert.deepEqual(byHero(0), [{ tick: 8, end: 118.5, from: 0, ability: 'citadel_ability_chrono_time_wall' }]);
   assert.deepEqual(byHero(1), [{ tick: 38, end: 46, from: 1, ability: 'citadel_ability_lightning_ball' }]);
   assert.deepEqual(byHero(2), []);
+  const resolution = adaptiveResolution();
+  let time = 1000, ratio = 1.5;
+  const begin = (gap: number, cpu: number, play = true) => ratio = resolution(play, ratio, 1.5, time += gap, cpu);
+  begin(0, 0);
+  for (let i = 0; i < 30; i++) assert.equal(begin(40, 38), 1.5, 'CPU work does not lower resolution');
+  for (let i = 0; i < 29; i++) assert.equal(begin(40, 5), 1.5);
+  assert.equal(begin(40, 5), 1.35, 'resize before drawing the next frame');
+  for (let i = 0; i < 179; i++) assert.equal(begin(16, 5), 1.35);
+  assert.equal(begin(16, 5), 1.5, 'fast playback recovers resolution');
+  for (let i = 0; i < 120; i++) begin(40, 5);
+  assert.equal(ratio, 1);
+  assert.equal(begin(40, 5, false), 1.5, 'pause restores the full picture');
+
   const frames: FrameRequestCallback[] = [];
   let playing = false;
   const repaint = replayFrames((now) => {

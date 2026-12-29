@@ -579,6 +579,7 @@ export function createView(container: HTMLElement, stage: Stage, replay: Replay,
           entry.missed = true;
           hurryHero(hero);
         }
+        if (!advancing) entry.seenBy = -1;
         if (close) label.visible &&= visible && index !== followed;
         if (!label.visible) return;
         if (close) {
@@ -612,7 +613,7 @@ export function createView(container: HTMLElement, stage: Stage, replay: Replay,
         }
         label.position.copy(group.position).setZ(group.position.z + LABEL_HEIGHT * scale);
       });
-      updateUnitPlates(tick, close && overlays ? camera : null, frustum, pixels, wallDistance, followed);
+      updateUnitPlates(tick, close && overlays ? camera : null, frustum, pixels, wallDistance, followed, advancing);
       figures.update(tick, frustum, camera.position, wallDistance, stage.sees, close && overlays, advancing, close ? eye : undefined);
       props.update(tick);
       updateFlashes(tick, close ? followed : -1);

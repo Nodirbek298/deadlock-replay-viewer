@@ -90,12 +90,12 @@ export function checkPlates() {
     look(1000);
     let traces = 0;
     const update = createUnitPlates(replay, labels, team => `team${team}`);
-    const shown = (tick: number, { clear = true, orbit = false, followed = 0 } = {}) => {
+    const shown = (tick: number, { clear = true, orbit = false, followed = 0, advancing = true } = {}) => {
       traces = 0;
       update(tick, orbit ? null : camera, frustum, 500, (_origin, _direction, far) => {
         traces++;
         return clear ? far : 5;
-      }, followed);
+      }, followed, advancing);
       return (labels.children as CSS2DObject[]).filter(label => label.visible)
         .map(({ element, position }) => ({ element: element as unknown as Element, position }));
     };
@@ -104,6 +104,9 @@ export function checkPlates() {
     assert.deepEqual(kinds(shown(2)), ['Guardian'], 'neither a Patron nor a dormant Shrine has a plate');
     assert.deepEqual(kinds(shown(3, { clear: false })), ['Guardian'], 'a plate behind cover fades instead of blinking');
     assert.deepEqual(kinds(shown(12, { clear: false })), [], 'plates do not show through walls');
+    shown(2);
+    assert.deepEqual(kinds(shown(3, { clear: false, advancing: false })), [], 'a short seek behind cover matches a direct seek');
+    assert.deepEqual(kinds(shown(4, { clear: false })), [], 'resuming cannot restore a stale plate');
     assert.deepEqual([kinds(shown(2)), kinds(shown(2, { clear: false, followed: 1 }))], [['Guardian'], []], 'another hero sees for themselves');
     assert.deepEqual(kinds(shown(3, { orbit: true })), [], 'orbit stays clear');
     assert.deepEqual(kinds(shown(3)), ['Guardian', 'Neutral']);

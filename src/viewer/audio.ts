@@ -3,7 +3,7 @@ import type { Playback } from '../replay/playback.ts';
 import { sampleHero } from '../replay/sample.ts';
 import type { HeroState } from '../replay/sample.ts';
 import { firstAtOrAfter } from '../replay/timeline.ts';
-import type { Hit, Replay } from '../replay/types.ts';
+import type { Hit, IncomingDamage, Replay } from '../replay/types.ts';
 
 interface Listener {
   x: number;
@@ -81,8 +81,10 @@ export function replaySounds(replay: Replay, selected: number, from: number, tic
     return (listener.rightX * Math.cos(angle) + listener.rightY * Math.sin(angle)) * 0.68;
   }
 
-  function impact(sound: 'hit' | 'unit' | 'hurt', hit: Pick<Hit, 'damage' | 'melee' | 'crit' | 'impact' | 'periodicAbility'> & { sourceYaw?: number }) {
-    const { damage, melee, crit } = hit;
+  function impact(sound: 'hit' | 'unit' | 'hurt',
+    hit: Pick<Hit, 'damage' | 'melee' | 'crit' | 'impact' | 'periodicAbility'> & Partial<Pick<IncomingDamage, 'kind' | 'sourceYaw'>>) {
+    const { damage, crit } = hit;
+    const melee = hit.melee || hit.kind === 'Melee';
     if (damage <= 0 || (hit.periodicAbility && !hit.impact && !melee)) return;
     const weight = Math.min(1, Math.sqrt(damage / 120));
     const rate = melee ? 0.72 : 1.14 - weight * 0.24;

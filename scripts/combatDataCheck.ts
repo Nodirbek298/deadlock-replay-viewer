@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import type { Entity } from '@deademx/deadlock';
 
 import icons from '../src/viewer/iconAssets.json' with { type: 'json' };
+import { replaySounds } from '../src/viewer/audio.ts';
 import { damageCounters, damageReport, reduction } from '../src/viewer/damage.ts';
 import { abilityId, isGun } from '../src/replay/ability.ts';
 import { recordUltimate } from '../src/replay/deadem.ts';
@@ -246,6 +247,12 @@ export function checkCombatData(replay: Replay) {
       }
     }
     for (const hit of replay.incoming ?? []) if (hit.ability && !isGun(hit.ability)) assert.ok(Object.hasOwn(icons, hit.ability), hit.ability);
+    const listener = { x: 0, y: 0, z: 0, rightX: 1, rightY: 0 };
+    for (const { tick, victim, crit, melee } of replay.hits) {
+      if (!crit && !melee) continue;
+      const hurt = replaySounds(replay, victim, tick - 1, tick, listener).get('hurt');
+      assert.ok(hurt && hurt.priority >= (melee ? 3 : 2), 'incoming hit feedback at tick ' + tick);
+    }
     const unnamed = replay.incoming?.filter((event) => event.kind === 'Damage' || event.kind === 'Ability' && !event.ability);
     assert.deepEqual(unnamed?.map((event) => [event.kind, event.damage]), [['Ability', first ? 232 : 269]],
       'the one packet with no source ability goes by its type of damage');

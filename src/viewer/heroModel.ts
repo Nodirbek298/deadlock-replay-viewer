@@ -281,7 +281,12 @@ const SETTLED = 5;
 /** Whether a hero stays on the ground, leaving aside steps and hops of a few samples. */
 export function staysGrounded(moves: ArrayLike<number>, sample: number) {
   let on = grounded(moves[sample]);
-  for (let i = sample, run = 0; i >= 0 && run < SETTLED; i--) {
+  let run = 0;
+  if (!on) {
+    const end = Math.min(moves.length, sample + SETTLED);
+    for (let i = sample + 1; i < end && !grounded(moves[i]); i++) run++;
+  }
+  for (let i = sample; i >= 0 && run < SETTLED; i--) {
     const now = grounded(moves[i]);
     run = now === on ? run + 1 : 1;
     on = now;

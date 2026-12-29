@@ -68,4 +68,8 @@ export async function checkFalls() {
   const on = ON_GROUND;
   const moves = [0, 0, 0, 0, 0, 0, on, on, 0, 0, on, on, on, on, on, 0, on, on, on | MANTLE, on];
   assert.deepEqual(moves.map((_, i) => staysGrounded(moves, i)), moves.map((_, i) => i >= 14), 'neither hops nor steps turn it');
+  const launch = [on, on, on, on, on, 0, 0, 0, 0, 0, on, on, on, on, on];
+  for (const i of [4, 5, 6, 7, 8, 9, 10, 13, 14, 7, 5, 4]) {
+    assert.equal(staysGrounded(launch, i), i < 5 || i >= 14, 'hide the ring from takeoff until a settled landing');
+  }
 }

@@ -13,7 +13,7 @@ import type { SpectatorAction } from './replay/spectator.ts';
 import { createReplayAudio } from './viewer/audio.ts';
 import { createRecording } from './viewer/recording.ts';
 import { effectLabel, killDescription, labelsReady, transactionLabel } from './viewer/labels.ts';
-import { replayFrames, write } from './viewer/frames.ts';
+import { overlayFrames, replayFrames, write } from './viewer/frames.ts';
 import { forgetFigures } from './viewer/figureModel.ts';
 import type { Opening } from './viewer/figures.ts';
 import { forgetModels, hasModel, hurryHero, isHere, renewTextures } from './viewer/heroModel.ts';
@@ -637,7 +637,7 @@ function updateReview(player: Playback) {
   if (range.textContent !== description) range.textContent = description;
 }
 
-let onMap = false;
+const overlays = overlayFrames();
 
 function frame(now: number) {
   if (!playback || !view || !drawMinimap) return false;
@@ -656,15 +656,15 @@ function frame(now: number) {
   playButton.classList.toggle('playing', playback.willPlay);
   const press = playback.willPlay ? 'Pause' : 'Play';
   if (playButton.ariaLabel !== press) playButton.ariaLabel = press;
-  view.update(tick, playback.playing, playback.playing && !playback.wraps && tick > from, drawHud?.reserved);
+  const advancing = playback.playing && !playback.wraps && tick > from;
+  view.update(tick, playback.playing, advancing, drawHud?.reserved);
   if (recording) recording.update(playback, from, rate, volume.valueAsNumber / 100, audioStart.valueAsNumber);
   else if (volume.valueAsNumber) audio.update(playback, selected, from, view.listener);
-  if (!document.body.hasAttribute('data-clean')) {
+  const draw = overlays(document.body.hasAttribute('data-clean') ? undefined : selected, advancing);
+  if (draw) {
     updateReview(playback);
-    // Browsers take a good part of a frame to lay out and paint these, so at play they take turns.
-    onMap = !onMap;
-    if (onMap || !playback.playing) drawMinimap(tick, selected, document.body.hasAttribute('data-map'), mapPointer);
-    if (!onMap || !playback.playing) drawHud?.update(tick, selected);
+    if (draw !== 'hud') drawMinimap(tick, selected, document.body.hasAttribute('data-map'), mapPointer);
+    if (draw !== 'map') drawHud?.update(tick, selected);
     write(clock, `${time} / ${playback.clockAt(playback.endTick)}`);
   }
   return playback.playing;

@@ -79,6 +79,20 @@ export function write(element: Element, text: string) {
   if (element.textContent !== text) element.textContent = text;
 }
 
+/** Alternate the cost of laying out the HUD and painting the minimap during steady playback. */
+export function overlayFrames() {
+  let previous: number | undefined;
+  let map = false;
+  return (hero: number | undefined, advancing: boolean) => {
+    const changed = hero !== previous;
+    previous = hero;
+    if (hero === undefined) return;
+    if (changed || !advancing) return 'both';
+    map = !map;
+    return map ? 'map' : 'hud';
+  };
+}
+
 export function replayFrames(draw: (now: number) => boolean, schedule = requestAnimationFrame) {
   let pending = false;
 

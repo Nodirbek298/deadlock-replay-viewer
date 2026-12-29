@@ -168,7 +168,7 @@ export function checkEffects() {
   const value = new Compiler().num(mapped)({ seed: 1, now, time: 0 } as System, 0);
   assert.ok(value >= 2 && value <= 3, 'a random input keeps none of the mapping it had before');
   const systems: Record<string, SystemData> = {};
-  for (const file of readdirSync(`${FX}/systems`)) if (/^(abilities-(familiar|inferno|shiv|tengu)|environment|generic|trooper|npc-tier2boss|weapon_fx-npc|upgrades)\.bin$/.test(file)) Object.assign(systems, JSON.parse(gunzipSync(readFileSync(`${FX}/systems/${file}`)).toString()));
+  for (const file of readdirSync(`${FX}/systems`)) if (/^(abilities-(familiar|inferno|ratking|shiv|tengu)|environment|generic|trooper|npc-tier2boss|weapon_fx-npc|upgrades)\.bin$/.test(file)) Object.assign(systems, JSON.parse(gunzipSync(readFileSync(`${FX}/systems/${file}`)).toString()));
   for (const { id } of [...UNIT_BEAMS.values(), { id: WALKER_BEAM.aim }, { id: WALKER_BEAM.fire }]) assert.ok(index.effects[id.toString(36)], `effect ${id}`);
 
   const asked = new Set<string>();
@@ -344,6 +344,23 @@ export function checkEffects() {
   beam.settle();
   assert.deepEqual(measure(beam), [], 'coincident endpoints give no light');
   assert.equal(measure(flash)[11], 0, 'point lights never reuse the previous beam');
+  const aura = start(compileEffect((name) => systems[name], 'particles/abilities/ratking/ratking_standard_bearer_aura_light.vpcf', known)!);
+  for (let i = 0; i < 12; i++) {
+    aura.step(STEP);
+    aura.settle();
+  }
+  const cone = measure(aura);
+  assert.equal(cone.length, 12);
+  const atAngle = (degrees: number) => -cone[10] * Math.cos(degrees * Math.PI / 180) + cone[11];
+  assert.ok(Math.abs(atAngle(10) - 1) < 1e-5 && Math.abs(atAngle(50)) < 1e-5, 'the aura points down and fades between its two angles');
+  const sleep = start(compileEffect((name) => systems[name], 'particles/abilities/familiar/familiar_naptime_cone_indicator_light.vpcf', known)!);
+  sleep.setPoint(2, 748, 982, 38);
+  sleep.step(STEP);
+  sleep.settle();
+  const wide = measure(sleep);
+  assert.ok(wide[8] > 0 && wide[11] < 0 && Math.abs(wide[7] + 5) < 1e-5, 'Rem faces along the control point with half intensity at 90% range');
+  sleep.setPoint(2, 748, 982, 20);
+  assert.ok(measure(sleep)[8] > wide[8], 'the cone narrows as its control point changes');
   target.dispose();
   const state = (system: System): number[] => [system.count, ...system.now.subarray(0, system.count * ROW), ...system.children.flatMap(state)];
   for (const [path, ticks] of [

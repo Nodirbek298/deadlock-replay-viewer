@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 
-import { AT, ROW } from './effectSim.ts';
+import { AT, axesOf, ROW } from './effectSim.ts';
 import type { Num, System } from './effectSim.ts';
 import { TOON } from './heroShading.ts';
 import { CHARACTER, LIGHT_AT, LIGHT_ON } from './lighting.ts';
@@ -46,7 +46,7 @@ const fragmentShader = `
   uniform vec3 eye, haze;
   uniform vec2 hazeRange;
   // The place from the eye and the range of each light, then its color and how fast it fades before its end.
-  // A beam also has an offset to its end and the inverse squared length.
+  // Positive w holds a beam's inverse squared length. Negative w shifts a spotlight's scaled cosine.
   uniform vec4 lights[${MAX_LIGHTS * 3}];
   uniform int count;
   varying vec3 place;
@@ -64,7 +64,7 @@ const fragmentShader = `
     for (int i = 0; i < count; i++) {
       vec4 light = lights[i * 3], color = lights[i * 3 + 1], span = lights[i * 3 + 2];
       vec3 to = light.xyz - at;
-      vec3 closest = to + span.xyz * clamp(-dot(to, span.xyz) * span.w, 0.0, 1.0);
+      vec3 closest = span.w > 0.0 ? to + span.xyz * clamp(-dot(to, span.xyz) * span.w, 0.0, 1.0) : to;
       float square = dot(closest, closest);
       if (square >= light.w * light.w) continue;
       float away = sqrt(square);
@@ -74,8 +74,13 @@ const fragmentShader = `
         vec3 end = to + span.xyz;
         float a = max(length(to), 1e-3), b = max(length(end), 1e-3);
         diffuse = dot(outward, to / a + end / b) / max(a * b + dot(to, end), 1.0);
-      } else diffuse = dot(outward, to) / max(away, 1e-3) / max(square, 1.0);
-      sum += color.rgb * max(0.0, diffuse) * smoothstep(0.0, 1.0, (1.0 - away / light.w) * color.w);
+      } else {
+        vec3 direction = to / max(away, 1e-3);
+        diffuse = dot(outward, direction);
+        if (color.w > 0.0) diffuse /= max(square, 1.0);
+        if (span.w < 0.0) diffuse *= smoothstep(0.0, 1.0, dot(-direction, span.xyz) + span.w);
+      }
+      sum += color.rgb * max(0.0, diffuse) * smoothstep(0.0, 1.0, (1.0 - away / light.w) * abs(color.w));
     }
     // Also leaves out what is not a number, which bloom would spread.
     if (!(sum.r + sum.g + sum.b > 0.0)) discard;
@@ -94,6 +99,7 @@ const fragmentShader = `
 
 export interface Lamp {
   beam?: boolean;
+  cone?: { inner: Num; outer: Num; half?: number };
   /** Lumens if it has a skirt, per meter for a beam. */
   intensity: Num;
   /** Its range, or without a skirt how many times that is its particle's radius. */
@@ -123,7 +129,7 @@ export function createEffectLights(world: THREE.Object3D, shared: Record<string,
   const scene = new THREE.Scene();
   scene.matrixWorldAutoUpdate = false;
   scene.add(mesh);
-  const center = new THREE.Vector3();
+  const center = new THREE.Vector3(), axes = new Float32Array(9);
   let added = 0;
 
   return {
@@ -136,7 +142,7 @@ export function createEffectLights(world: THREE.Object3D, shared: Record<string,
     },
 
     /** Systems come farthest first, so that the nearest lights are the ones kept. */
-    add({ intensity, reach, linearity, skirt, scale, beam }: Lamp, s: System, eye: THREE.Vector3, camera: THREE.PerspectiveCamera) {
+    add({ intensity, reach, linearity, skirt, scale, beam, cone }: Lamp, s: System, eye: THREE.Vector3, camera: THREE.PerspectiveCamera) {
       const { now } = s;
       const end = (beam ? s.count - 1 : s.count) * ROW;
       let step = ROW;
@@ -173,7 +179,8 @@ export function createEffectLights(world: THREE.Object3D, shared: Record<string,
           color[k] = toLinear(Math.min(1, Math.max(0, channel * scaled[k]))) * strength;
         }
         let range = radius, match = beam ? LUMEN * length * 0.0254 : LUMEN;
-        if (!skirt) {
+        if (cone?.half) match = 1;
+        else if (!skirt) {
           const l = Math.min(1, Math.max(0, linearity(s, -1))), q = 1 - l;
           const line = l < 0.001 ? 0 : l, square = q < 0.001 ? 0 : q;
           // Intensity is how bright it is 100 units away.
@@ -190,11 +197,21 @@ export function createEffectLights(world: THREE.Object3D, shared: Record<string,
         lights[to + 2] = z - eye.z;
         lights[to + 3] = range;
         for (let k = 0; k < 3; k++) lights[to + 4 + k] = color[k] * match;
-        lights[to + 7] = 1 / Math.max(1e-3, skirt ? skirt(s, i) : SKIRT);
-        lights[to + 8] = dx;
-        lights[to + 9] = dy;
-        lights[to + 10] = dz;
-        lights[to + 11] = beam ? 1 / (length * length) : 0;
+        // Negative means constant intensity up to the fade, whose midpoint is the authored half brightness.
+        lights[to + 7] = cone?.half ? -0.5 / (1 - cone.half) : 1 / Math.max(1e-3, skirt ? skirt(s, i) : SKIRT);
+        if (cone) {
+          const radians = Math.PI / 180;
+          axesOf(now[i + AT[20]] / radians, now[i + AT[12]] / radians, 0, axes);
+          const outer = Math.cos(Math.min(90, cone.outer(s, i)) * radians);
+          const width = Math.max(1e-5, Math.cos(cone.inner(s, i) * radians) - outer);
+          for (let k = 0; k < 3; k++) lights[to + 8 + k] = axes[k] / width;
+          lights[to + 11] = -outer / width;
+        } else {
+          lights[to + 8] = dx;
+          lights[to + 9] = dy;
+          lights[to + 10] = dz;
+          lights[to + 11] = beam ? 1 / (length * length) : 0;
+        }
         count.value = Math.min(added, MAX_LIGHTS);
         widen(center.set(x, y, z).applyMatrix4(mesh.matrixWorld).applyMatrix4(camera.matrixWorldInverse), range, camera);
         if (beam) widen(center.set(x + dx, y + dy, z + dz).applyMatrix4(mesh.matrixWorld).applyMatrix4(camera.matrixWorldInverse), range, camera);

@@ -517,6 +517,22 @@ export function checkEffects() {
   draw.fill([napalm], 1);
   assert.ok(surface.visible);
   assert.deepEqual(surface.positionArray.subarray(0, 3 * surface.count), vertices, 'rewind rebuilds the same field without residue');
+  const spread = start(napalm.system);
+  spread.step(STEP);
+  for (let i = 0; i < spread.count; i++) spread.now[i * ROW] = i * 16 - 120;
+  draw.fill([spread], 1);
+  const separated = surface.children.find(child => child instanceof THREE.InstancedMesh);
+  assert.ok(separated?.visible && separated.count === spread.count && separated.count > 0, 'each subcell drop stays visible');
+  assert.equal(surface.geometry.drawRange.count, 0, 'the dense surface was cleared');
+  surface.updateMatrix();
+  const transform = new THREE.Matrix4();
+  for (let i = 0; i < spread.count; i++) {
+    separated.getMatrixAt(i, transform);
+    const center = new THREE.Vector3().setFromMatrixPosition(transform).applyMatrix4(surface.matrix);
+    assert.ok(center.distanceTo(new THREE.Vector3().fromArray(spread.now, i * ROW)) < 1e-4, 'each drop follows its simulated center');
+  }
+  draw.fill([napalm], 1);
+  assert.ok(!separated.visible && surface.geometry.drawRange.count > 0, 'rewind removes the dispersed drops');
 
   // Rem asleep on an ally's back, who holds a candle.
   const rem = start(compileEffect((name) => systems[name], 'particles/abilities/familiar/familiar_tagalong_entity.vpcf', known)!);

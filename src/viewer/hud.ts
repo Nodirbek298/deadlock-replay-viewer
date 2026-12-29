@@ -14,7 +14,8 @@ import { write } from './frames.ts';
 import { abilityImage, damageImage, hasPicture, heroImage, hudImage, mapImage } from './icons.ts';
 import { effectLabel, killDescription, labelFor, labelsReady, sourceLabel, transactionLabel } from './labels.ts';
 import { teamColor } from './scene.ts';
-import { heroPower, investmentFill, levelProgress, quickbuyStatus, shopItem } from './shop.ts';
+import { createItemCard } from './itemCard.ts';
+import { heroPower, investmentFill, levelProgress, quickbuyStatus } from './shop.ts';
 import { blowsTo, formatSouls, hurtFor, isLowHealth, recentLoss, soulCounts, soulsShown } from './vitals.ts';
 
 interface HeroInfo {
@@ -101,15 +102,6 @@ function scoreboardTick({ connection = [] }: HeroTrack, tick: number) {
   if (i < 0 || connection[i].value === 'connected') return tick;
   while (i > 0 && connection[i - 1].value !== 'connected') i--;
   return connection[i].tick;
-}
-
-const ROMAN = ['', 'I', 'II', 'III', 'IV', 'V'];
-
-function itemTile(tile: HTMLElement, item: string) {
-  const { kind = '', tier = 0 } = shopItem(item) ?? {};
-  tile.className = 'item ' + kind;
-  tile.append(abilityImage(item, ''));
-  if (tier) tile.append(el('small', '', ROMAN[tier]));
 }
 
 /** The top bar, kill feed and followed hero's panel, drawn into `root`. */
@@ -469,6 +461,7 @@ export function createHud(root: HTMLElement, replay: Replay, onSelect: (hero: nu
     return { at, row, time };
   });
   stats.append(readouts, bar, resources, inventory, queue);
+  const itemCard = createItemCard(stats, replay);
   panel.append(watching, controls, stats, abilities, timers, district);
   root.replaceChildren(top, feed, panel, incoming);
 
@@ -480,6 +473,7 @@ export function createHud(root: HTMLElement, replay: Replay, onSelect: (hero: nu
     lastTick = -1;
     panel.hidden = index < 0;
     root.classList.toggle('following', index >= 0);
+    itemCard.hide();
     lastItems = undefined;
     queued = undefined;
     effects.replaceChildren();
@@ -550,6 +544,7 @@ export function createHud(root: HTMLElement, replay: Replay, onSelect: (hero: nu
   });
 
   return {
+    dismissItem: itemCard.hide,
     update(tick: number, selected: number) {
       tick = Math.floor(tick);
       if (tick === lastTick && selected === shown && scope.value === lastPeriod && spacious.matches === wide) return;
@@ -872,20 +867,16 @@ export function createHud(root: HTMLElement, replay: Replay, onSelect: (hero: nu
           const item = current.items[i];
           const cell = el('span');
           if (!item) return cell;
-          const order = lastAtOrBefore(orders.filter(e => e.item === item), current.tick);
-          const title = order && !order.sell
-            ? transactionLabel(order) + ' · ' + formatClock(replay.clock[Math.floor(order.tick / ticksPerSample)])
-            : labelFor(item);
-          cell.title = title;
-          cell.tabIndex = 0;
           cell.setAttribute('role', 'listitem');
-          cell.setAttribute('aria-label', title);
-          itemTile(cell, item);
+          itemCard.tile(cell, item);
           const timers = hero.cooldowns?.[abilityId(item)];
           if (timers?.length) itemTimers.push({ cell, timers });
           return cell;
         });
+        const focused = document.activeElement;
+        const restore = focused instanceof HTMLElement && inventory.contains(focused) && focused.dataset.item;
         inventory.replaceChildren(...cells);
+        if (restore) cells.find(cell => cell.dataset.item === restore)?.focus({ preventScroll: true });
         ['weapon', 'spirit', 'vitality'].forEach((kind, i) => {
           gauges[i].style.setProperty('--invested', investmentFill(current.items, kind) + '%');
         });
@@ -903,11 +894,14 @@ export function createHud(root: HTMLElement, replay: Replay, onSelect: (hero: nu
       if (repriced) {
         if (wanted?.[0] !== queued?.[0]) {
           const tile = el('span');
-          if (wanted?.length) itemTile(tile, wanted[0]);
+          if (wanted?.length) {
+            itemCard.tile(tile, wanted[0]);
+            tile.setAttribute('role', 'img');
+          }
           queue.replaceChildren(tile, queueCount);
         }
         queued = wanted;
-        queue.title = wanted?.length ? 'Quick buy: ' + wanted.map((item) => labelFor(item)).join(', ') : '';
+        if (wanted?.length) queue.firstElementChild!.setAttribute('aria-label', 'Quick Buy · ' + wanted.map(item => labelFor(item)).join(', '));
       }
       queue.hidden = !wanted?.length || !current;
       if (wanted?.length && current && (repriced || current !== priced || balance !== wealth)) {
@@ -933,6 +927,8 @@ export function createHud(root: HTMLElement, replay: Replay, onSelect: (hero: nu
           cell.style.removeProperty('--left');
         }
       }
+      if (current) itemCard.update(tick, current.items, orders, wanted, hero.balance?.[sample]);
+      else itemCard.hide();
       abilities.classList.toggle('riding', !!(hero.moves[sample] & ZIPLINE));
       const catalog = info[hero.heroId];
       for (const [i, slot] of slots.entries()) {
@@ -960,24 +956,38 @@ export function createHud(root: HTMLElement, replay: Replay, onSelect: (hero: nu
         slot.charges.hidden = !charge;
         let title = locked ? `${slot.label} (Locked)` : slot.label;
         if (rank !== undefined) title += ' \u00b7 ' + rank + '/3 upgrades';
+        let nextCharge = 0;
         if (charge) {
           const count = String(charge.count);
-          write(slot.charges, count);
-          const fill = charge.duration ? 1 - Math.min(1, charge.remaining / charge.duration) : 1;
-          slot.charges.style.setProperty('--fill', String(fill));
-          title += ' · ' + count + (charge.count === 1 ? ' charge' : ' charges');
-          if (charge.remaining) title += ' · Next in ' + Math.ceil(charge.remaining / tickRate) + 's';
+          const { capacity } = charge;
+          const remaining = capacity === charge.count ? 0 : charge.remaining;
+          const fill = remaining && charge.duration ? 1 - Math.min(1, remaining / charge.duration) : 0;
+          slot.charges.classList.toggle('segments', !!capacity);
+          write(slot.charges, capacity ? '' : count);
+          if (capacity) {
+            slot.charges.style.setProperty('--step', 100 / capacity + '%');
+            slot.charges.style.setProperty('--full', 100 * charge.count / capacity + '%');
+            slot.charges.style.setProperty('--fill', 100 * (charge.count + fill) / capacity + '%');
+            title += ' · ' + count + '/' + capacity + (capacity === 1 ? ' charge' : ' charges');
+          } else {
+            slot.charges.style.setProperty('--fill', String(fill));
+            title += ' · ' + count + (charge.count === 1 ? ' charge' : ' charges');
+          }
+          nextCharge = Math.ceil(remaining / tickRate);
+          if (nextCharge) title += ' · Next in ' + nextCharge + 's';
         }
+        const last = locked || ult ? undefined : lastAtOrBefore(slot.timers, tick);
+        const left = locked ? 0 : ult?.remaining ?? (last ? last.ready - tick : 0);
+        const duration = ult?.duration ?? last?.duration ?? 0;
+        const seconds = Math.ceil(left / tickRate);
+        if (seconds > 0 && seconds !== nextCharge) title += ' · Cooldown ' + seconds + 's';
         if (slot.slot.title !== title) {
           slot.slot.title = title;
           slot.slot.setAttribute('aria-label', title);
         }
-        const last = locked || ult ? undefined : lastAtOrBefore(slot.timers, tick);
-        const left = ult?.remaining ?? (last ? last.ready - tick : 0);
-        const duration = ult?.duration ?? last?.duration ?? 0;
         slot.slot.classList.toggle('cooling', left > 0);
         slot.slot.style.setProperty('--left', duration && left > 0 ? String(Math.min(1, left / duration)) : '0');
-        write(slot.cooldown, left > 0 ? String(Math.ceil(left / tickRate)) : '');
+        write(slot.cooldown, left > 0 ? String(seconds) : '');
       }
     },
   };

@@ -577,6 +577,7 @@ function setZoom(share: number) {
 let mapPointer: { x: number; y: number } | undefined;
 
 function setMapView(open: boolean) {
+  if (open) drawHud?.dismissItem();
   mapPointer = undefined;
   if (choices.matches(':popover-open')) choices.hidePopover();
   requestDraw();
@@ -726,7 +727,7 @@ shortcuts.set('Escape', () => {
 let tap: PointerEvent | undefined;
 viewport.addEventListener('pointerdown', (event) => {
   if (!event.isPrimary || !(event.target instanceof HTMLCanvasElement)) return;
-  if (document.querySelector(':popover-open')) settled = event.timeStamp;
+  if (drawHud?.dismissItem() || document.querySelector(':popover-open')) settled = event.timeStamp;
   if (event.timeStamp - settled < DOUBLE_CLICK_MS) return;
   const dismiss = document.body.matches('[data-clean], [data-map]');
   if (dismiss ? event.button === 0 : selected >= 0 && shoulder && (event.button === 0 || event.button === 2)) tap = event;
@@ -867,6 +868,7 @@ addEventListener('keydown', (event) => {
   const action = shortcuts.get(code);
   if (!playback || !action || event.ctrlKey || event.altKey || event.metaKey || target === audioStart) return;
   if (choices.matches(':popover-open') && (code === 'Escape' || code === 'Space')) return;
+  if (code === 'Escape' && drawHud?.dismissItem()) return;
   if (document.body.hasAttribute('data-pointed')) (document.activeElement as HTMLElement | null)?.blur();
   else if (target === volume || target instanceof HTMLSelectElement) return;
   else if (code === 'Space' && target instanceof HTMLButtonElement) return;

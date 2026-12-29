@@ -121,7 +121,7 @@ export function chargeAt(hero: Pick<HeroTrack, 'charges'>, id: number, tick: num
   const state = history && lastAtOrBefore(history, tick);
   if (!state) return undefined;
   const remaining = Math.max(0, state.ready - tick);
-  return { count: state.count, remaining, duration: remaining > 0 ? state.duration : 0 };
+  return { count: state.count, capacity: state.capacity, remaining, duration: remaining > 0 ? state.duration : 0 };
 }
 
 /** Cooldown values are in replay ticks. A dead hero's timer can still run. */

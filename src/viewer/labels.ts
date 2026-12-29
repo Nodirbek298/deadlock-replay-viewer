@@ -17,10 +17,10 @@ export function killDescription(kill: Kill, describe: (index: number) => string)
   return parts.join(' \u00b7 ');
 }
 
-export function transactionLabel({ item, sell, quickbuy, delta }: ItemTransaction) {
+export function transactionLabel({ item, sell, quickbuy, delta }: ItemTransaction, includeName = true) {
   const action = sell ? 'Sold' : quickbuy ? 'Quick Buy' : 'Bought';
   const change = delta === undefined ? '' : ' · ' + (delta > 0 ? '+' : '') + delta + ' souls';
-  return action + ' · ' + labelFor(item) + change;
+  return action + (includeName ? ' · ' + labelFor(item) : '') + change;
 }
 
 export function effectLabel(effect: ActiveEffect) {

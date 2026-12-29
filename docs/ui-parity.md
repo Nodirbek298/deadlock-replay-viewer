@@ -62,7 +62,7 @@ The game blends its HUD in linear light and a browser does not, so a faint light
 | Items | `citadel_mods_purchased_panel`, `citadel_shop_mod_icon` | 54 cells, 7 gap (frame) | Card colour of the item kind | Bottom left, two rows of six |
 | Abilities | `hud_abilities` `.button_container` | 70 disc, 90 apart (frame), 70% icon | Team ring, off-white icon, `ability_frame_2` and `ability_frame_3` from the second upgrade | Bottom centre, middle two raised |
 | Ability points | `hud` `.APCurrencyAmount`, `.APCurrencyIcon` | 28 text, 16 icon | `#69E799`, `ap_icon` | Under the abilities |
-| Ability charges | `hud_ability_icon_active` `#charges_container` | 24 disc, 23 in the game | Off-black, refill ring in soul green | Top right of the ability |
+| Ability charges | `hud_ability_icon` `.stack_charges` | One segment per known charge slot | Off-white available, soul green refilling | Above the ability disc |
 | Minimap | `hud_minimap`, `hud` `#minimap_persp` | 420 plate (frame), 90% of it map | Black plate cut out by `compass_frame_mask` | Bottom right, 226 up (frame) |
 | District | `hud` `#minimap_location` | 11.8 text (frame) | Off-white on off-black | Corner of the minimap, turned 30° (frame) |
 | Minimap streets | `minimap_midtown_mid` image | Full map | Its own, opacity raised for sRGB | Over the view cone |
@@ -117,8 +117,8 @@ The game spreads its marks for distant heroes, damage and souls 1.19 times farth
 - The timers beside the minimap follow a community HUD mod. The game has no such list.
 - The crosshair and hit marker are drawn in code. The game ships no texture for either of the common ones.
 - Damage, healing and soul numbers in the world have no Panorama file. The viewer sets their size and movement itself.
-- Pointing at an item shows its name and when it was bought. The game's shop card, `tooltips/citadel_tooltip_mod_hover`, is not drawn.
-- The game shows ability charges as a divided bar over the button, `hud_ability_icon` `.stack_charges`. The numbered disc is the one it uses for active items.
+- The item card uses the viewer’s layout with the bundled item images, tier, component prices and known weapon damage and spirit bonuses. Purchase and sale details follow the replay. The full descriptions and conditional effects in `tooltips/citadel_tooltip_mod_hover` are unavailable.
+- The viewer infers charge capacity from observed full counts and confirmed grants during a refill. Until capacity is known it shows the count and refill ring.
 - Active effects under the top bar, the review tools, the orbit camera's name plates and the start screen belong to the viewer.
 - Labels and numbers the game sets in its licensed sans-serif use Valve Oracle.
 - The damage report merges an ability's secondary hits into its row, and the width of its hero columns is chosen to fit seven.

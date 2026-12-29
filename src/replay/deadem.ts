@@ -546,6 +546,25 @@ function recordSignature(track: TrackBuilder, index: number, ability: Entity, ti
   (track.charges[id] ??= []).push({ tick, count, ready, duration });
 }
 
+function chargeCapacities(history: ChargeState[], upgrades: Signature['upgrades'], orders: { tick: number; sell: boolean }[]) {
+  for (const [i, state] of history.entries()) {
+    if (!state.duration) {
+      if (state.count) state.capacity = state.count;
+      continue;
+    }
+    const prev = history[i - 1];
+    if (!prev?.capacity || orders.some(o => o.sell && o.tick > prev.tick && o.tick <= state.tick)) continue;
+    let capacity = prev.capacity;
+    // Billy can refund a use without restarting the timer. Only a rank or item grant adds slots.
+    if (state.count > prev.count && state.ready === prev.ready &&
+      (upgrades?.some((u, j) => u.tick === state.tick && j > 0 && u.rank > upgrades[j - 1].rank) ||
+        orders.some(o => o.tick === state.tick && !o.sell))) {
+      capacity += state.count - prev.count;
+    }
+    if (state.count <= capacity) state.capacity = capacity;
+  }
+}
+
 interface UnitBuilder {
   unit: Unit;
   health: number[];
@@ -2053,10 +2072,13 @@ export const deademParser: ReplayParser = {
       const names = ['EntityNames', 'CombatLogNames'].flatMap((table) =>
         demo.stringTableContainer.getByName(table)?.getEntries().map((entry) => entry.key) ?? []);
       const abilityNames = abilityIndex([...names, ...casts.map((cast) => cast.ability)]);
-      const signatureIds = tracks.map((track) => {
+      const purchases = transactions.finish(abilityNames, heroOfSlot);
+      const signatureIds = tracks.map((track, index) => {
+        const extra = purchases.filter(order => order.hero === index && order.item === 'upgrade_extra_charge');
         // A temporary rank change alone can set a single charge on an ordinary spell.
         for (const [id, history] of Object.entries(track.charges)) {
           if (!history.some(state => state.duration > 0 || state.count > 1)) delete track.charges[Number(id)];
+          else chargeCapacities(history, track.signatures.find(slot => slot?.id === Number(id))?.upgrades, extra);
         }
         const ids = new Set<number>();
         for (const slot of track.signatures) {
@@ -2148,7 +2170,7 @@ export const deademParser: ReplayParser = {
         neutrals,
         camps,
         shops,
-        transactions: transactions.finish(abilityNames, heroOfSlot),
+        transactions: purchases,
         pickups,
         pulseFields: grenades.fields,
         modifiers: modifiers.finish(clock.length),

@@ -8,13 +8,32 @@ const items = rules.items as Record<string, { spirit?: number; weapon?: number; 
 const ALL_SLOTS = 12;
 const STARTING_SOULS = 600;
 
-export const shopItem = (name: string) => shopItems[name];
-const itemPrice = (item: string) => rules.prices[shopItem(item)?.tier ?? 0] ?? 0;
+export const shopItem = (name: string) => Object.hasOwn(shopItems, name) ? shopItems[name] : undefined;
+
+function itemPrice(item: string) {
+  const entry = shopItem(item);
+  return entry?.cost || rules.prices[entry?.tier ?? 0] || 0;
+}
+
 const components = (item: string, carried: readonly string[]) => (items[item]?.components ?? []).filter((part) => carried.includes(part));
 
 /** What an item still costs after the components the hero already carries. */
 export const itemCost = (item: string, carried: readonly string[]) =>
   components(item, carried).reduce((cost, part) => cost - itemPrice(part), itemPrice(item));
+
+export function itemDetails(item: string, carried: readonly string[] = []) {
+  const entry = shopItem(item);
+  if (!entry) return;
+  const { kind, tier } = entry;
+  const { weapon, spirit, components: parts = [] } = items[item] ?? {};
+  // The seasonal broker's zero investment does not establish a soul price.
+  const total = entry.cost || undefined;
+  return {
+    kind, tier, weapon, spirit, total,
+    price: total ? itemCost(item, carried) : undefined,
+    components: parts.map(item => ({ item, owned: carried.includes(item) })),
+  };
+}
 
 /** Counts the queued items the hero can buy one after the other, and whether the next one has no slot to go in. */
 export function quickbuyStatus(queue: readonly string[], { items: carried, inventorySlots }: Pick<HeroStats, 'items' | 'inventorySlots'>, souls: number) {

@@ -85,6 +85,8 @@ export async function checkIcons() {
   const order = { tick: 3, hero: 0, item: 'upgrade_missing_item', quickbuy: true, sell: false };
   assert.equal(transactionLabel(order), 'Quick Buy \u00b7 missing item');
   assert.equal(transactionLabel({ ...order, sell: true, delta: 400 }), 'Sold \u00b7 missing item \u00b7 +400 souls');
+  assert.equal(transactionLabel({ ...order, sell: true, delta: 400 }, false), 'Sold \u00b7 +400 souls');
+  assert.equal(transactionLabel({ ...order, delta: -800 }, false), 'Quick Buy \u00b7 -800 souls');
   const items = Object.keys(labels).filter(key => key.startsWith('upgrade_'));
   checkNames(labels);
   checkShop(items);

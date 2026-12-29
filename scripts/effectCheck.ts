@@ -357,6 +357,16 @@ export function checkEffects() {
   const repeats = corners[(draw.quads - 1) * 36 + 15] - corners[11];
   const distance = trail.now[(trail.count - 1) * ROW + AT[26]] - trail.now[AT[26]];
   assert.ok(distance > 0 && Math.abs(repeats - distance / 120) < 1e-5, 'the soul trail repeats once per 120 units of recorded distance');
+  const jump = start(compileEffect(name => systems[name], 'particles/generic/wall_jump_directional_flash.vpcf', known)!);
+  for (let i = 0; i < 5; i++) jump.step(STEP);
+  draw.fill([jump], 1);
+  assert.equal(draw.quads, 1, 'a wall jump facing the camera shows its directional flash');
+  jump.now.set([0.5, Math.sqrt(0.75), 0], AT[21]);
+  draw.fill([jump], 1);
+  assert.ok(draw.quads === 1 && Math.abs(corners[31] - 0.5) < 0.01, 'the wall flash fades at an oblique angle');
+  jump.now.set([0, 1, 0], AT[21]);
+  draw.fill([jump], 1);
+  assert.equal(draw.quads, 0, 'the flash fades out when the wall normal is perpendicular to the view');
   const drawWarp = (path: string, radius: number) => {
     const warp = start(compileEffect((name) => systems[name], `particles/${path}.vpcf`, known)!);
     for (let i = 0; i < 4; i++) {

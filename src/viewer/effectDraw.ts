@@ -954,7 +954,8 @@ export function createEffectDraw(world: THREE.Object3D, textures: Textures, fog:
         // The narrower end squeezes its texture sideways, so the picture tapers without a crease.
         const head = Math.max(1e-3, n.headTaper(s, i)), tail = Math.max(1e-3, n.taper(s, i));
         if (unseen(now[i], now[i + 1], now[i + 2], length * (1 + Math.abs(forward)) + radius * Math.max(head, tail))) continue;
-        const alpha = shade(look, s, i) * faded;
+        let alpha = shade(look, s, i) * faded;
+        if (look.dots) alpha *= facingFade(o, now[i + NORMAL], now[i + NORMAL + 1], now[i + NORMAL + 2], now[i], now[i + 1], now[i + 2]);
         if (!(alpha > 0.004)) continue;
         up[0] = dx / moved;
         up[1] = dy / moved;

@@ -90,9 +90,10 @@ export function damageReport(replay: Replay, hero: number) {
   let rows: DamageSource[] = [];
   return (tick: number, seconds = 0, outgoing = false, full = false) => {
     const { hits, blocks, absorbed: totals } = outgoing ? dealt : taken;
-    // A life stays on the report after its death, until the next one takes a hit.
-    const last = taken.hits[firstAtOrAfter(taken.hits, tick, false) - 1];
-    const shown = lives[firstAtOrAfter(lives, last?.tick ?? 0, false) - 1];
+    // The incoming report keeps the last death until the hero takes another hit.
+    let last = lastAtOrBefore(taken.hits, tick)?.tick ?? 0;
+    if (outgoing) last = Math.max(last, lastAtOrBefore(dealt.hits, tick)?.tick ?? 0);
+    const shown = lastAtOrBefore(lives, last);
     const ended = !full && !!shown && shown.end <= tick;
     const until = ended ? Math.min(tick, shown.end + replay.tickRate) : tick;
     const since = seconds ? until - seconds * replay.tickRate : shown?.tick ?? 0;

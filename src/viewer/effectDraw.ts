@@ -30,7 +30,7 @@ const GRADIENTS = 512;
 const GRADIENT_SIZE = 128;
 /** Slots from here on are rows of the gradient texture. */
 const FIRST_GRADIENT = 100;
-const DECAL = 1, REFRACT = 2;
+const DECAL = 1, REFRACT = 2, SOLID = 4;
 /** Pixels of the picture to one of what is drawn for the glow alone, across and down. */
 const GLOW_GRAIN = 4;
 /** Depths stay between -(2 ** 30) and 2 ** 30, which are compared without garbage. */
@@ -451,7 +451,7 @@ const fragmentShader = `
       float scale = max(max(dot(dx, dx), dot(dy, dy)), 1.0 / dot(size, size));
       vec2 delta = vec2(dot(warp, dx), dot(warp, dy)) * (body.w * c.a / scale);
       vec2 at = gl_FragCoord.xy + delta;
-      float alpha = c.a * smoothstep(0.0, 1.0, length(delta)) * smoothstep(0.01, 0.025, length(warp));
+      float alpha = (row.y & ${SOLID}) != 0 ? 1.0 : c.a * smoothstep(0.0, 1.0, length(delta)) * smoothstep(0.01, 0.025, length(warp));
       if (alpha <= 0.0 || any(lessThan(at, vec2(0.5))) || any(greaterThan(at, size - 0.5))) discard;
       // Bilinear filtering can pull a foreground edge from any of the four neighbors.
       ivec2 lo = ivec2(at - 0.5), hi = ivec2(ceil(at - 0.5));
@@ -710,6 +710,7 @@ export function createEffectDraw(world: THREE.Object3D, textures: Textures, fog:
     put(5, z.num(o.flDiffuseAmount, 1));
     put(6, z.num(o.flDesaturation));
     if (o.bRefract) {
+      if (o.bRefractSolid) row[1] |= SOLID;
       put(7, z.num(o.flRefractAmount));
       if (o.nRefractBlurType === 'BLURFILTER_BOX') row[19] = Math.min(3, o.nRefractBlurRadius ?? 0);
     }

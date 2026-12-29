@@ -168,7 +168,7 @@ export function checkEffects() {
   const value = new Compiler().num(mapped)({ seed: 1, now, time: 0 } as System, 0);
   assert.ok(value >= 2 && value <= 3, 'a random input keeps none of the mapping it had before');
   const systems: Record<string, SystemData> = {};
-  for (const file of readdirSync(`${FX}/systems`)) if (/^(abilities-(chrono|familiar|inferno|ratking|shiv|tengu)|environment|generic|trooper|npc-tier2boss|weapon_fx-npc|upgrades)\.bin$/.test(file)) Object.assign(systems, JSON.parse(gunzipSync(readFileSync(`${FX}/systems/${file}`)).toString()));
+  for (const file of readdirSync(`${FX}/systems`)) if (/^(abilities-(chrono|familiar|inferno|ratking|shiv|tengu|unicorn)|environment|generic|trooper|npc-tier2boss|weapon_fx-npc|upgrades)\.bin$/.test(file)) Object.assign(systems, JSON.parse(gunzipSync(readFileSync(`${FX}/systems/${file}`)).toString()));
   for (const { id } of [...UNIT_BEAMS.values(), { id: WALKER_BEAM.aim }, { id: WALKER_BEAM.fire }]) assert.ok(index.effects[id.toString(36)], `effect ${id}`);
 
   const asked = new Set<string>();
@@ -318,7 +318,11 @@ export function checkEffects() {
   drawWarp('abilities/shiv/shiv_dash_impact_ring', 1);
   drawWarp('abilities/shiv/shiv_defer_damage_post_warp', 2);
   drawWarp('abilities/chrono/chrono_time_bomb_aoe_warp', 3);
+  drawWarp('abilities/unicorn/unicorn_prismatic_shield_refract', 0);
+  assert.equal(params[1], 6, 'the prismatic shield draws its refracted background opaque');
+  assert.equal(params[7], Math.fround(0.08));
   const ripple = drawWarp('generic/wall_jump_warp', 0);
+  assert.equal(params[1], 2, 'an ordinary ripple still blends with the scene');
   assert.equal(draw.quads, 1, 'the wall jump bends the scene through its ripple');
   assert.ok(asked.has('particle-warp_ripple_normal'));
   assert.equal(params[7], Math.fround(0.05));

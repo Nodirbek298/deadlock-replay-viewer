@@ -3,7 +3,7 @@ import * as THREE from 'three';
 import { AT, axesOf, ROW } from './effectSim.ts';
 import type { Num, System } from './effectSim.ts';
 import { TOON } from './heroShading.ts';
-import { CHARACTER, LIGHT_AT, LIGHT_ON } from './lighting.ts';
+import { CHARACTER, EFFECT_MODEL, LIGHT_AT, LIGHT_ON } from './lighting.ts';
 
 /** At once in the picture. Past that, the nearest. */
 const MAX_LIGHTS = 32;
@@ -89,7 +89,7 @@ const fragmentShader = `
     vec3 seen = max(scene.rgb - haze * clamp((behind - hazeRange.x) / (hazeRange.y - hazeRange.x), 0.0, 1.0), 0.0);
     vec3 baked = vec3(0.4);
     if (textureSize(lightColor, 0).x > 1) {
-      baked = scene.a > ${CHARACTER / 2}.0
+      baked = scene.a > ${CHARACTER / 2}.0 && scene.a < ${(CHARACTER + EFFECT_MODEL) / 2}.0
         ? toonTone(lightColorAt(eye + at)) * exposed(toonFrom(toonUp(0.5 + 0.5 * dot(toonPrimary(vec3(viewMatrix[0][2], -viewMatrix[2][2], 0.0)), outward)), -at))
         : lightOn(eye + at + outward * 24.0, outward);
     }

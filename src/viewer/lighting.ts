@@ -88,6 +88,8 @@ export const lightUniforms = { lightColor, lightSides };
 
 /** What characters write as opacity, so that nothing is projected onto them. Sprites in front of the map add up to less. */
 export const CHARACTER = 16;
+/** Depth-writing effects also reject world projections but keep their own lighting. */
+export const EFFECT_MODEL = 32;
 
 /** Marks the pixels of a character that is not see-through. */
 export function markCharacter(shader: Pick<THREE.WebGLProgramParametersWithUniforms, 'fragmentShader'>) {

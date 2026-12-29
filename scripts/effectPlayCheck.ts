@@ -9,6 +9,7 @@ import { statusUniforms } from '../src/viewer/bodyStatus.ts';
 import { createEffects } from '../src/viewer/effects.ts';
 import type { EffectModel } from '../src/viewer/effects.ts';
 import { loadFigure } from '../src/viewer/figureModel.ts';
+import { EFFECT_MODEL } from '../src/viewer/lighting.ts';
 import type { Stage } from '../src/viewer/stage.ts';
 
 /** Effects of the demos that may draw nothing, each for something the viewer does not have. */
@@ -214,6 +215,31 @@ async function checkAttachedModel(replay: Replay, stream: EffectStream, names: R
       full.update([0, 0, 0], shield.tick[0] - replay.tickRate * 9);
       await settle();
       assert.equal(symbols, 2, 'restoring the graphics context needs a fresh texture');
+      const at = placeOf(replay, stream, i), tick = shield.tick[0] + 20;
+      full.update(at, tick);
+      await settle(20);
+      for (const t of [tick, shield.tick[0] - 1, tick]) {
+        full.update(at, t);
+        const layers: THREE.RawShaderMaterial[] = [];
+        full.world.traverseVisible(object => {
+          const { material } = object as THREE.Mesh;
+          if (material instanceof THREE.RawShaderMaterial) layers.push(material);
+        });
+        if (t < tick) {
+          assert.equal(layers.length, 0, 'no stale shield mask on rewind');
+          continue;
+        }
+        const solid = layers.find(layer => !layer.transparent);
+        const front = layers.find(layer => layer.transparent && layer.depthWrite);
+        const glow = layers.find(layer => !layer.depthWrite);
+        assert.ok(solid && front && glow);
+        assert.equal(solid.uniforms.surfaceMark.value, EFFECT_MODEL, 'the sword rejects ground projections');
+        assert.equal(front.uniforms.surfaceMark.value, EFFECT_MODEL, 'the shield marks its nearest surface');
+        assert.deepEqual([front.colorWrite, front.blendSrc, front.blendDst, front.blendSrcAlpha, front.blendDstAlpha],
+          [true, THREE.ZeroFactor, THREE.OneFactor, THREE.OneFactor, THREE.ZeroFactor]);
+        assert.deepEqual([glow.uniforms.surfaceMark.value, glow.blendSrcAlpha, glow.blendDstAlpha],
+          [0, THREE.ZeroFactor, THREE.OneFactor], 'the glow preserves the mask');
+      }
     } finally {
       full.effects.dispose();
     }

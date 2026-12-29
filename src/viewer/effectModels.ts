@@ -8,7 +8,7 @@ import type { CompiledSystem, Fields, Operator, System } from './effectSim.ts';
 import { createFigureModel, loadFigure } from './figureModel.ts';
 import type { FigureKit } from './figureModel.ts';
 import { TOON } from './heroShading.ts';
-import { LIGHT_AT, LIGHT_ON } from './lighting.ts';
+import { EFFECT_MODEL, LIGHT_AT, LIGHT_ON } from './lighting.ts';
 
 /**
  * Draws the particles that are models, each kind of model and material as one instanced mesh among the things of the map.
@@ -153,6 +153,7 @@ const fragmentShader = `${PRECISION}
   uniform vec4 scales, scales2, rim, amounts;
   uniform vec3 rimShape, eye, haze, ahead;
   uniform vec2 hazeRange;
+  uniform float surfaceMark;
   uniform bool hasColor, hasMask, hasVeil, hasGlow, glows, clear, cuts, unlit, toon, additive;
   /** How the second reading of the opacity and the veil go together, or -1 without them. */
   uniform int layered;
@@ -195,6 +196,10 @@ const fragmentShader = `${PRECISION}
     if (clear) {
       alpha *= vPaint.a;
       if (alpha <= 0.0) discard;
+      if (surfaceMark > 0.0) {
+        seen = vec4(0.0, 0.0, 0.0, surfaceMark);
+        return;
+      }
       alpha = min(alpha, 1.0);
     } else {
       if (cuts && alpha < vIllum.a) discard;
@@ -212,7 +217,7 @@ const fragmentShader = `${PRECISION}
       c.rgb /= max(1.0, max(c.r, max(c.g, c.b)) / 6.0);
     }
     float far = clamp((away - hazeRange.x) / (hazeRange.y - hazeRange.x), 0.0, 1.0);
-    seen = additive ? vec4(c.rgb * (1.0 - far) * alpha, 0.0) : vec4(mix(c.rgb, haze, far) * alpha, alpha);
+    seen = additive ? vec4(c.rgb * (1.0 - far) * alpha, 0.0) : vec4(mix(c.rgb, haze, far) * alpha, clear ? alpha : surfaceMark);
   }`;
 
 export const modelMaterial = (parameters: THREE.ShaderMaterialParameters = {}) => new THREE.RawShaderMaterial({ glslVersion: THREE.GLSL3, vertexShader, fragmentShader, ...parameters });
@@ -322,7 +327,7 @@ export function createEffectModels(world: THREE.Object3D, textures: Textures, sh
     };
     const shader = modelMaterial({
       uniforms: {
-        ...shared, color: { value: blank }, mask: { value: blank }, glow: { value: blank }, veil: { value: blank },
+        ...shared, surfaceMark: { value: clear ? 0 : EFFECT_MODEL }, color: { value: blank }, mask: { value: blank }, glow: { value: blank }, veil: { value: blank },
         poses: { value: posed ? model.poses![clip].texture : null },
         scales: { value: [...value('scale', [1, 1]), ...value('clearScale', [1, 1])] }, scales2: { value: [...value('veilScale', [1, 1]), ...value('glowScale', [1, 1])] },
         rim: { value: [...value('rim', [1, 1, 1]).map(toLinear), 0] }, rimShape: { value: [...value('rimRange', [0, 1]), value('rimPower', [5])[0]] },
@@ -332,6 +337,7 @@ export function createEffectModels(world: THREE.Object3D, textures: Textures, sh
       side: made.both ? THREE.DoubleSide : THREE.FrontSide,
       transparent: clear, depthWrite: !clear, toneMapped: false,
       blending: clear ? THREE.CustomBlending : THREE.NoBlending, blendSrc: THREE.OneFactor, blendDst: THREE.OneMinusSrcAlphaFactor,
+      blendSrcAlpha: THREE.ZeroFactor, blendDstAlpha: THREE.OneFactor,
     });
     const geometry = new THREE.InstancedBufferGeometry();
     const { attributes, index } = model.geometries[part];
@@ -341,8 +347,12 @@ export function createEffectModels(world: THREE.Object3D, textures: Textures, sh
     mesh.frustumCulled = false;
     batch = { mesh, buffer: undefined!, data: new Float32Array(0), count: 0, made, images };
     if (made.solid && clear) {
-      // Only what is nearest shows, as its depth is written first.
-      const front = modelMaterial({ uniforms: shader.uniforms, side: shader.side, colorWrite: false, transparent: true });
+      // The nearest surface writes depth and the projection mask without changing the underlying color.
+      const front = modelMaterial({
+        uniforms: { ...shader.uniforms, surfaceMark: { value: EFFECT_MODEL } }, side: shader.side, transparent: true,
+        blending: THREE.CustomBlending, blendSrc: THREE.ZeroFactor, blendDst: THREE.OneFactor,
+        blendSrcAlpha: THREE.OneFactor, blendDstAlpha: THREE.ZeroFactor,
+      });
       batch.front = new THREE.Mesh(geometry, front);
       batch.front.frustumCulled = false;
       batch.front.renderOrder = -1;

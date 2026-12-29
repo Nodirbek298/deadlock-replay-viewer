@@ -2,7 +2,6 @@ import * as THREE from 'three';
 
 import type { ClipLibrary } from '../animation/library.ts';
 import { recordedPose } from '../animation/recorded.ts';
-import { Place } from '../animation/tasks.ts';
 import { flightAt, MODEL, ORPHANED, SETUP, SHOWN, SIDE, SLIDING, UNMET, WALLED } from '../replay/effects.ts';
 import { placeFigure, sampleHero, sampleUnit } from '../replay/sample.ts';
 import type { HeroState, UnitState } from '../replay/sample.ts';
@@ -492,7 +491,7 @@ export function createEffects(replay: Replay & { effects: EffectStream }, stage:
     object.updateWorldMatrix(false, false);
   }
 
-  const joint = new Place(), rotationOfBone = new THREE.Quaternion();
+  const joint = new THREE.Matrix4(), rotationOfBone = new THREE.Quaternion(), boneScale = new THREE.Vector3();
 
   function boneHistory(anchor: number, library: ClipLibrary, id?: number | string) {
     const hero = replay.heroes[stream.heroes[anchor]];
@@ -500,12 +499,11 @@ export function createEffects(replay: Replay & { effects: EffectStream }, stage:
     const read = recordedPose(library, track, replay.topologies);
     if (!read) return;
     const bones = new Map(library.bones.map((name, i) => [name, i]));
-    const frames = new Map<number, THREE.Matrix4>();
+    const frames = new Map<string, THREE.Matrix4>();
     let sampled = NaN, pose: ReturnType<typeof read>;
-    return (name: string, tick: number) => {
-      const index = bones.get(name);
-      if (index === undefined || (bodyAt(hero, tick) ?? hero.heroId) !== (id ?? hero.heroId)) return;
-      const key = tick * library.bones.length + index;
+    return (bone: THREE.Object3D, root: THREE.Object3D, tick: number) => {
+      if ((bodyAt(hero, tick) ?? hero.heroId) !== (id ?? hero.heroId)) return;
+      const key = tick + '/' + bone.id;
       const saved = frames.get(key);
       if (saved) return saved;
       if (sampled !== tick) {
@@ -513,9 +511,15 @@ export function createEffects(replay: Replay & { effects: EffectStream }, stage:
         pose = read(tick / replay.ticksPerSample);
       }
       if (!pose) return;
-      joint.read(pose, library.parents, index);
-      const local = new THREE.Matrix4().makeRotationFromQuaternion(rotationOfBone.fromArray(joint.rotation))
-        .setPosition(joint.position[0], joint.position[1], joint.position[2]);
+      const local = new THREE.Matrix4();
+      for (let node: THREE.Object3D | null = bone; node && node !== root; node = node.parent) {
+        const i = bones.get(node.name);
+        if (i === undefined || !library.moved[i]) local.premultiply(node.matrix);
+        else {
+          joint.compose(spot.fromArray(pose.position, i * 3), rotationOfBone.fromArray(pose.rotation, i * 4), boneScale.fromArray(pose.scale, i * 3));
+          local.premultiply(joint);
+        }
+      }
       if (frames.size >= BONE_FRAMES) frames.delete(frames.keys().next().value!);
       frames.set(key, local);
       return local;
@@ -531,17 +535,13 @@ export function createEffects(replay: Replay & { effects: EffectStream }, stage:
     if (tick < now && stream.heroes[anchor] >= 0 && library && entry.history === undefined) {
       entry.history = boneHistory(anchor, library, id) ?? null;
     }
-    const past = tick < now ? entry.history?.(name, tick) : undefined;
-    if (past) {
-      putInPlace(object);
-      matrix.multiplyMatrices(object.matrixWorld, past);
-    } else {
-      let bone = entry.bones.get(name);
-      if (!entry.bones.has(name)) entry.bones.set(name, bone = object.getObjectByName(name));
-      if (!bone) return false;
-      putInPlace(bone);
-      matrix.copy(bone.matrixWorld);
-    }
+    let bone = entry.bones.get(name);
+    if (!entry.bones.has(name)) entry.bones.set(name, bone = object.getObjectByName(name));
+    if (!bone) return false;
+    putInPlace(bone);
+    const past = tick < now ? entry.history?.(bone, object, tick) : undefined;
+    if (past) matrix.multiplyMatrices(object.matrixWorld, past);
+    else matrix.copy(bone.matrixWorld);
     const { position, rotation, scale: { x: grown } } = source.group;
     const scale = source.model.object.scale.x * 0.0254 * grown;
     const e = matrix.premultiply(toWorld).elements;

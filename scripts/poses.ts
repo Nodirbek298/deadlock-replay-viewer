@@ -41,7 +41,7 @@ loader.register((parser) => ({
   },
 }));
 
-async function model(id: number) {
+export async function model(id: number) {
   const parse = (bytes: Uint8Array) => loader.parseAsync(new Uint8Array(bytes).buffer, '');
   const gltf = await parse(await readFile(new URL(`${id}.glb`, directory)));
   const moves = await readFile(new URL(`../moves/${id}.bin`, directory)).catch(() => undefined);

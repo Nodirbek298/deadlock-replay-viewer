@@ -74,8 +74,11 @@ async function checkZipline(runner: HeroTrack) {
     const grip = scene.getObjectByName(name)!;
     const coat = heroId === 19 ? scene.getObjectByName('coat_0') : undefined;
     const hem = coat?.getObjectByName('coat_end');
+    const chain = scene.getObjectByName('reliquary_0');
+    const tip = chain?.getObjectByName('reliquary_end');
+    const hanging = chain?.quaternion.clone();
     if (heroId === 19) {
-      assert.ok(coat && hem);
+      assert.ok(coat && hem && chain && tip);
     }
     const point = new THREE.Vector3();
     const before = new THREE.Vector3();
@@ -86,6 +89,14 @@ async function checkZipline(runner: HeroTrack) {
         if (coat && hem && sample >= held && sample < 144) {
           const shoulder = coat.getWorldPosition(point).y;
           assert.ok(hem.getWorldPosition(point).y < shoulder - 0.5, 'jacket hangs below the inverted rider');
+        }
+        if (chain && tip && hanging) {
+          if (sample >= held && sample < 144) {
+            const belt = chain.getWorldPosition(point).y;
+            assert.ok(tip.getWorldPosition(point).y < belt - 0.25, 'chain hangs below the belt on the zipline');
+          } else if (sample === 0 || sample === 159) {
+            assert.ok(chain.quaternion.angleTo(hanging) < 0.001, 'the chain returns to its original pose off the cable');
+          }
         }
         if (vertex !== undefined) {
           assert.ok(grip instanceof THREE.SkinnedMesh);
@@ -643,6 +654,22 @@ export async function checkSeeks(replay: Replay) {
       scene.updateMatrixWorld(true);
       return riding;
     };
+    if (replay.matchId === '149213230' && hero.heroId === 19) {
+      const chain = scene.getObjectByName('reliquary_0')!, tip = scene.getObjectByName('reliquary_end')!;
+      const hinge = scene.getObjectByName('reliquary_1')!, back = scene.getObjectByName('spine_2')!;
+      const point = new THREE.Vector3(), rotation = new THREE.Quaternion(), previous = new THREE.Quaternion();
+      for (const [from, to] of [[1037, 1038], [1111, 1121], [12490, 12505], [12555, 12560], [1037, 1038]]) {
+        for (let tick = from; tick <= to; tick += 0.25) {
+          seek(tick);
+          const belt = chain.getWorldPosition(point).y;
+          assert.ok(tip.getWorldPosition(point).y < belt, `tick ${tick} pendant above its attachment`);
+          if (tick === 1037) assert.ok(gap(hinge, back) > 0.25, 'the pendant clears the inverted rider’s coat');
+          tip.getWorldQuaternion(rotation);
+          if (tick > from) assert.ok(previous.angleTo(rotation) < Math.PI / 4, `tick ${tick} pendant flipped`);
+          previous.copy(rotation);
+        }
+      }
+    }
     if (replay.matchId === '147726071' && hero.heroId === 10) {
       const coat = scene.getObjectByName('chronobody');
       assert.ok(coat instanceof THREE.SkinnedMesh);

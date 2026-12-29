@@ -37,6 +37,44 @@ function createGrip(model: THREE.Object3D, clips: THREE.AnimationClip[]) {
   };
 }
 
+function createBeltChain(model: THREE.Object3D) {
+  const chain = model.getObjectByName('reliquary_0');
+  const pendant = chain?.getObjectByName('reliquary_1');
+  const back = model.getObjectByName('spine_3');
+  if (!chain || !pendant || !back) return;
+  const saved = chain.quaternion.clone(), rest = pendant.quaternion.clone();
+  const up = new THREE.Vector3(), along = new THREE.Vector3(), across = new THREE.Vector3();
+  const basis = new THREE.Matrix4(), rotation = new THREE.Quaternion();
+  let swung = false;
+  return {
+    restore() {
+      if (!swung) return;
+      chain.quaternion.copy(saved);
+      pendant.quaternion.copy(rest);
+      swung = false;
+    },
+    apply() {
+      chain.updateWorldMatrix(true, false);
+      up.setFromMatrixColumn(model.matrixWorld, 1).normalize();
+      const rise = along.setFromMatrixColumn(chain.matrixWorld, 0).normalize().dot(up);
+      const swing = THREE.MathUtils.smoothstep(rise, -0.55, 0.8);
+      if (!swing) return;
+      saved.copy(chain.quaternion);
+      rest.copy(pendant.quaternion);
+      swung = true;
+      // Both belt loops lie on local Z. Swing around them without pulling either off the belt.
+      chain.rotateZ(1.75 * swing);
+      pendant.getWorldPosition(along).sub(back.getWorldPosition(across)).projectOnPlane(up).setLength(0.5);
+      chain.getWorldQuaternion(rotation).invert();
+      along.sub(up).applyQuaternion(rotation).normalize();
+      // Use the body's lateral axis for roll. The belt can turn parallel to gravity during a somersault.
+      across.setFromMatrixColumn(model.matrixWorld, 0).applyQuaternion(rotation).cross(along).normalize();
+      rotation.setFromRotationMatrix(basis.makeBasis(along, across, up.crossVectors(along, across)));
+      pendant.quaternion.slerp(rotation, THREE.MathUtils.smoothstep(rise, -0.55, 0));
+    },
+  };
+}
+
 const LIMB = /^(clavicle|arm|hand|leg|ankle|ball)_/;
 const facing = (values: Float64Array, a: number, b: number) =>
   Math.sign(values[a] * values[b] + values[a + 1] * values[b + 1] + values[a + 2] * values[b + 2] + values[a + 3] * values[b + 3]) || 1;
@@ -77,6 +115,7 @@ export function heroAnimator(
   const ride = zipline && createZiplineGrip(model, hero, zipline);
   const move = createLocomotion(hero, sampleSeconds, actions);
   const grip = createGrip(model, clips);
+  const chain = createBeltChain(model);
   for (const action of actions.values()) action.play();
   const { _bindings: mixers } = mixer as unknown as { _bindings: { binding: { parsedPath: { nodeName: string; propertyName: string } }; _mixBufferRegion: typeof blendLimb }[] };
   for (const blended of mixers) {
@@ -102,6 +141,7 @@ export function heroAnimator(
     model.position.set(0, 0, 0);
     const native = recorded?.(pose.sample);
     ride?.restore();
+    chain?.restore();
     // The mixer leaves out the bones it did not change since its last update.
     if (rig && (!native || mixed)) rig.write(moved!);
     grip?.restore();
@@ -131,6 +171,7 @@ export function heroAnimator(
       rig!.write(native);
     }
     if (riding) ride?.apply(riding, size, native ? 0 : riding);
+    chain?.apply();
     return { slide: sliding, riding, floor: motion.floor };
   };
 }

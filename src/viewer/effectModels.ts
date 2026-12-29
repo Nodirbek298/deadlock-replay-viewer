@@ -63,7 +63,7 @@ interface Header {
   clips?: { name: string; frames: number; bones: number; rows: Slice }[];
 }
 interface Model extends Header {
-  id: number;
+  name: string;
   geometries: THREE.InstancedBufferGeometry[];
   poses?: { name: string; frames: number; bones: number; texture: THREE.DataTexture }[];
 }
@@ -270,7 +270,7 @@ export function createEffectModels(world: THREE.Object3D, textures: Textures, sh
       texture.needsUpdate = true;
       return { name: clip, frames, bones, texture };
     });
-    models.set(name, { ...header, id: models.size, geometries, poses });
+    models.set(name, { ...header, name, geometries, poses });
     for (const { material } of header.parts) if (material) imagesOf(kit!.materials[material]).forEach(textures.get);
     loaded();
   }
@@ -309,7 +309,7 @@ export function createEffectModels(world: THREE.Object3D, textures: Textures, sh
   }
 
   function batchOf(model: Model, part: number, material: string, clip: number) {
-    const key = `${model.id} ${part} ${clip} ${material}`;
+    const key = `${model.name} ${part} ${clip} ${material}`;
     let batch = batches.get(key);
     if (batch) return batch;
     const made = kit!.materials[material];

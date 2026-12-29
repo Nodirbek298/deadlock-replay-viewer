@@ -246,6 +246,26 @@ async function checkPickupSides(replay: Replay, stream: EffectStream, names: Rec
   if (replay.matchId === '149213230' || replay.matchId === '147726071') assert.equal(tested.size, 6);
 }
 
+async function checkDebris(replay: Replay, stream: EffectStream, names: Record<string, string>) {
+  const i = stream.effect.findIndex(kind => names[stream.ids[kind]]?.endsWith('/neutral_attack_sludge_puddle'));
+  if (i < 0) return;
+  const play = await player(replay, only(stream, i));
+  const at = placeOf(replay, stream, i), tick = stream.tick[i];
+  play.update(at, tick + 8);
+  await settle(20);
+  for (const t of [tick + 8, tick - 1, tick + 8]) {
+    play.update(at, t);
+    const shapes = new Set<number>();
+    play.world.traverseVisible(object => {
+      const { geometry } = object as THREE.Mesh<THREE.InstancedBufferGeometry>;
+      if (geometry?.isInstancedBufferGeometry) shapes.add(geometry.attributes.position.count);
+    });
+    if (t < tick) assert.equal(shapes.size, 0);
+    else assert.ok(shapes.size > 1, 'debris models loaded together keep distinct shapes despite sharing a material');
+  }
+  play.effects.dispose();
+}
+
 async function checkTomes(replay: Replay, stream: EffectStream) {
   const tested = new Set<string>();
   let pickups = 0;
@@ -363,6 +383,7 @@ export async function checkEffectsPlay(replay: Replay) {
     await checkJumps(replay, stream);
     const { effects: names } = JSON.parse(readFileSync('public/game/fx/index.json', 'utf8')) as { effects: Record<string, string> };
     await checkPickupSides(replay, stream, names);
+    await checkDebris(replay, stream, names);
     await checkTomes(replay, stream);
     await checkCatchUp(replay, stream, names);
     await checkLongSeeks(replay, stream, names);

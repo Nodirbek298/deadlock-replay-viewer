@@ -103,6 +103,13 @@ function checkSkipped(replay: Replay, table: Weapons) {
   assert.ok(tracer(3, true) > 0, 'continuous playback keeps the muzzle at the time of the shot');
   rounds.reset();
   assert.ok(tracer(3) < 0, 'seeking rebuilds the tracer from the selected pose');
+  barrel = undefined;
+  assert.ok(tracer(3, true) < 0, 'losing sight of the shooter does not move a shot in flight');
+  const hidden = tracer(3);
+  rounds.reset();
+  assert.equal(hidden, tracer(3), 'orbiting out of sight while paused matches a fresh seek without the shooter');
+  barrel = new THREE.Vector3(10, 0, 0);
+  assert.ok(tracer(3) > 0, 'the shot uses the visible muzzle again on the way back');
 
   const holder = systemOf('holder')!, brief = systemOf('brief')!;
   assert.deepEqual([drawDistance(holder), drawDistance(brief)], [4000, 4000], 'an effect is drawn as far as what it is made of');

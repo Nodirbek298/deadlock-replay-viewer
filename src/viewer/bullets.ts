@@ -412,7 +412,7 @@ export function createBullets(replay: Replay, weapons: Weapons, effects: Record<
         if (tick >= ends[index]) continue;
         const shot = shots[index];
         let item = live.get(index);
-        if (!item || item.next > to + 1 || (!advancing && !item.hasBarrel && barrelOf(shot))) {
+        if (!item || item.next > to + 1 || (!advancing && item.hasBarrel !== !!barrelOf(shot))) {
           const reach = Math.min(shot.maxRange ?? MAX_RANGE, MAX_RANGE) / 2;
           sphere.center.set(shot.x, shot.y, shot.z).addScaledVector(shotDirection(shot.pitch, shot.yaw, way), reach);
           sphere.radius = reach + 200;

@@ -860,6 +860,12 @@ export const INIT: Record<string, Maker<PerParticle>> = {
       warp(s, i, at, (k) => a[k] + (b[k] - a[k]) * t);
     };
   },
+  InitFromParentKilled(o, z) {
+    const copy = INIT.InheritFromParentParticles({ ...o, nFieldOutput: o.nAttributeToCopy ?? 0 }, z);
+    return (s, i) => {
+      if (s.killedRow !== undefined) copy(s, i);
+    };
+  },
   InheritFromParentParticles(o, z) {
     const at = AT[o.nFieldOutput ?? 3], size = VECTORS.has(o.nFieldOutput ?? 3) ? 3 : 1, scale = o.flScale ?? 1, salt = z.salt++;
     return (s, i) => {
@@ -874,7 +880,7 @@ export const INIT: Record<string, Maker<PerParticle>> = {
       if (!parent?.count) return s.kill(i);
       const id = s.now[i + ID];
       const step = Math.max(0.0001, increment(s, i));
-      const row = (o.bRandomDistribution ? Math.floor(random(s.seed, id, salt) * parent.count) : Math.floor(id * step) % parent.count) * ROW;
+      const row = s.killedRow ?? (o.bRandomDistribution ? Math.floor(random(s.seed, id, salt) * parent.count) : Math.floor(id * step) % parent.count) * ROW;
       const back = o.bSubFrame === false || !s.dt ? 0 : clamp(s.late[i / ROW] / STEP);
       for (let k = 0; k < 3; k++) {
         a[k] = parent.now[row + k] + (parent.now[row + PREV + k] - parent.now[row + k]) * back;
@@ -1117,6 +1123,7 @@ function warp({ now, points }: System, i: number, at: number, scale: (k: number)
 }
 
 function parentRow(s: System, i: number, salt = -1) {
+  if (s.killedRow !== undefined) return s.killedRow;
   const parent = s.parent;
   if (!parent?.count) return -1;
   const id = s.now[i + ID];
@@ -2038,7 +2045,17 @@ export const EMIT: Record<string, Maker<Emitter>> = {
     const count: Num = bolt ? (s) => s.bolt?.nodes.length ?? 0 : z.num(o.nParticlesToEmit, 100);
     const start = z.num(o.flStartTime), done = z.slot(), most = z.num(o.nMaxEmittedPerFrame, -1);
     if (o.nSnapshotControlPoint !== undefined && !bolt) z.unsupported.add('snapshot');
-    if (o.flInitFromKilledParentParticles) z.unsupported.add('killed parents');
+    if (o.flInitFromKilledParentParticles) return (s, emit) => {
+      const parent = s.parent;
+      if (!parent || s.time < start(s, -1)) return;
+      const n = Math.round(count(s, -1) * o.flInitFromKilledParentParticles), per = most(s, -1);
+      const limit = Math.min(s.system.max, per > 0 ? s.count + per : Infinity);
+      for (let k = 0; k < parent.count && s.count < limit; k++) if (parent.dead[k]) {
+        s.killedRow = k * ROW;
+        emit(Math.min(n, limit - s.count), 0);
+      }
+      s.killedRow = undefined;
+    };
     const scaled = o.flParentParticleScale !== undefined ? z.num(o.flParentParticleScale) : undefined;
     const fixed = scaled ? undefined : count.fixed;
     return (s, emit) => {
@@ -2353,6 +2370,7 @@ export interface CompiledSystem {
   group: number;
   pre: Weighed[];
   emit: { run: Emitter; weigh?: Weigh; cap: boolean }[];
+  onDeath: boolean;
   init: PerParticle[];
   op: Weighed[];
   /** Those of `op` that run without a particle too. */
@@ -2466,7 +2484,7 @@ export function compileEffect(library: Library, path: string, known = new Map<st
         if (!UNSEEN.has(o.class)) z.unsupported.add(o.class);
         return [];
       }
-      return [{ run: make(o, z), weigh: weigh(o), cap: o.nOpEndCapState === 'ENDCAP_ON', alone: make !== OP[o.class] || /ControlPoint|EndCapScalar/.test(o.class) }];
+      return [{ run: make(o, z), weigh: weigh(o), cap: o.nOpEndCapState === 'ENDCAP_ON' || !!o.flInitFromKilledParentParticles, alone: make !== OP[o.class] || /ControlPoint|EndCapScalar/.test(o.class) }];
     });
   const blank = new Float32Array(ROW);
   const [red, green, blue, alpha = 255] = data.ConstantColor ?? [255, 255, 255, 255];
@@ -2483,6 +2501,7 @@ export function compileEffect(library: Library, path: string, known = new Map<st
   blank[PARENT] = blank[HITBOX] = -1;
   const compiled: CompiledSystem = {
     data, path, group: data.nGroupID ?? 0,
+    onDeath: !!data.emit?.some(o => o.class === 'InstantaneousEmitter' && o.flInitFromKilledParentParticles),
     // Files list a few operators under either heading.
     pre: list(pre, PRE, OP), emit: list(data.emit, EMIT), init: list(init, INIT).map(({ run }) => run), op: list(data.op, OP, PRE), lone: [],
     force: list(data.force, FORCE), constrain: list(data.constrain, CONSTRAIN), children: [],
@@ -2512,7 +2531,7 @@ export function duration(system: CompiledSystem, seen: CompiledSystem[] = []): n
   if (seen.includes(system)) return 0;
   const own = system.emit.length || system.data.nInitialParticles ? system.emits + system.life : 0;
   const all = Math.max(own, ...system.children.filter((child) => !child.endCap)
-    .map((child) => child.delay + duration(child.system, [...seen, system])));
+    .map((child) => (child.system.onDeath ? own : child.delay) + duration(child.system, [...seen, system])));
   const stop = system.data.pre?.find((o) => o.class === 'StopAfterCPDuration');
   return stop ? Math.min(all, most(stop.flDuration, 1) + tail(system)) : all;
 }
@@ -2527,8 +2546,8 @@ export function drawDistance({ data, far, children }: CompiledSystem, depth = 0)
 export function tail(system: CompiledSystem, seen: CompiledSystem[] = []): number {
   if (seen.includes(system)) return 0;
   const decay = (system.data.op ?? []).filter((o) => o.class === 'EndCapTimedDecay').map((o) => most(o.flDecayTime, 0));
-  const own = Math.min(system.life, ...decay);
-  return Math.max(Number.isFinite(own) ? own : 0, ...system.children.map((child) => tail(child.system, [...seen, system])));
+  const life = Math.min(system.life, ...decay), own = Number.isFinite(life) ? life : 0;
+  return Math.max(own, ...system.children.map((child) => (child.system.onDeath ? own : 0) + tail(child.system, [...seen, system])));
 }
 
 interface Root {
@@ -2558,6 +2577,7 @@ export class System {
   /** Where each particle was at the end of the step before. */
   before = NO_FLOATS;
   dead = NO_BYTES;
+  killedRow?: number;
   /** The control points, which are the parent's own until something sets one for this system alone. */
   points: Float32Array;
   /** Points that were ever set. */
@@ -2765,10 +2785,15 @@ export class System {
       this.weight = weigh ? weigh(this) : 1;
       if (this.weight) run(this, this.dt);
     }
-    if (this.dying) this.sweep();
+    // Death bursts need the original rows before surviving particles are packed together.
+    const dying = this.dying;
+    if (dying) {
+      for (const child of this.children) if (child.system.onDeath) child.step(dt);
+      this.sweep();
+    }
     let idle = !this.count && (!system.emit.length || ((this.ended >= 0 || this.time > system.emits) && !system.emit.some(({ cap }) => cap)));
     for (const child of this.children) {
-      child.step(dt);
+      if (!dying || !child.system.onDeath) child.step(dt);
       idle &&= child.off || child.idle;
     }
     this.idle = idle;

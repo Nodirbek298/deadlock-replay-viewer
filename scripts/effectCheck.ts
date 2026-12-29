@@ -168,7 +168,7 @@ export function checkEffects() {
   const value = new Compiler().num(mapped)({ seed: 1, now, time: 0 } as System, 0);
   assert.ok(value >= 2 && value <= 3, 'a random input keeps none of the mapping it had before');
   const systems: Record<string, SystemData> = {};
-  for (const file of readdirSync(`${FX}/systems`)) if (/^(abilities-(familiar|inferno|ratking|shiv|tengu)|environment|generic|trooper|npc-tier2boss|weapon_fx-npc|upgrades)\.bin$/.test(file)) Object.assign(systems, JSON.parse(gunzipSync(readFileSync(`${FX}/systems/${file}`)).toString()));
+  for (const file of readdirSync(`${FX}/systems`)) if (/^(abilities-(chrono|familiar|inferno|ratking|shiv|tengu)|environment|generic|trooper|npc-tier2boss|weapon_fx-npc|upgrades)\.bin$/.test(file)) Object.assign(systems, JSON.parse(gunzipSync(readFileSync(`${FX}/systems/${file}`)).toString()));
   for (const { id } of [...UNIT_BEAMS.values(), { id: WALKER_BEAM.aim }, { id: WALKER_BEAM.fire }]) assert.ok(index.effects[id.toString(36)], `effect ${id}`);
 
   const asked = new Set<string>();
@@ -282,15 +282,24 @@ export function checkEffects() {
   const repeats = corners[(draw.quads - 1) * 36 + 15] - corners[11];
   const distance = trail.now[(trail.count - 1) * ROW + AT[26]] - trail.now[AT[26]];
   assert.ok(distance > 0 && Math.abs(repeats - distance / 120) < 1e-5, 'the soul trail repeats once per 120 units of recorded distance');
-  const ripple = start(compileEffect((name) => systems[name], 'particles/generic/wall_jump_warp.vpcf', known)!);
-  for (let i = 0; i < 4; i++) {
-    ripple.step(STEP);
-    ripple.settle();
-  }
-  draw.fill([ripple], 1);
+  const drawWarp = (path: string, radius: number) => {
+    const warp = start(compileEffect((name) => systems[name], `particles/${path}.vpcf`, known)!);
+    for (let i = 0; i < 4; i++) {
+      warp.step(STEP);
+      warp.settle();
+    }
+    draw.fill([warp], 1);
+    assert.ok(draw.quads, path);
+    assert.equal(params[19], radius, 'each ripple uses its own box blur radius');
+    return warp;
+  };
+  const params = mesh.material[0].uniforms.params.value.image.data;
+  drawWarp('abilities/shiv/shiv_dash_impact_ring', 1);
+  drawWarp('abilities/shiv/shiv_defer_damage_post_warp', 2);
+  drawWarp('abilities/chrono/chrono_time_bomb_aoe_warp', 3);
+  const ripple = drawWarp('generic/wall_jump_warp', 0);
   assert.equal(draw.quads, 1, 'the wall jump bends the scene through its ripple');
   assert.ok(asked.has('particle-warp_ripple_normal'));
-  const params = mesh.material[0].uniforms.params.value.image.data;
   assert.equal(params[7], Math.fround(0.05));
   const flash = start(compileEffect(() => ({ nInitialParticles: 1, render: [{ class: 'RenderSprites' }, { class: 'RenderStandardLight' }] }), 'flash')!);
   flash.step(STEP);

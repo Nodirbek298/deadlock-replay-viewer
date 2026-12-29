@@ -456,7 +456,22 @@ const fragmentShader = `
       // Bilinear filtering can pull a foreground edge from any of the four neighbors.
       ivec2 lo = ivec2(at - 0.5), hi = ivec2(ceil(at - 0.5));
       if (ahead > min(min(behindAt(lo), behindAt(hi)), min(behindAt(ivec2(lo.x, hi.y)), behindAt(ivec2(hi.x, lo.y))))) discard;
-      gl_FragColor = vec4(texture(sceneColor, at / size).rgb, 1.0) * alpha;
+      int radius = int(deep.w);
+      if (radius == 0) gl_FragColor = vec4(texture(sceneColor, at / size).rgb, 1.0) * alpha;
+      else {
+        // Weight partial texels so the box follows the ripple smoothly between pixels.
+        ivec2 first = max(lo - radius, ivec2(0)), last = min(hi + radius, ivec2(size) - 1);
+        vec4 sum = vec4(0.0);
+        for (int y = first.y; y <= last.y; y++) {
+          for (int x = first.x; x <= last.x; x++) {
+            ivec2 p = ivec2(x, y);
+            if (behindAt(p) < ahead) continue;
+            vec2 weight = clamp(float(radius + 1) - abs(vec2(p) + 0.5 - at), 0.0, 1.0);
+            sum += vec4(texelFetch(sceneColor, p, 0).rgb, 1.0) * weight.x * weight.y;
+          }
+        }
+        gl_FragColor = vec4(sum.rgb / max(sum.a, 1.0), 1.0) * alpha;
+      }
       return;
     }
     c.rgb *= (light * body.y + body.x) * head.w;
@@ -701,7 +716,10 @@ export function createEffectDraw(world: THREE.Object3D, textures: Textures, fog:
     put(4, z.num(o.flSelfIllumAmount));
     put(5, z.num(o.flDiffuseAmount, 1));
     put(6, z.num(o.flDesaturation));
-    if (o.bRefract) put(7, z.num(o.flRefractAmount));
+    if (o.bRefract) {
+      put(7, z.num(o.flRefractAmount));
+      if (o.nRefractBlurType === 'BLURFILTER_BOX') row[19] = Math.min(3, o.nRefractBlurRadius ?? 0);
+    }
     put(12, z.num(o.flAlphaReferenceSoftness), window ? 0.5 : 1);
     if (window) put(13, z.num(o.flAlphaReferenceSoftness), 0.5);
     put(14, z.num(o.flSourceAlphaValueToMapToZero));

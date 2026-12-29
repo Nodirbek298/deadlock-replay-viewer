@@ -1,5 +1,5 @@
 import {
-  ADDITIVE, CACHE_READ, CACHE_WRITE, FOLLOW, MASK, MASK_BLEND, MASK_CONSTANT, MASK_SCALE, MODEL_SPACE, SAMPLE, TWO_BONE_IK,
+  ADDITIVE, CACHE_READ, CACHE_WRITE, EMPTY_POSE, FOLLOW, MASK, MASK_BLEND, MASK_CONSTANT, MASK_SCALE, MODEL_SPACE, SAMPLE, TWO_BONE_IK,
 } from '../replay/recipe.ts';
 import type { PoseTask, PoseTasks } from '../replay/recipe.ts';
 import { createPose, mixRotation, sampleClip } from './library.ts';
@@ -237,36 +237,52 @@ function mask(library: ClipLibrary, task: PoseTask) {
 export function taskRunner(library: ClipLibrary, current?: BonePose) {
   const { parents } = library;
   const pool: BonePose[] = [];
-  const poses: BonePose[] = [];
+  const poses: (BonePose | undefined)[] = [];
+  const copy = (i: number, { position, rotation, scale }: BonePose) => {
+    const pose = pool[i] ??= createPose(library.bones.length);
+    pose.position.set(position);
+    pose.rotation.set(rotation);
+    pose.scale.set(scale);
+    return pose;
+  };
   return ({ count, tasks }: PoseTasks, cache?: ReadonlyMap<number, BonePose>) => {
     let used = 0;
     for (let i = 0; i < count; i++) {
       const task = tasks[i];
       const { type, weight } = task;
+      if (type === EMPTY_POSE) {
+        poses[i] = undefined;
+        continue;
+      }
       if (type === SAMPLE || type === CURRENT || type === CACHE_READ) {
-        const pose = poses[i] = pool[used++] ??= createPose(library.bones.length);
         const clip = type === SAMPLE && library.clips[task.clip];
-        if (clip) sampleClip(library, clip, task.phase, pose);
-        else {
+        if (clip) {
+          const pose = poses[i] = pool[used++] ??= createPose(library.bones.length);
+          sampleClip(library, clip, task.phase, pose);
+        } else {
           const source = type === CACHE_READ ? cache?.get(task.slot) : type === CURRENT ? current : undefined;
-          const { position, rotation, scale } = source ?? library.rest;
-          pose.position.set(position);
-          pose.rotation.set(rotation);
-          pose.scale.set(scale);
+          poses[i] = copy(used++, source ?? library.rest);
         }
         continue;
       }
       // Every pose is taken up by one later task, which can therefore write over it.
       const pose = poses[i] = poses[task.a];
       if (type === CACHE_WRITE) continue;
-      if (type === FOLLOW) {
-        goal.read(pose, parents, task.target);
-        put(pose, parents, task.bone, goal, !task.translationOnly);
-      } else if (type === TWO_BONE_IK) reach(pose, parents, task.bone, task.target, weight);
-      else if (type === ADDITIVE) addPose(pose, poses[task.b], weight, mask(library, task));
-      else if (type === MODEL_SPACE) blendInModel(pose, poses[task.b], parents, weight, mask(library, task));
-      else blend(pose, poses[task.b], weight, mask(library, task));
+      if (type === FOLLOW || type === TWO_BONE_IK) {
+        if (!pose) continue;
+        if (type === TWO_BONE_IK) reach(pose, parents, task.bone, task.target, weight);
+        else {
+          goal.read(pose, parents, task.target);
+          put(pose, parents, task.bone, goal, !task.translationOnly);
+        }
+        continue;
+      }
+      const other = poses[task.b];
+      if (!pose || !other) poses[i] = pose ?? other;
+      else if (type === ADDITIVE) addPose(pose, other, weight, mask(library, task));
+      else if (type === MODEL_SPACE) blendInModel(pose, other, parents, weight, mask(library, task));
+      else blend(pose, other, weight, mask(library, task));
     }
-    return poses[count - 1];
+    return poses[count - 1] ?? copy(0, library.rest);
   };
 }

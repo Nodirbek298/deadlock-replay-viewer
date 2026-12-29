@@ -7,7 +7,7 @@ import type { ClipLibrary } from '../src/animation/library.ts';
 import { recordedPose } from '../src/animation/recorded.ts';
 import { taskRunner } from '../src/animation/tasks.ts';
 import {
-  ADDITIVE, BLEND, CACHE_READ, CACHE_WRITE, FOLLOW, MODEL_SPACE, SAMPLE, TWO_BONE_IK, createTask, recipeSizes,
+  ADDITIVE, BLEND, CACHE_READ, CACHE_WRITE, EMPTY_POSE, FOLLOW, MODEL_SPACE, SAMPLE, TWO_BONE_IK, createTask, recipeSizes,
 } from '../src/replay/recipe.ts';
 import type { PoseTask } from '../src/replay/recipe.ts';
 import type { HeroPose } from '../src/replay/timeline.ts';
@@ -77,6 +77,10 @@ export function checkTasks() {
   const lean = task({ type: SAMPLE, clip: 0 });
   const raise = (phase: number) => task({ type: SAMPLE, clip: 1, phase });
 
+  const empty = task({ type: EMPTY_POSE });
+  const layer = pose(lean, empty, empty, task({ type: BLEND, a: 1, b: 2 }), task({ type: MODEL_SPACE, a: 0, b: 3 }));
+  near(place(library, layer, 'arm_lower_R').position, -0.8, 0, 0, 'empty layers keep the moving pose');
+  assert.deepEqual(pose(empty), library.rest);
   near(place(library, pose(raise(0.5)), 'arm_lower_R').position, -0.4 * Math.sin(0.5), 0.4 + 0.4 * Math.cos(0.5), 0, 'sample between two keys');
   near(place(library, pose(lean, task({ type: SAMPLE, clip: 2 }), task({ type: ADDITIVE, a: 0, b: 1 })), 'arm_lower_R').position,
     -0.4, 0, 0.4, 'add a turn in the axes of the bone it turns');

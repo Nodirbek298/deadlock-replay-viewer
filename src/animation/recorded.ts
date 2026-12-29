@@ -1,6 +1,6 @@
 import type * as THREE from 'three';
 
-import { ADDITIVE, CACHE_READ, CACHE_WRITE, FOLLOW, RECIPE_STEP, SAMPLE, TWO_BONE_IK, createTasks, readTasks } from '../replay/recipe.ts';
+import { ADDITIVE, CACHE_READ, CACHE_WRITE, EMPTY_POSE, FOLLOW, RECIPE_STEP, SAMPLE, TWO_BONE_IK, createTasks, readTasks } from '../replay/recipe.ts';
 import type { PoseTasks } from '../replay/recipe.ts';
 import type { HeroTrack, RecipeTrack } from '../replay/types.ts';
 import type { BonePose, ClipLibrary } from './library.ts';
@@ -26,7 +26,7 @@ export function matchesLibrary(library: ClipLibrary, recipes: RecipeTrack, topol
     if (task.type === SAMPLE) {
       if (library.clips[task.clip]?.additive === additive) right++;
       else wrong++;
-    } else if (task.type !== CACHE_READ) expect(task.a, additive);
+    } else if (task.type !== CACHE_READ && task.type !== EMPTY_POSE) expect(task.a, additive);
   };
   const step = Math.max(1, Math.floor(recipes.topology.length / 400));
   for (let i = 1; i < recipes.topology.length; i += step) {

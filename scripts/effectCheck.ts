@@ -8,10 +8,10 @@ import { abilityId } from '../src/replay/ability.ts';
 import modifierParticles from '../src/replay/modifierParticles.json' with { type: 'json' };
 import type { Replay } from '../src/replay/types.ts';
 import { createEffectDraw } from '../src/viewer/effectDraw.ts';
-import type { Material, Sheet } from '../src/viewer/effectDraw.ts';
+import type { Material } from '../src/viewer/effectDraw.ts';
 import attachments from '../src/viewer/effectAttachments.json' with { type: 'json' };
 import { AT, compileEffect, Compiler, POINT_SIZE, ROW, STEP, System, systemsOf } from '../src/viewer/effectSim.ts';
-import type { CompiledSystem, SystemData } from '../src/viewer/effectSim.ts';
+import type { CompiledSystem, Sheet, SystemData } from '../src/viewer/effectSim.ts';
 
 const FX = 'public/game/fx';
 const index: { effects: Record<string, string>; sheets: Record<string, Sheet>; materials: Record<string, Material> } = JSON.parse(readFileSync(`${FX}/index.json`, 'utf8'));
@@ -168,7 +168,7 @@ export function checkEffects() {
   const value = new Compiler().num(mapped)({ seed: 1, now, time: 0 } as System, 0);
   assert.ok(value >= 2 && value <= 3, 'a random input keeps none of the mapping it had before');
   const systems: Record<string, SystemData> = {};
-  for (const file of readdirSync(`${FX}/systems`)) if (/^(abilities-(chrono|familiar|inferno|ratking|shiv|tengu|unicorn)|environment|generic|trooper|npc-tier2boss|weapon_fx-npc|upgrades)\.bin$/.test(file)) Object.assign(systems, JSON.parse(gunzipSync(readFileSync(`${FX}/systems/${file}`)).toString()));
+  for (const file of readdirSync(`${FX}/systems`)) if (/^(abilities-(chrono|familiar|inferno|ratking|shiv|tengu|unicorn|warden)|environment|generic|trooper|npc-tier2boss|weapon_fx-npc|upgrades)\.bin$/.test(file)) Object.assign(systems, JSON.parse(gunzipSync(readFileSync(`${FX}/systems/${file}`)).toString()));
   for (const { id } of [...UNIT_BEAMS.values(), { id: WALKER_BEAM.aim }, { id: WALKER_BEAM.fire }]) assert.ok(index.effects[id.toString(36)], `effect ${id}`);
 
   const asked = new Set<string>();
@@ -237,6 +237,27 @@ export function checkEffects() {
   assert.ok(pull.now[0] > 0 && pull.now[0] < 160, 'a glyph moves toward the current bone late in life');
   pull.step(0.125);
   assert.deepEqual([...pull.now.slice(0, 6)], [160, -125, 100, 160, -125, 100]);
+  const flask = start(compileEffect(name => systems[name], 'particles/abilities/warden/warden_flask_grenade.vpcf', known, index.sheets)!);
+  const drops = flask.children.find(child => child.system.path.endsWith('_fluid.vpcf'))!;
+  flask.step(STEP);
+  assert.equal(drops.count, 4);
+  for (let i = 0; i < drops.count * ROW; i += ROW) {
+    const frames = drops.now[i + AT[9]] === 0 ? 14 : 13;
+    assert.equal(drops.now[i + AT[1]], Math.fround(frames / 30), 'each droplet lasts for its selected sequence');
+  }
+  assert.equal(drops.system.life, 14 / 30);
+  for (let i = 0; i < 31; i++) flask.step(STEP);
+  assert.equal(drops.count, 0, 'the splash does not hold its final frame');
+  const burst = (rate?: number, sheets = index.sheets) => {
+    const path = 'particles/abilities/shiv/shiv_stuck_dagger_impact.vpcf';
+    const spray = start(compileEffect(name => ({ ...systems[name], init: [{ class: 'SequenceLifeTime', flFramerate: rate }] }), path, new Map(), sheets)!);
+    spray.step(STEP);
+    return spray.now[AT[1]];
+  };
+  assert.equal(burst(), Math.fround(24 / 30));
+  assert.equal(burst(12), 2);
+  assert.equal(burst(0), 1, 'an unusable frame rate keeps the particle lifetime');
+  assert.equal(burst(12, {}), 1, 'a missing sheet keeps the particle lifetime');
   const orb = start(compileEffect(name => systems[name], 'particles/environment/spirit_orb_dropped_ambient_model.vpcf', known)!);
   for (let i = 0; i < 83; i++) orb.step(STEP);
   const size = orb.now[AT[3]];

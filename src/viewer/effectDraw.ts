@@ -6,8 +6,8 @@ import { BEHIND, createEffectLights, lightMaterial } from './effectLights.ts';
 import type { Lamp } from './effectLights.ts';
 import { createEffectModels, modelMaterial } from './effectModels.ts';
 import type { Placing } from './effectModels.ts';
-import { AT, axesOf, POINT_SIZE, ROW, sampleGradient, size3, STEP, textureName } from './effectSim.ts';
-import type { CompiledSystem, Fields, Num, Operator, System } from './effectSim.ts';
+import { AT, axesOf, POINT_SIZE, ROW, sampleGradient, sequenceAt, size3, STEP, textureName } from './effectSim.ts';
+import type { CompiledSystem, Fields, Num, Operator, Sheet, System } from './effectSim.ts';
 import { CHARACTER, LIGHT_AT, LIGHT_ON, lightUniforms } from './lighting.ts';
 
 /**
@@ -45,13 +45,6 @@ const PER_PARTICLE = ['NONE', 'PARTICLE_AGE', 'ANIMATION_FRAME', 'SHADER_EXTRA_D
   'RANDOM', 'NEG_RANDOM', 'RANDOM_TIME', 'NEG_RANDOM_TIME'];
 /** How much a pixel covers what is behind it; below zero it covers and adds. */
 const COVER: Record<string, number> = { ALPHA: 1, ADD: 0, BLEND_ADD: -1, HALF_BLEND_ADD: 0.5, NEG_HALF_BLEND_ADD: -0.5 };
-
-export interface Sheet {
-  columns: number;
-  rows: number;
-  /** First frame, number of frames and whether they loop. */
-  sequences: [number, number, number][];
-}
 
 /** What a mark on the ground or a cable is made of, as scripts/export-assets.mjs reads it from its material. */
 export interface Material {
@@ -752,7 +745,7 @@ export function createEffectDraw(world: THREE.Object3D, textures: Textures, fog:
     frame[0] = frame[1] = frame[2] = 0;
     if (!sheet) return;
     const { now } = s;
-    const [first, count, loops] = sheet.sequences[Math.max(0, Math.round(now[i + AT[9]])) % sheet.sequences.length] ?? [0, 1, 0];
+    const [first, count, loops] = sequenceAt(sheet, now[i + AT[9]]) ?? [0, 1, 0];
     const age = s.time - now[i + AT[8]];
     let at = o.nAnimationType === 'MANUAL_FRAMES' ? now[i + AT[38]] : o.nAnimationType === 'FIT_LIFETIME' ? age / Math.max(1e-6, now[i + AT[1]]) * count
       : age * n.rate(s, i) * (o.bAnimateInFPS ? 1 : count);

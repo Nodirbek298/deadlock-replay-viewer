@@ -8,6 +8,7 @@ export async function checkRecording() {
   player.toggle();
   let starts = 0;
   const media = {
+    oncanplay: null as (() => void) | null, onerror: null as (() => void) | null,
     currentTime: 0, readyState: 1, paused: true, ended: false, volume: 1, playbackRate: 1, duration: 4,
     async play() { starts++; this.paused = false; this.ended = false; },
     pause() { this.paused = true; },
@@ -17,7 +18,21 @@ export async function checkRecording() {
   const original = { document: globalThis.document, Audio: globalThis.Audio };
   Object.assign(globalThis, { document: doc, Audio: class { constructor() { return media; } } });
   try {
-    const track = createRecording(new File([], 'test.wav'), assert.fail);
+    let ready = 0, failed = 0;
+    const file = new File([], 'test.wav');
+    const load = () => { ready++; };
+    const rejected = createRecording(file, () => { failed++; }, load);
+    media.onerror?.();
+    rejected.dispose();
+    assert.deepEqual([failed, ready], [1, 0], 'a failed attachment never replaces the current track');
+    const canceled = createRecording(file, assert.fail, load);
+    canceled.dispose();
+    media.oncanplay?.();
+    assert.equal(ready, 0, 'a superseded recording cannot finish loading');
+    const track = createRecording(file, assert.fail, load);
+    media.oncanplay?.();
+    media.oncanplay?.();
+    assert.equal(ready, 1, 'buffering and seeking must not reset recording sync');
     function at(tick: number, rate = 1, gain = 0.25, start = 64) {
       const from = player.tick;
       player.tick = tick;

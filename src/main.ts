@@ -50,6 +50,7 @@ const volume = $<HTMLInputElement>('volume');
 const audio = createReplayAudio();
 const recordingFile = $<HTMLInputElement>('recording');
 const audioSource = $('audio-source');
+const recordingError = $('recording-error');
 const audioStart = $<HTMLInputElement>('audio-start');
 const detach = $('detach-audio');
 let recording: ReturnType<typeof createRecording> | undefined;
@@ -774,28 +775,43 @@ viewport.addEventListener('pointercancel', () => { tap = undefined; });
 
 // The sound was turned on by attaching a recording, not by the user.
 let raised = false;
+let pendingRecording: typeof recording;
 
 function linkRecording(file?: File) {
+  pendingRecording?.dispose();
+  pendingRecording = undefined;
+  recordingError.hidden = true;
+  if (!file) return useRecording();
+  const track = createRecording(file, (message) => {
+    if (track === recording) useRecording();
+    else {
+      track.dispose();
+      pendingRecording = undefined;
+    }
+    recordingError.textContent = message;
+    recordingError.hidden = false;
+  }, () => {
+    pendingRecording = undefined;
+    useRecording(track);
+  });
+  pendingRecording = track;
+}
+
+function useRecording(track?: typeof recording) {
   const wasLinked = !!recording;
   audio.reset();
   recording?.dispose();
-  recording = undefined;
-  detach.hidden = $('audio-sync').hidden = !file;
-  $('attach-audio').textContent = file ? 'Change recording…' : 'Attach recording…';
-  audioSource.textContent = file?.name ?? 'Synthesized effects';
-  audioSource.title = file?.name ?? 'Choose an audio or video file to replace synthesized effects.';
+  recording = track;
+  recordingError.hidden = true;
+  detach.hidden = $('audio-sync').hidden = !track;
+  $('attach-audio').textContent = track ? 'Change recording…' : 'Attach recording…';
+  audioSource.textContent = track?.name ?? 'Synthesized effects';
+  audioSource.title = track?.name ?? 'Choose an audio or video file to replace synthesized effects.';
   audioStart.value = '0';
-  if (file) {
-    recording = createRecording(file, (message) => {
-      setVolume(0);
-      linkRecording();
-      audioSource.textContent = message;
-    });
-    if (!volume.valueAsNumber) {
-      setVolume(lastVolume);
-      raised = true;
-    }
-  } else if (wasLinked) setVolume(raised ? 0 : volume.valueAsNumber);
+  if (track && !wasLinked && !volume.valueAsNumber) {
+    setVolume(lastVolume);
+    raised = true;
+  } else if (!track && wasLinked) setVolume(raised ? 0 : volume.valueAsNumber);
 }
 
 $('attach-audio').addEventListener('click', () => recordingFile.click());

@@ -3,7 +3,7 @@ import * as THREE from 'three';
 import type { CSS2DObject } from 'three/addons/renderers/CSS2DRenderer.js';
 
 import type { Objective, Replay, UnitTarget } from '../src/replay/types.ts';
-import { createUnitPlates, easeAnchor, heroAnchor, hudRow, indicatorStep, nameFade, neutralBounty, plateOpacity, plateScale, statusOf } from '../src/viewer/plates.ts';
+import { castRoom, createUnitPlates, easeAnchor, heroAnchor, hudRow, indicatorStep, nameFade, neutralBounty, plateOpacity, plateScale, statusOf } from '../src/viewer/plates.ts';
 import { blowsTo, hurtFor, isLowHealth, recentLoss, soulCounts, soulsShown } from '../src/viewer/vitals.ts';
 
 class Element {
@@ -21,6 +21,10 @@ class Element {
 }
 
 export function checkPlates() {
+  assert.deepEqual(castRoom(0, 390), [191, 191]);
+  assert.deepEqual(castRoom(-0.8, 390), [35, 347], 'leave room for a cast beside the left edge');
+  assert.deepEqual(castRoom(0.9, 400), [376, 16], 'leave room beside the right edge');
+  assert.deepEqual(castRoom(-1.2, 390), castRoom(0, 390), 'do not pin offscreen casts to the edge');
   assert.deepEqual([0, 800, 5000].map(plateScale), [0.2, 1, 1], 'panels shrink up close only');
   assert.deepEqual([4000, 4100, 4200, 9000].map(d => plateOpacity(d)), [1, 0.5, 0, 0]);
   assert.deepEqual([900, 1000, 1400].map(nameFade), ['near', 'fading', 'faded']);

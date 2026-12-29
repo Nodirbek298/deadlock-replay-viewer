@@ -29,7 +29,7 @@ import { laneColor } from './minimap.ts';
 import { createSnowfall } from './snow.ts';
 import { createBeamMaterial, IDLE_CABLE } from './zipline.ts';
 import { blowsTo, hurtFor, isLowHealth, recentLoss } from './vitals.ts';
-import { HURT_SECONDS, createIndicator, createPlate, createUnitPlates, easeAnchor, fitName, heroAnchor, hudRow, indicatorStep, ALWAYS_MARKED, plateOpacity, plateScale, sightHeld } from './plates.ts';
+import { HURT_SECONDS, castRoom, createIndicator, createPlate, createUnitPlates, easeAnchor, fitName, heroAnchor, hudRow, indicatorStep, ALWAYS_MARKED, plateOpacity, plateScale, sightHeld } from './plates.ts';
 import { MAX_PIXEL_RATIO, ORBIT_FOV, OVERVIEW, OVERVIEW_HAZE } from './stage.ts';
 import type { Stage } from './stage.ts';
 import { createSolid, orbitBlocked, orbitClearance } from './walls.ts';
@@ -605,7 +605,14 @@ export function createView(container: HTMLElement, stage: Stage, replay: Replay,
           label.visible = opacity > 0 && depth > camera.near;
           if (!label.visible) return;
           element.dataset.mark = step ? 'indicator' : 'plate';
-          if (!step) return plate.place(distance, plateScale(distance) * pixels / depth, opacity, hurtFor(entry.hits, tick, replay.tickRate, HURT_SECONDS));
+          if (!step) {
+            if (entry.shownCast) {
+              const [left, right] = castRoom(position.project(camera).x, width);
+              entry.cast.style.setProperty('--room-left', left + 'px');
+              entry.cast.style.setProperty('--room-right', right + 'px');
+            }
+            return plate.place(distance, plateScale(distance) * pixels / depth, opacity, hurtFor(entry.hits, tick, replay.tickRate, HURT_SECONDS));
+          }
           label.position.setZ(state.z + 25);
           const { x, y } = world.localToWorld(position.copy(label.position)).project(camera);
           const row = (1 - y) * height / 2;

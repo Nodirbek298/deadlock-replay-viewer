@@ -63,6 +63,12 @@ export function easeAnchor(from: number, to: number, seconds: number) {
     as measured on its 16:9 frames. */
 export const hudRow = (y: number, height: number) => height / 2 + 1.19 * (y - height / 2);
 
+// Room on each side of an on-screen cast, in screen pixels before the plate scales its text.
+export function castRoom(x: number, width: number) {
+  const offset = Math.abs(x) <= 1 ? x * width / 2 : 0;
+  return [width / 2 + offset - 4, width / 2 - offset - 4];
+}
+
 export function plateOpacity(distance: number, range = RANGE) {
   return THREE.MathUtils.clamp((range + FADE - distance) / FADE, 0, 1);
 }

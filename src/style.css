@@ -399,8 +399,11 @@ body[data-camera='shoulder'] {
   }
 
   .plate .cast {
+    --scale: inherit;
+    --cast-scale: var(--scale);
     bottom: 64px;
     translate: -50% 0;
+    transform: translateX(clamp(50% - var(--room-left) / var(--cast-scale), 0px, var(--room-right) / var(--cast-scale) - 50%));
   }
 
   .vitals {
@@ -3533,7 +3536,8 @@ body[data-camera='orbit'] .ammo::after {
     }
 
     .plate .cast {
-      scale: max(1, 9 / (11 * var(--scale)));
+      --cast-scale: max(var(--scale), 9 / 11);
+      scale: calc(var(--cast-scale) / var(--scale));
     }
   }
 

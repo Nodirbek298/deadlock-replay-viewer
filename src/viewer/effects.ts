@@ -1,9 +1,12 @@
 import * as THREE from 'three';
 
+import type { ClipLibrary } from '../animation/library.ts';
+import { recordedPose } from '../animation/recorded.ts';
+import { Place } from '../animation/tasks.ts';
 import { flightAt, MODEL, ORPHANED, SETUP, SHOWN, SIDE, SLIDING, UNMET, WALLED } from '../replay/effects.ts';
 import { placeFigure, sampleHero, sampleUnit } from '../replay/sample.ts';
 import type { HeroState, UnitState } from '../replay/sample.ts';
-import { firstAtOrAfter, lastAtOrBefore } from '../replay/timeline.ts';
+import { bodyAt, firstAtOrAfter, lastAtOrBefore } from '../replay/timeline.ts';
 import type { EffectStream, Objective, Replay, Shot, Team, Unit } from '../replay/types.ts';
 import { loadAsset, moveUp, RANK } from './assets.ts';
 import { createStatuses, statusLook } from './bodyStatus.ts';
@@ -31,7 +34,8 @@ interface Index {
 export interface EffectModel {
   /** Placed in Source coordinates. */
   group: THREE.Object3D;
-  model: { object: THREE.Object3D; muzzle?: THREE.Object3D; id?: number | string; status?(): StatusUniforms } | null;
+  timeline?: { turnAt(sample: number): number };
+  model: { object: THREE.Object3D; library?: ClipLibrary | null; muzzle?: THREE.Object3D; id?: number | string; status?(): StatusUniforms } | null;
 }
 
 /** An effect that nothing ends is left alone after this many seconds. */
@@ -41,6 +45,8 @@ const LONG = 5;
 /** Seconds of an effect that are stepped at full rate when it has to be caught up with. */
 const EXACT = 2;
 const COARSE_STEPS = 48;
+/** Long-lived effects revisit sparse samples from across the match. Bound their history per hero. */
+const BONE_FRAMES = 4096;
 /** Milliseconds a frame may spend catching up. */
 const BUDGET = 14;
 /** How far around its control points an effect can reach. */
@@ -367,7 +373,7 @@ export function createEffects(replay: Replay & { effects: EffectStream }, stage:
       out.x = x;
       out.y = y;
       out.z = z;
-      out.yaw = bodyYaw;
+      out.yaw = bodyYaw + (heroes[hero]?.timeline?.turnAt(tick / replay.ticksPerSample) ?? 0);
       return true;
     }
     const flight = flights.get(anchor);
@@ -449,7 +455,8 @@ export function createEffects(replay: Replay & { effects: EffectStream }, stage:
     model?: EffectModel['model'];
     bones: Map<string, THREE.Object3D | undefined>;
     /** By attachment: place, then forward, left and up, and whether that is known in this frame. */
-    points: Map<number, { frame: number; frame12: Float32Array; found: boolean }>;
+    points: Map<number, { frame: number; tick: number; frame12: Float32Array; found: boolean }>;
+    history?: ReturnType<typeof boneHistory> | null;
     /** `placed` is the tick that the bones of `body` are placed for. */
     hitboxes: { frame: number; placed: number; local: Float32Array; body: Body } | null;
   }
@@ -467,6 +474,7 @@ export function createEffects(replay: Replay & { effects: EffectStream }, stage:
     const source = hero >= 0 ? heroes[hero] : unit(handle);
     const key = hero >= 0 ? `heroes/${source?.model?.id ?? replay.heroes[hero].heroId}` : `units/${modelOf(handle, now)}`;
     if (source?.model !== entry.model || key !== entry.key) {
+      entry.history = undefined;
       entry.bones.clear();
       entry.hitboxes = null;
     }
@@ -485,17 +493,50 @@ export function createEffects(replay: Replay & { effects: EffectStream }, stage:
     object.updateWorldMatrix(false, false);
   }
 
+  const joint = new Place(), rotationOfBone = new THREE.Quaternion();
+
+  function boneHistory(anchor: number, library: ClipLibrary, id?: number | string) {
+    const hero = replay.heroes[stream.heroes[anchor]];
+    const track = typeof id === 'string' ? { ...hero, recipes: hero.bodyRecipes?.[id] } : hero;
+    const read = recordedPose(library, track, replay.topologies);
+    if (!read) return;
+    const bones = new Map(library.bones.map((name, i) => [name, i]));
+    const frames = new Map<number, THREE.Matrix4>();
+    return (name: string, tick: number) => {
+      const index = bones.get(name);
+      if (index === undefined || (bodyAt(hero, tick) ?? hero.heroId) !== (id ?? hero.heroId)) return;
+      const key = tick * library.bones.length + index;
+      const saved = frames.get(key);
+      if (saved) return saved;
+      const pose = read(tick / replay.ticksPerSample);
+      if (!pose) return;
+      joint.read(pose, library.parents, index);
+      const local = new THREE.Matrix4().makeRotationFromQuaternion(rotationOfBone.fromArray(joint.rotation))
+        .setPosition(joint.position[0], joint.position[1], joint.position[2]);
+      if (frames.size >= BONE_FRAMES) frames.delete(frames.keys().next().value!);
+      frames.set(key, local);
+      return local;
+    };
+  }
+
   /** Writes a bone's place and axes as seen from its anchor, scaled as the model is drawn. */
-  function boneFrame(entry: Posed, name: string, offset: number[], turn: THREE.Quaternion | undefined, out: Float32Array, at: number, order: number) {
+  function boneFrame(entry: Posed, name: string, offset: number[], turn: THREE.Quaternion | undefined, out: Float32Array, at: number, order: number, past?: THREE.Matrix4) {
     const { source } = entry;
     if (!source?.model) return false;
-    let bone = entry.bones.get(name);
-    if (!entry.bones.has(name)) entry.bones.set(name, bone = source.model.object.getObjectByName(name));
-    if (!bone) return false;
-    putInPlace(bone);
+    const { object } = source.model;
+    if (past) {
+      putInPlace(object);
+      matrix.multiplyMatrices(object.matrixWorld, past);
+    } else {
+      let bone = entry.bones.get(name);
+      if (!entry.bones.has(name)) entry.bones.set(name, bone = object.getObjectByName(name));
+      if (!bone) return false;
+      putInPlace(bone);
+      matrix.copy(bone.matrixWorld);
+    }
     const { position, rotation, scale: { x: grown } } = source.group;
     const scale = source.model.object.scale.x * 0.0254 * grown;
-    const e = matrix.multiplyMatrices(toWorld, bone.matrixWorld).elements;
+    const e = matrix.premultiply(toWorld).elements;
     for (let k = 0; k < 3; k++) {
       const length = Math.hypot(e[k * 4], e[k * 4 + 1], e[k * 4 + 2]) || 1;
       for (let j = 0; j < 3; j++) e[k * 4 + j] /= length;
@@ -517,12 +558,13 @@ export function createEffects(replay: Replay & { effects: EffectStream }, stage:
   }
   const turnMatrix = new THREE.Matrix4();
 
-  function attachmentOf(anchor: number, attachment: number) {
+  function attachmentOf(anchor: number, attachment: number, tick: number) {
     const entry = posedOf(anchor);
     let point = entry.points.get(attachment);
-    if (!point) entry.points.set(attachment, point = { frame: -1, frame12: new Float32Array(12), found: false });
-    if (point.frame === frame) return point;
+    if (!point) entry.points.set(attachment, point = { frame: -1, tick: -1, frame12: new Float32Array(12), found: false });
+    if (point.frame === frame && point.tick === tick) return point;
     point.frame = frame;
+    point.tick = tick;
     point.found = false;
     const spec = index!.models[entry.key]?.attachments[attachment - 1];
     if (!spec) return point;
@@ -533,7 +575,14 @@ export function createEffects(replay: Replay & { effects: EffectStream }, stage:
       const e = matrix.elements;
       point.frame12.set([x, y, z, e[0], e[1], e[2], e[4], e[5], e[6], e[8], e[9], e[10]]);
       point.found = true;
-    } else point.found = boneFrame(entry, name, [x, y, z], quaternion.set(qx, qy, qz, qw), point.frame12, 0, 0);
+    } else {
+      const model = entry.source?.model;
+      if (tick < now && stream.heroes[anchor] >= 0 && model?.library && entry.history === undefined) {
+        entry.history = boneHistory(anchor, model.library, model.id) ?? null;
+      }
+      const past = tick < now ? entry.history?.(name, tick) : undefined;
+      point.found = boneFrame(entry, name, [x, y, z], quaternion.set(qx, qy, qz, qw), point.frame12, 0, 0, past);
+    }
     return point;
   }
 
@@ -563,8 +612,8 @@ export function createEffects(replay: Replay & { effects: EffectStream }, stage:
       const anchor = stream.anchor[stream.first[id]], attachment = stream.attachment[stream.first[id]];
       if (!flashes[stream.effect[id]] || !(anchor >= 0) || !attachment) continue;
       if (hero >= 0 ? stream.heroes[anchor] !== hero : stream.anchors[anchor] !== handle) continue;
-      const point = attachmentOf(anchor, attachment);
-      const stand = standOf(anchor, now);
+      const point = attachmentOf(anchor, attachment, tick);
+      const stand = standOf(anchor, tick);
       if (!point.found || !stand) break;
       for (let j = 0; j < 3; j++) place[j] = point.frame12[j];
       rotate(stand.axes, 0, place);
@@ -674,7 +723,7 @@ export function createEffects(replay: Replay & { effects: EffectStream }, stage:
         continue;
       }
       const { axes } = stand;
-      const held = attachment ? attachmentOf(anchor, attachment) : undefined;
+      const held = attachment ? attachmentOf(anchor, attachment, tick) : undefined;
       if (held?.found) {
         const { frame12 } = held;
         for (let k = 0; k < 3; k++) {

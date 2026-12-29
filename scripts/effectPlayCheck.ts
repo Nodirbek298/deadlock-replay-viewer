@@ -5,12 +5,13 @@ import * as THREE from 'three';
 
 import { bindRig, recordedPose } from '../src/animation/recorded.ts';
 import { MODEL, SIDE } from '../src/replay/effects.ts';
+import { sampleHero } from '../src/replay/sample.ts';
 import type { EffectStream, Replay, Team } from '../src/replay/types.ts';
 import { statusUniforms } from '../src/viewer/bodyStatus.ts';
 import { createEffects } from '../src/viewer/effects.ts';
 import type { EffectModel } from '../src/viewer/effects.ts';
 import { loadFigure } from '../src/viewer/figureModel.ts';
-import { toSource } from '../src/viewer/heroModel.ts';
+import { toSource, weaponMuzzle } from '../src/viewer/heroModel.ts';
 import { EFFECT_MODEL } from '../src/viewer/lighting.ts';
 import type { Stage } from '../src/viewer/stage.ts';
 import { model } from './poses.ts';
@@ -71,7 +72,7 @@ function placeOf(replay: Replay, stream: EffectStream, i: number) {
 }
 
 /** Runs the viewer's own effects over effects of the demo without a graphics card, and counts what they would draw. */
-async function player(replay: Replay, stream: EffectStream, leaveDuringAdd = false, canvas = new EventTarget()) {
+async function player(replay: Replay, stream: EffectStream, leaveDuringAdd = false, canvas = new EventTarget(), shots: Replay['shots'] = []) {
   const world = new THREE.Group().rotateX(-Math.PI / 2);
   world.updateMatrixWorld(true);
   const camera = new THREE.PerspectiveCamera(70, 16 / 9, 4, 40000);
@@ -82,7 +83,7 @@ async function player(replay: Replay, stream: EffectStream, leaveDuringAdd = fal
   for (const { group } of heroes) world.add(group);
   const anchor = stream.anchor[stream.point.indexOf(0)];
   const wearer = heroes[stream.heroes[anchor]] ?? nothing();
-  const effects = createEffects({ ...replay, shots: [], effects: stream }, {
+  const effects = createEffects({ ...replay, shots, effects: stream }, {
     world, camera, fog: new THREE.Fog(0, 8000, 40000), renderer: { domElement: canvas },
     async addEffects(pass: Pass) {
       if (leaveDuringAdd) effects.dispose();
@@ -413,16 +414,32 @@ async function checkEffectPose(replay: Replay, stream: EffectStream, names: Reco
   if (!start) return;
   const id = stream.effect.findIndex((kind, i) => stream.tick[i] === start && names[stream.ids[kind]] === name);
   assert.ok(id >= 0, name);
-  const index = stream.heroes[stream.anchor[stream.first[id]]], hero = replay.heroes[index];
-  const library = await readClips(hero.heroId);
-  const read = recordedPose(library, hero, replay.topologies)!;
+  const index = stream.heroes[stream.anchor[stream.first[id]]];
   const play = await player(replay, only(stream, id));
+  await comparePose(replay, play, index, placeOf(replay, stream, id), start, offset, name);
+}
+
+async function checkTracerPose(replay: Replay, stream: EffectStream) {
+  const first = replay.matchId === '149213230';
+  if (!first && replay.matchId !== '147726071') return;
+  const shot = replay.shots.find(s => s.tick === (first ? 1655 : 2828) && replay.heroes[s.hero]?.heroId === (first ? 86 : 65))!;
+  const empty = { ...stream, ids: [], effect: new Uint16Array(), tick: new Uint32Array() };
+  const play = await player({ ...replay, hits: [] }, empty, false, undefined, [shot]);
+  await comparePose(replay, play, shot.hero, [shot.x, shot.y, shot.z], shot.tick, 4, 'a shot without a simultaneous flash');
+}
+
+async function comparePose(replay: Replay, play: Awaited<ReturnType<typeof player>>, index: number, at: number[], start: number, offset: number, name: string) {
+  const hero = replay.heroes[index], library = await readClips(hero.heroId);
+  const read = recordedPose(library, hero, replay.topologies)!;
   const { scene } = await model(hero.heroId);
   const rig = bindRig(scene, library), object = toSource(scene, 1);
-  const wearer = play.heroes[index], at = placeOf(replay, stream, id);
+  const wearer = play.heroes[index], state = {} as ReturnType<typeof sampleHero>;
   wearer.group.add(object);
-  wearer.model = { object, library };
+  wearer.model = { object, library, muzzle: weaponMuzzle(scene, hero.heroId) };
   const step = (tick: number, advancing = false) => {
+    sampleHero(replay, hero, tick, state);
+    wearer.group.position.set(state.x, state.y, state.z);
+    wearer.group.rotation.z = THREE.MathUtils.degToRad(state.bodyYaw);
     rig.write(read(tick / replay.ticksPerSample)!);
     play.update(at, tick, 500, undefined, Infinity, advancing);
   };
@@ -560,6 +577,7 @@ export async function checkEffectsPlay(replay: Replay) {
     await checkEffectPose(replay, stream, names, 'weapon_fx/bookworm/bookworm_muzzle_flash', 1547, 929, 5);
     await checkEffectPose(replay, stream, names, 'weapon_fx/inferno/inferno_muzzle_flash', 1619, 0, 2);
     await checkEffectPose(replay, stream, names, 'weapon_fx/mcginnis/mcginnis_muzzle_flash', 0, 1419, 5);
+    await checkTracerPose(replay, stream);
     await checkLongSeeks(replay, stream, names);
     const all = new Map<number, number[]>();
     stream.effect.forEach((kind, i) => {

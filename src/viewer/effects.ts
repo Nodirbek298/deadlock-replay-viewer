@@ -527,7 +527,7 @@ export function createEffects(replay: Replay & { effects: EffectStream }, stage:
   }
 
   /** Writes a bone's place and axes as seen from its anchor, scaled as the model is drawn. */
-  function boneFrame(anchor: number, tick: number, name: string, offset: number[], turn: THREE.Quaternion | undefined, out: Float32Array, order: number) {
+  function boneFrame(anchor: number, tick: number, name: string | THREE.Object3D, offset: number[], turn: THREE.Quaternion | undefined, out: Float32Array, order: number) {
     const entry = posedOf(anchor);
     const { source } = entry;
     if (!source?.model) return false;
@@ -535,8 +535,8 @@ export function createEffects(replay: Replay & { effects: EffectStream }, stage:
     if (tick < now && stream.heroes[anchor] >= 0 && library && entry.history === undefined) {
       entry.history = boneHistory(anchor, library, id) ?? null;
     }
-    let bone = entry.bones.get(name);
-    if (!entry.bones.has(name)) entry.bones.set(name, bone = object.getObjectByName(name));
+    let bone = typeof name === 'string' ? entry.bones.get(name) : name;
+    if (typeof name === 'string' && !entry.bones.has(name)) entry.bones.set(name, bone = object.getObjectByName(name));
     if (!bone) return false;
     putInPlace(bone);
     const past = tick < now ? entry.history?.(bone, object, tick) : undefined;
@@ -622,7 +622,13 @@ export function createEffects(replay: Replay & { effects: EffectStream }, stage:
 
   /** By effect, whether it is the flash of a gun. */
   let flashes: boolean[] = [];
-  const barrel = new THREE.Vector3();
+  const barrel = new THREE.Vector3(), muzzle = new Float32Array(12);
+  function barrelAt(stand: Standing, frame12: Float32Array) {
+    for (let j = 0; j < 3; j++) place[j] = frame12[j];
+    rotate(stand.axes, 0, place);
+    return barrel.set(stand.x + place[0], stand.y + place[1], stand.z + place[2]);
+  }
+
   /** Where a shot leaves its gun: the flash recorded with it names the attachment. */
   function barrelOf({ tick, hero, trooper, npcHandle }: Shot) {
     const handle = trooper ?? npcHandle;
@@ -633,12 +639,15 @@ export function createEffects(replay: Replay & { effects: EffectStream }, stage:
       const point = attachmentOf(anchor, attachment, tick);
       const stand = standOf(anchor, tick);
       if (!point.found || !stand) break;
-      for (let j = 0; j < 3; j++) place[j] = point.frame12[j];
-      rotate(stand.axes, 0, place);
-      return barrel.set(stand.x + place[0], stand.y + place[1], stand.z + place[2]);
+      return barrelAt(stand, point.frame12);
     }
     const model = heroes[hero]?.model;
     if (!model?.object.visible || !model.muzzle) return;
+    if (tick < now) {
+      const anchor = stream.heroes.indexOf(hero);
+      const stand = anchor >= 0 && standOf(anchor, tick);
+      if (stand && boneFrame(anchor, tick, model.muzzle, origin, undefined, muzzle, 0)) return barrelAt(stand, muzzle);
+    }
     return world.worldToLocal(model.muzzle.getWorldPosition(barrel));
   }
 

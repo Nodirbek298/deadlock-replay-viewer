@@ -201,6 +201,11 @@ async function checkJumps(replay: Replay, stream: EffectStream) {
     const arrived = drawn().corners;
     const posed = jump();
     assert.deepEqual(arrived, posed, effects[stream.ids[stream.effect[i]]] + ' on model arrival while paused');
+    for (const scale of [1.6, 1]) {
+      heroes[hero].group.scale.setScalar(scale);
+      update(at, tick);
+      assert.deepEqual(drawn().corners, jump(), 'orbit zoom follows the resized hero while paused');
+    }
     object.visible = false;
     update(at, tick - 1);
     object.visible = true;

@@ -427,6 +427,7 @@ export function createEffects(replay: Replay & { effects: EffectStream }, stage:
   const posed = new Map<number, Posed>();
   const toWorld = new THREE.Matrix4(), matrix = new THREE.Matrix4(), spot = new THREE.Vector3(), quaternion = new THREE.Quaternion();
   let frame = 0, now = 0;
+  const scales = heroes.map(({ group }) => Math.fround(group.scale.x));
 
   function posedOf(anchor: number) {
     let entry = posed.get(anchor);
@@ -829,9 +830,18 @@ export function createEffects(replay: Replay & { effects: EffectStream }, stage:
     /** Call once models and camera are where they are drawn. */
     update(tick: number, frustum: THREE.Frustum, team?: Team, advancing = false) {
       if (!ready || !draw || !textures || !statuses) return;
-      // Particles and tracers remember the attachments of the frame they started on.
-      if (!advancing && now !== tick) {
-        playing.clear();
+      // Orbit zoom can resize the heroes without advancing the clock.
+      let resized = false;
+      for (let i = 0; i < heroes.length; i++) {
+        const scale = Math.fround(heroes[i].group.scale.x);
+        if (scales[i] !== scale) resized = true;
+        scales[i] = scale;
+      }
+      if (!advancing && (now !== tick || resized)) {
+        if (now !== tick) playing.clear();
+        else for (const [id, item] of playing) {
+          if (item.bindings.some(binding => binding.model && stream.heroes[binding.anchor] >= 0)) playing.delete(id);
+        }
         bullets!.reset();
       }
       frame++;

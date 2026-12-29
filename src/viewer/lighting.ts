@@ -109,6 +109,7 @@ export const coverage = (kept: string) => `if (${kept} < 1.0) gl_FragColor.a = m
 export function thin(mesh: THREE.Mesh, active: () => boolean) {
   const { onBeforeRender, onAfterRender } = mesh;
   const material = mesh.material as THREE.Material;
+  if (material.alphaToCoverage) return;
   // Only while it is drawn, since three.js picks other shaders and shadows for such a material.
   mesh.onBeforeRender = (...draw) => {
     onBeforeRender.apply(mesh, draw);

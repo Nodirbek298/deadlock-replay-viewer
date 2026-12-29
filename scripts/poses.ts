@@ -687,7 +687,18 @@ export async function checkSeeks(replay: Replay) {
       const chain = scene.getObjectByName('reliquary_0')!, tip = scene.getObjectByName('reliquary_end')!;
       const hinge = scene.getObjectByName('reliquary_1')!, back = scene.getObjectByName('spine_2')!;
       const point = new THREE.Vector3(), rotation = new THREE.Quaternion(), previous = new THREE.Quaternion();
-      for (const [from, to] of [[1037, 1038], [1111, 1121], [12490, 12505], [12555, 12560], [1037, 1038]]) {
+      const link = hinge.position.length(), reach = tip.position.length();
+      const offset = (tick: number) => {
+        seek(tick);
+        assert.ok(Math.abs(gap(chain, hinge) - link) < 1e-5);
+        assert.ok(Math.abs(gap(hinge, tip) - reach) < 1e-5);
+        return tip.getWorldPosition(new THREE.Vector3()).sub(chain.getWorldPosition(point));
+      };
+      const trailing = offset(5146);
+      assert.ok(trailing.z < -0.3 && trailing.y < 0, 'the pendant swings back below the belt as Shiv accelerates');
+      assert.ok(offset(5166).z > trailing.z + 0.12, 'the pendant settles as he slows');
+      assert.ok(offset(5146).distanceTo(trailing) < 1e-5, 'rewinding restores the swing');
+      for (const [from, to] of [[1037, 1038], [1111, 1121], [5130, 5166], [12490, 12505], [12555, 12560], [1037, 1038]]) {
         for (let tick = from; tick <= to; tick += 0.25) {
           seek(tick);
           const belt = chain.getWorldPosition(point).y;

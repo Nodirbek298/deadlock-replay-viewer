@@ -37,11 +37,31 @@ function createGrip(model: THREE.Object3D, clips: THREE.AnimationClip[]) {
   };
 }
 
-function createBeltChain(model: THREE.Object3D) {
+function createBeltChain(model: THREE.Object3D, hero: HeroTrack, sampleSeconds: number) {
   const chain = model.getObjectByName('reliquary_0');
   const pendant = chain?.getObjectByName('reliquary_1');
   const back = model.getObjectByName('spine_3');
-  if (!chain || !pendant || !back) return;
+  if (!chain || !pendant?.position.lengthSq() || !back) return;
+  // Integrate once so direct seeks and playback have the same inertia.
+  const angles = new Float32Array(hero.moves.length);
+  const length = pendant.position.length() / 0.0254;
+  const gravity = 800, rate = Math.sqrt(gravity / length), drag = Math.exp(-rate * sampleSeconds);
+  let speed = 0;
+  for (let i = 1; i < angles.length; i++) {
+    if (!hero.health[i] || !hero.health[i - 1]) {
+      speed = 0;
+      continue;
+    }
+    const before = angles[i - 1], j = i * 4;
+    const turn = THREE.MathUtils.degToRad(hero.motion[j] - hero.motion[j - 4]);
+    const prior = hero.motion[j - 3] * Math.cos(turn) + hero.motion[j - 2] * Math.sin(turn);
+    const kick = grounded(hero.moves[i]) && grounded(hero.moves[i - 1]) ? hero.motion[j + 1] - prior : 0;
+    speed = (speed + (kick * Math.cos(before) - gravity * Math.sin(before) * sampleSeconds) / length) * drag;
+    const next = before + THREE.MathUtils.clamp(speed, -rate, rate) * sampleSeconds;
+    angles[i] = THREE.MathUtils.clamp(next, 0, 1);
+    if (next <= 0 || next >= 1) speed = 0;
+  }
+
   const saved = chain.quaternion.clone(), rest = pendant.quaternion.clone();
   const up = new THREE.Vector3(), along = new THREE.Vector3(), across = new THREE.Vector3();
   const basis = new THREE.Matrix4(), rotation = new THREE.Quaternion();
@@ -53,17 +73,20 @@ function createBeltChain(model: THREE.Object3D) {
       pendant.quaternion.copy(rest);
       swung = false;
     },
-    apply() {
+    apply(sample: number) {
       chain.updateWorldMatrix(true, false);
       up.setFromMatrixColumn(model.matrixWorld, 1).normalize();
       const rise = along.setFromMatrixColumn(chain.matrixWorld, 0).normalize().dot(up);
       const swing = THREE.MathUtils.smoothstep(rise, -0.55, 0.8);
-      if (!swing) return;
+      const i = Math.floor(sample), angle = angles[i] ?? 0;
+      const lift = Math.max(0, -rise) * THREE.MathUtils.lerp(angle, angles[i + 1] ?? angle, sample - i);
+      if (!swing && !lift) return;
       saved.copy(chain.quaternion);
       rest.copy(pendant.quaternion);
       swung = true;
       // Both belt loops lie on local Z. Swing around them without pulling either off the belt.
-      chain.rotateZ(1.75 * swing);
+      chain.rotateZ(Math.max(1.75 * swing, lift));
+      if (!swing) return;
       pendant.getWorldPosition(along).sub(back.getWorldPosition(across)).projectOnPlane(up).setLength(0.5);
       chain.getWorldQuaternion(rotation).invert();
       along.sub(up).applyQuaternion(rotation).normalize();
@@ -115,7 +138,7 @@ export function heroAnimator(
   const ride = zipline && createZiplineGrip(model, hero, zipline);
   const move = createLocomotion(hero, sampleSeconds, actions);
   const grip = createGrip(model, clips);
-  const chain = createBeltChain(model);
+  const chain = createBeltChain(model, hero, sampleSeconds);
   for (const action of actions.values()) action.play();
   const { _bindings: mixers } = mixer as unknown as { _bindings: { binding: { parsedPath: { nodeName: string; propertyName: string } }; _mixBufferRegion: typeof blendLimb }[] };
   for (const blended of mixers) {
@@ -171,7 +194,7 @@ export function heroAnimator(
       rig!.write(native);
     }
     if (riding) ride?.apply(riding, size, native ? 0 : riding);
-    chain?.apply();
+    chain?.apply(pose.sample);
     return { slide: sliding, riding, floor: motion.floor };
   };
 }

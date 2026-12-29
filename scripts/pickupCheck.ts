@@ -70,14 +70,16 @@ export function checkPickups(replay: Replay) {
   if (matchId !== '149213230' && matchId !== '147726071') return;
   const first = matchId === '149213230';
   const { anchors, tracks } = replay.effects!;
-  const paths = new Map(tracks.map(({ anchor, rows }) => [anchors[anchor], rows]));
   for (const orb of replay.soulOrbs ?? []) {
     if (!orb.vacuum) continue;
     const { tick } = orb.vacuum;
-    const rows = paths.get(orb.handle)!;
+    const end = (orb.start + orb.pos.length / 3) * replay.ticksPerSample;
+    const path = tracks.find(({ anchor, rows }) => anchors[anchor] === orb.handle && rows.at(-6) === end);
+    assert.ok(path, 'each pickup path ends at collection, even when another orb uses the same handle');
+    const { rows } = path;
     let i = 0;
     while (rows[i] < tick) i += 6;
-    const at = (tick - orb.start) * 3;
+    const at = (tick / replay.ticksPerSample - orb.start) * 3;
     assert.equal(rows[i], tick);
     assert.deepEqual(rows.subarray(i + 1, i + 4), orb.pos.subarray(at, at + 3), 'a pull starts on the drop being collected, even when the handle is reused');
   }

@@ -90,8 +90,8 @@ export function createDashTrails(replay: Replay, world: THREE.Group,
   /** Half the width with the side as its sign, the distance along the ribbon and the strength. */
   const looks = new THREE.BufferAttribute(new Float32Array(2 * POINTS * 2 * 3), 3).setUsage(THREE.DynamicDrawUsage);
   geometry.setAttribute('position', places).setAttribute('way', ways).setAttribute('look', looks);
-  geometry.setIndex([0, 1].flatMap((boot) => Array.from({ length: POINTS - 1 }, (_, i) => (boot * POINTS + i) * 2)
-    .flatMap((v) => [v, v + 1, v + 2, v + 2, v + 1, v + 3])));
+  const links = new THREE.BufferAttribute(new Uint16Array(2 * (POINTS - 1) * 6), 1).setUsage(THREE.DynamicDrawUsage);
+  geometry.setIndex(links);
   const flame = texture ? texture(PLASMA) : typeof document === 'undefined' ? new THREE.Texture()
     : new THREE.TextureLoader().load(`game/fx/textures/${PLASMA}.webp`);
   if (!texture && flame) {
@@ -157,8 +157,10 @@ export function createDashTrails(replay: Replay, world: THREE.Group,
     world.updateWorldMatrix(true, false);
     toWorld.copy(world.matrixWorld).invert();
     const { scale } = group;
+    let count = 0;
+    looks.array.fill(0);
+    places.array.fill(0);
     for (const [boot, socket] of sockets.entries()) {
-      looks.array.fill(0, boot * POINTS * 6, (boot + 1) * POINTS * 6);
       if (!socket) continue;
       socket.updateWorldMatrix(true, false);
       jet.setFromMatrixPosition(socket.matrixWorld).applyMatrix4(toWorld);
@@ -169,14 +171,21 @@ export function createDashTrails(replay: Replay, world: THREE.Group,
         jets.setMatrixAt(jets.count++, frame);
       }
       let length = 0;
+      let connected = false, emitted = last;
       let i = 0;
       for (; i < POINTS; i++) {
         // Keep the interior points at fixed emission times even between ticks and on rewind.
         const index = first - i;
         const when = i === 0 ? end : i === POINTS - 1 ? tick - span : index * spacing;
-        if (when < tick - span) break;
+        if (when < tick - span || when < 0) break;
+        // A second dash can start before the first flame fades, even between two points.
+        while (emitted * step > when && hero.health[emitted]) {
+          emitted--;
+          if (!(hero.moves[emitted] & DASH)) connected = false;
+        }
+        if (!hero.health[emitted]) break;
+        if (!(hero.moves[emitted] & DASH)) continue;
         const age = (tick - when) / replay.tickRate;
-        if (when < 0 || (when < last * step && !(hero.moves[Math.floor(when / step)] & DASH))) break;
         const offset = BLOW * (1 - SLOWED ** age) / -Math.log(SLOWED) - 3.5;
         if (!age) point.copy(jet).addScaledVector(blow, offset * scale.x);
         else {
@@ -194,11 +203,22 @@ export function createDashTrails(replay: Replay, world: THREE.Group,
           point.y += past.y;
           point.z += past.z;
         }
-        if (i) {
+        if (connected) {
           way.subVectors(point, before);
           if (way.length() > JUMP) break;
           length += way.length();
-        } else way.copy(blow);
+          const v = (boot * POINTS + i - 1) * 2;
+          links.array[count++] = v;
+          links.array[count++] = v + 1;
+          links.array[count++] = v + 2;
+          links.array[count++] = v + 2;
+          links.array[count++] = v + 1;
+          links.array[count++] = v + 3;
+        } else {
+          connected = true;
+          length = 0;
+          way.copy(blow);
+        }
         before.copy(point);
         const life = age / LIFE;
         const radius = RADIUS * scale.x * Math.min(1, life / 0.25) ** 0.3 * (1 - THREE.MathUtils.clamp((life - 0.33) / 0.67, 0, 1));
@@ -210,11 +230,10 @@ export function createDashTrails(replay: Replay, world: THREE.Group,
           looks.setXYZ(v, side ? radius : -radius, length, strength);
         }
       }
-      if (i < 2) continue;
-      ribbons.visible = true;
-      // The rest of the ribbon has no area.
       for (let v = (boot * POINTS + i) * 2; v < (boot + 1) * POINTS * 2; v++) places.setXYZ(v, before.x, before.y, before.z);
     }
+    geometry.setDrawRange(0, count);
+    ribbons.visible = count > 0;
     jets.visible = jets.count > 0;
     if (jets.visible) jets.instanceMatrix.needsUpdate = true;
     if (ribbons.visible && texture) {
@@ -222,6 +241,6 @@ export function createDashTrails(replay: Replay, world: THREE.Group,
       ribbons.visible = !!image;
       ribbons.material.uniforms.flame.value = image;
     }
-    if (ribbons.visible) places.needsUpdate = ways.needsUpdate = looks.needsUpdate = true;
+    if (ribbons.visible) links.needsUpdate = places.needsUpdate = ways.needsUpdate = looks.needsUpdate = true;
   };
 }

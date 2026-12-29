@@ -259,7 +259,14 @@ const FRAGMENT = `
       alpha *= pow(max(0.001, angle < 0.0 ? 1.0 - across : across), abs(angle));
     }
     #ifdef ALPHA_TEST
-      if (alpha * mix(1.0, boost.x, min(1.0, length(eye - vPoint) / boost.y)) < cutoff) discard;
+      float mask = alpha * mix(1.0, boost.x, min(1.0, length(eye - vPoint) / boost.y));
+      #ifdef ALPHA_TO_COVERAGE
+        float span = 0.5 * fwidth(mask);
+        float kept = span > 0.0 ? smoothstep(cutoff - span, cutoff + span, mask) : step(cutoff, mask);
+        if (kept <= 0.0) discard;
+      #else
+        if (mask < cutoff) discard;
+      #endif
       alpha = 1.0;
     #endif
 
@@ -359,6 +366,9 @@ const FRAGMENT = `
       if (cover > 1.0) {
         // Blending would show one part of the hero through another.
         ${coverage('solid')}
+        #if defined(ALPHA_TEST) && defined(ALPHA_TO_COVERAGE)
+          if (kept < 1.0) gl_FragColor.a = min(gl_FragColor.a, kept);
+        #endif
       } else gl_FragColor *= solid;
     #endif
   }
@@ -438,7 +448,7 @@ export function heroLayers(source: THREE.MeshStandardMaterial, geometry: THREE.B
     ];
   }
   if (blended) return [layer({}, over)];
-  const layers = [layer({}, {})];
+  const layers = [layer({}, { alphaToCoverage: source.alphaTest > 0 })];
   if (extras.outline) {
     const { width, mask, tint, paint = 0 } = extras.outline;
     // The hull is drawn from behind, but lit as if from the front.

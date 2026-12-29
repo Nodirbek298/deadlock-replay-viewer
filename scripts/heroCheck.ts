@@ -9,6 +9,7 @@ import type { HeroPose } from '../src/replay/timeline.ts';
 import { readLibrary } from '../src/animation/library.ts';
 import { createEquipment } from '../src/viewer/equipment.ts';
 import { heroLayers, heroUniforms } from '../src/viewer/heroShading.ts';
+import { thin } from '../src/viewer/lighting.ts';
 import { readGlb } from './split-map.ts';
 
 const folder = new URL('../public/game/heroes/', import.meta.url);
@@ -92,6 +93,15 @@ export async function checkHeroes() {
     material.userData = extras;
     return heroLayers(material, geometry, heroUniforms(), rest);
   };
+  const [fur] = layers({ boost: [3, 20000] }, { alphaTest: 0.5 });
+  const tuft = new THREE.Mesh(geometry, fur);
+  thin(tuft, () => false);
+  (tuft.onBeforeRender as () => void)();
+  assert.ok(fur.alphaToCoverage, 'a cutout keeps multisample coverage even when the hero is fully visible');
+  (tuft.onAfterRender as () => void)();
+  assert.equal(fur.uniforms.cutoff.value, 0.5);
+  assert.ok(!layers({})[0].alphaToCoverage, 'opaque surfaces retain the character mask');
+
   const solid = { blending: THREE.NoBlending, depthWrite: true, blendSrc: THREE.SrcAlphaFactor };
   const dark = { blending: THREE.CustomBlending, depthWrite: false, blendSrc: THREE.ZeroFactor }, glow = { ...dark, blendSrc: THREE.OneFactor };
   for (const [drawn, expected] of [

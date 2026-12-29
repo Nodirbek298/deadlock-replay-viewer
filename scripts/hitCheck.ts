@@ -247,6 +247,23 @@ export function checkHits() {
   draw(15, 0, 64);
   assert.equal(places.get('28')!.y, 300, 'the reward returns to its source when the HUD moves');
 
+  const rewardAtEdge = createDamageOverlay({ ...replay, hits: [], soulAwards: [{ ...pickup, x: 399, amount: 51 }] },
+    ctx, world, camera, () => '#fff');
+  rewardAtEdge(15, 0, 64);
+  assert.ok(places.get('51')!.x < 800 - 6 * textSize / 20 - textSize / 12, 'keep the outline of the payout inside the right edge');
+
+  const low = createDamageOverlay({ ...replay, hits: [], unitHits: [{ ...strike, x: 0, y: -200, emphasized: true }],
+    soulAwards: [{ ...pickup, x: 0, y: -240 }] }, ctx, world, camera, () => '#fff');
+  const controls = [{ left: 0, right: 800, top: 530, bottom: 600 }, { left: 300, right: 500, top: 460, bottom: 520 }];
+  for (const tick of [15, 1, 15]) {
+    low(tick, 0, 64, controls);
+    if (tick === 1) assert.deepEqual(overlay, []);
+    else {
+      assert.ok(places.get('63')!.y < 460, 'damage clears the ability icons');
+      assert.ok(places.get('28')!.y + textSize / 2 < 460, 'the payout fits above the abilities and playback bar');
+    }
+  }
+
   const shield = { ...hit, damage: 0, amount: 33, shield: 92, shieldMax: 125 };
   const protect = createDamageOverlay({ ...replay, heroes: [replay.heroes[0], actor(1, 0)], hits: [],
     absorptions: [shield, { ...shield, tick: 4, amount: 5, shield: 87 },

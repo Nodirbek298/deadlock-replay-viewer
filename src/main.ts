@@ -44,6 +44,7 @@ const fileInput = $<HTMLInputElement>('file');
 const hud = $('hud');
 const minimap = $<HTMLCanvasElement>('minimap');
 const mapButton = $('map-view');
+const timeline = $('timeline');
 const playButton = $('play');
 const sound = $('sound');
 const volume = $<HTMLInputElement>('volume');
@@ -123,7 +124,13 @@ function openStage() {
   return stage;
 }
 
+function setHud(replay?: Replay) {
+  drawHud?.dispose();
+  drawHud = replay && createHud(hud, [minimap, mapButton, timeline], replay, select, spectate, requestDraw);
+}
+
 function closeStage() {
+  setHud();
   if (!stage) return;
   if (view) view.dispose();
   else stage.dispose();
@@ -154,7 +161,7 @@ async function load(file: File) {
   setClean(false);
   closeStage();
   if (mapMissing) readMap();
-  playback = drawHud = drawMinimap = undefined;
+  playback = drawMinimap = undefined;
   hud.replaceChildren();
   hud.classList.remove('following');
   hud.style.removeProperty('--team');
@@ -289,7 +296,7 @@ async function start(replay: Replay, opening: Opening, endTick?: number) {
   selected = -1;
   document.body.dataset.camera = 'orbit';
   fights = findFights(replay);
-  drawHud = createHud(hud, minimap, replay, select, spectate, requestDraw);
+  setHud(replay);
   setZoom(0);
   const opened = view = createView(viewport, openStage(), replay, fights, select, requestDraw, setZoom, opening);
   view.setShoulder(shoulder);
@@ -334,7 +341,7 @@ async function extend(replay: Replay) {
   next.show(look);
   view = next;
   fights = found;
-  drawHud = createHud(hud, minimap, replay, select, spectate, requestDraw);
+  setHud(replay);
   drawMinimap = map;
   setPlayback(new Playback(replay));
 }
@@ -366,7 +373,7 @@ labelsReady.then(() => {
   if (['effect', 'kill', 'shop', 'all'].includes(eventType.value)) buildMarkers();
 });
 
-const choices = $('timeline').appendChild(el('section'));
+const choices = timeline.appendChild(el('section'));
 choices.id = 'event-choices';
 choices.popover = 'auto';
 choices.setAttribute('aria-label', 'Nearby events');

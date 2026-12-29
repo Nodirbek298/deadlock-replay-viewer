@@ -589,13 +589,16 @@ export function createEffectDraw(world: THREE.Object3D, textures: Textures, fog:
     }
     if (o.class === 'RenderStandardLight') {
       const kind = (o.nLightType ?? 'PARTICLE_LIGHT_TYPE_POINT').slice('PARTICLE_LIGHT_TYPE_'.length);
-      if (!/^(POINT|FX)$/.test(kind) || o.nAttenuationStyle === 'LIGHT_STYLE_NEW' || (o.nColorBlendType ?? 'MULTIPLY') !== 'MULTIPLY') {
+      const spot = kind === 'SPOT', modern = o.nAttenuationStyle === 'LIGHT_STYLE_NEW';
+      if (!/^(POINT|FX|SPOT)$/.test(kind) || (spot && o.flPhi === undefined) ||
+        (modern && !(spot && o.flFiftyPercentFalloff >= 0.5 && o.flFiftyPercentFalloff < 1)) || (o.nColorBlendType ?? 'MULTIPLY') !== 'MULTIPLY') {
         z.unsupported.add(`light ${kind} ${o.nAttenuationStyle ?? ''} ${o.nColorBlendType ?? ''}`.trim());
         return;
       }
       return {
         ...NO_LOOK, o, lamp: {
           intensity: z.num(o.flIntensity, 1), reach: z.num(o.flRadiusMultiplier, 8), linearity: z.num(kind === 'FX' ? 1 : o.flFalloffLinearity), scale: z.vec(o.vecColorScale, [1, 1, 1]),
+          cone: spot ? { inner: z.num(o.flTheta), outer: z.num(o.flPhi), half: modern ? o.flFiftyPercentFalloff : undefined } : undefined,
         },
       };
     }

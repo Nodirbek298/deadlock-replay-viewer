@@ -3,7 +3,7 @@ import * as THREE from 'three';
 import { loadAsset } from './assets.ts';
 import { floatNumbers } from './bones.ts';
 import type { Textures } from './effectDraw.ts';
-import { AT, modelName, placeOf, random, ROW } from './effectSim.ts';
+import { AT, modelName, placeOf, random, ROW, VECTORS } from './effectSim.ts';
 import type { CompiledSystem, Fields, Operator, System } from './effectSim.ts';
 import { createFigureModel, loadFigure } from './figureModel.ts';
 import type { FigureKit } from './figureModel.ts';
@@ -90,8 +90,6 @@ export interface Placing {
 const VALUES = 40;
 const NONE = 19;
 const toLinear = (x: number) => x <= 0.04045 ? x / 12.92 : ((x + 0.055) / 1.055) ** 2.4;
-/** Attributes that hold three numbers. */
-const WHOLE = new Set([0, 2, 6, 15, 17, 21, 22]);
 
 const PRECISION = `
   precision highp float;
@@ -380,7 +378,7 @@ export function createEffectModels(world: THREE.Object3D, textures: Textures, sh
         radius: z.num(o.flRadiusScale, 1), alpha: z.num(o.flAlphaScale, 1), rate: z.num(o.flAnimationRate, 30), pick: z.num(o.flManualModelSelection, -1),
       },
       vec: { offset: z.vec(o.vecLocalOffset, [0, 0, 0]), tint: z.vec(o.vecColorScale, [1, 1, 1]) },
-      vars: (o.MaterialVars ?? []).map(({ strVariable, nVariableField = 18, flScale = 1 }: Fields) => ({ name: strVariable.slice(1), at: AT[nVariableField], whole: WHOLE.has(nVariableField), scale: flScale })),
+      vars: (o.MaterialVars ?? []).map(({ strVariable, nVariableField = 18, flScale = 1 }: Fields) => ({ name: strVariable.slice(1), at: AT[nVariableField], whole: VECTORS.has(nVariableField), scale: flScale })),
     };
   }
 

@@ -195,6 +195,15 @@ export function checkEffects() {
     root.settle();
     return root;
   };
+  const palette = start(compileEffect(() => ({ nInitialParticles: 1, init: [6, 17, 30].map((nFieldOutput, i) => {
+    const color = [0, 0, 0];
+    color[i] = 1;
+    return { class: 'RandomColor', ColorMin: color, ColorMax: color, nFieldOutput };
+  }) }), 'palette')!);
+  palette.step(STEP);
+  for (const [i, field] of [6, 17, 30].entries()) {
+    assert.equal(palette.now[AT[field] + i], 1, 'each color initializes its own vector');
+  }
   const lock = start(compileEffect(() => ({ nInitialParticles: 1, op: [{ class: 'PositionLock', flJumpThreshold: 30 }] }), 'lock')!);
   for (const [x, expected] of [[0, 0], [30, 30], [100, 30], [115, 45]]) {
     lock.setPoint(0, x, 0, 60);

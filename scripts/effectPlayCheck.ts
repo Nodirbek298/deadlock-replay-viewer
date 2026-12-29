@@ -246,6 +246,24 @@ async function checkPickupSides(replay: Replay, stream: EffectStream, names: Rec
   if (replay.matchId === '149213230' || replay.matchId === '147726071') assert.equal(tested.size, 6);
 }
 
+async function checkLeapColor(replay: Replay, stream: EffectStream, names: Record<string, string>) {
+  const i = stream.effect.findIndex(kind => names[stream.ids[kind]] === 'abilities/abrams/abrams_leap_impact');
+  if (i < 0) return;
+  const play = await player(replay, only(stream, i));
+  const at = placeOf(replay, stream, i), tick = stream.tick[i] + 8;
+  play.update(at, tick);
+  await settle(20);
+  play.update(at, tick);
+  let blue = false;
+  play.world.traverseVisible(object => {
+    const { geometry } = object as THREE.Mesh<THREE.InstancedBufferGeometry>;
+    const glow = geometry?.attributes.illum;
+    if (glow && glow.getZ(0) > glow.getY(0) && glow.getY(0) > glow.getX(0)) blue = true;
+  });
+  assert.ok(blue, 'the leap impact keeps all three channels of its blue glow');
+  play.effects.dispose();
+}
+
 async function checkDebris(replay: Replay, stream: EffectStream, names: Record<string, string>) {
   const i = stream.effect.findIndex(kind => names[stream.ids[kind]]?.endsWith('/neutral_attack_sludge_puddle'));
   if (i < 0) return;
@@ -383,6 +401,7 @@ export async function checkEffectsPlay(replay: Replay) {
     await checkJumps(replay, stream);
     const { effects: names } = JSON.parse(readFileSync('public/game/fx/index.json', 'utf8')) as { effects: Record<string, string> };
     await checkPickupSides(replay, stream, names);
+    await checkLeapColor(replay, stream, names);
     await checkDebris(replay, stream, names);
     await checkTomes(replay, stream);
     await checkCatchUp(replay, stream, names);

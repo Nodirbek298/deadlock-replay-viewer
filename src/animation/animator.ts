@@ -87,7 +87,9 @@ function createBeltChain(model: THREE.Object3D, hero: HeroTrack, sampleSeconds: 
       // Both belt loops lie on local Z. Swing around them without pulling either off the belt.
       chain.rotateZ(Math.max(1.75 * swing, lift));
       if (!swing) return;
-      pendant.getWorldPosition(along).sub(back.getWorldPosition(across)).projectOnPlane(up).setLength(0.5);
+      pendant.getWorldPosition(along).sub(back.getWorldPosition(across)).projectOnPlane(up);
+      const clearance = pendant.position.length() * model.matrixWorld.getMaxScaleOnAxis();
+      along.multiplyScalar(0.5 / Math.max(clearance, along.length()));
       chain.getWorldQuaternion(rotation).invert();
       along.sub(up).applyQuaternion(rotation).normalize();
       // Use the body's lateral axis for roll. The belt can turn parallel to gravity during a somersault.

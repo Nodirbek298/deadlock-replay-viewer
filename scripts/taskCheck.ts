@@ -7,7 +7,7 @@ import type { ClipLibrary } from '../src/animation/library.ts';
 import { recordedPose } from '../src/animation/recorded.ts';
 import { blend, taskRunner, weaponBlend } from '../src/animation/tasks.ts';
 import {
-  ADDITIVE, BLEND, CACHE_READ, CACHE_WRITE, EMPTY_POSE, FOLLOW, MODEL_SPACE, SAMPLE, TWO_BONE_IK, createTask, recipeSizes,
+  ADDITIVE, BLEND, CACHE_READ, CACHE_WRITE, EMPTY_POSE, FOLLOW, MASK_CONSTANT, MODEL_SPACE, SAMPLE, TWO_BONE_IK, createTask, recipeSizes,
 } from '../src/replay/recipe.ts';
 import type { PoseTask } from '../src/replay/recipe.ts';
 import type { HeroPose } from '../src/replay/timeline.ts';
@@ -69,6 +69,7 @@ export function checkTasks() {
     ['raise', 1, false, { spine_1: [[0, 1], [[0, 0, 0], [0, 0, 1]]] }],
     ['bend', 1, true, { spine_1: [[0], [[half, 0, 0]]] }],
     ['reach', 1, false, { arm_lower_R: [[0], [[0, 0, -0.5]]] }],
+    ['roll', 1, false, { pelvis: [[0], [[3, 0, 0]]], spine_1: [[0], [[0.3, 0, 0]]] }],
   ]);
   const run = taskRunner(library);
   const pose = (...tasks: PoseTask[]) => run({ count: tasks.length, tasks });
@@ -87,6 +88,12 @@ export function checkTasks() {
   const masked = [task({ type: SAMPLE, clip: 1 }), lean, task({ type: MODEL_SPACE, a: 1, b: 0, maskCount: 1, masks: [{ type: 0, a: 0, b: 0, weight: 0 }] })];
   near(place(library, pose(...masked), 'arm_lower_R').position, -0.4, 0.4, 0, 'a masked body keeps its bearing over leaning hips');
   near(place(library, pose(...masked.slice(0, 2), task({ ...masked[2], type: BLEND })), 'arm_lower_R').position, -0.8, 0, 0, 'or goes with them');
+
+  const roll = task({ type: SAMPLE, clip: 4 });
+  const full = task({ type: MODEL_SPACE, a: 0, b: 1, maskCount: 1, masks: [{ type: MASK_CONSTANT, a: 0, b: 0, weight: 0.5 }] });
+  const halfway = pose(raise(0), roll, full);
+  const bend = place(library, halfway, 'spine_1').rotation.angleTo(place(library, halfway, 'pelvis').rotation);
+  assert.ok(Math.abs(bend - 0.15) < 1e-3, 'the spine rolls with the pelvis across a half turn');
 
   const follow = pose(lean, task({ type: FOLLOW, bone: 4, target: 3 }));
   near(place(library, follow, 'prop').position, -1.2, 0, 0, 'a prop follows the hand');

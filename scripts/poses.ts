@@ -698,7 +698,10 @@ export async function checkSeeks(replay: Replay) {
       assert.ok(trailing.z < -0.3 && trailing.y < 0, 'the pendant swings back below the belt as Shiv accelerates');
       assert.ok(offset(5166).z > trailing.z + 0.12, 'the pendant settles as he slows');
       assert.ok(offset(5146).distanceTo(trailing) < 1e-5, 'rewinding restores the swing');
-      for (const [from, to] of [[1037, 1038], [1111, 1121], [5130, 5166], [12490, 12505], [12555, 12560], [1037, 1038]]) {
+      for (const [from, to] of [
+        [1037, 1038], [1111, 1121], [4698, 4699], [5130, 5166], [12490, 12505], [12555, 12560],
+        [35601, 35602], [36931, 36932], [37147, 37148], [44869, 44870], [1037, 1038],
+      ]) {
         for (let tick = from; tick <= to; tick += 0.25) {
           seek(tick);
           const belt = chain.getWorldPosition(point).y;

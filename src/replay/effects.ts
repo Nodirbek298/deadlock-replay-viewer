@@ -101,6 +101,7 @@ export function effectRecorder(
   const heroes: number[] = [];
   const anchorOf = new Map<number, number>();
   const tracked = new Map<number, Tracked>();
+  const trackOf = (handle: number) => tracked.get(anchorOf.get(handle) ?? -1);
   const moving = new Set<Tracked>();
   /** Effects whose owner is still to come. */
   const early = new Set<{ index: number; entry: Live; tick: number }>();
@@ -186,9 +187,9 @@ export function effectRecorder(
     }
     // A pawn is there for a while before the hero it belongs to is known.
     if (heroes[anchor] < 0) heroes[anchor] = heroOf(handle);
-    let track = tracked.get(handle);
+    let track = tracked.get(anchor);
     if (!known(handle)) {
-      if (!track) tracked.set(handle, track = { handle, anchor, until: 0, rows: [] });
+      if (!track) tracked.set(anchor, track = { handle, anchor, until: 0, rows: [] });
       track.until = Infinity;
       moving.add(track);
     } else if (track && heroes[anchor] >= 0) moving.delete(track);
@@ -209,7 +210,7 @@ export function effectRecorder(
       const users = followed.get(handle);
       if (!users?.delete(index) || users.size) continue;
       followed.delete(handle);
-      const track = tracked.get(handle);
+      const track = trackOf(handle);
       if (track) track.until = tick + FOLLOW_TICKS;
     }
     follows.delete(index);
@@ -420,13 +421,14 @@ export function effectRecorder(
 
   /** Has the effects of an entity that is gone go another way on its last ticks, given as rows of a tick and where it was. */
   function reroute(handle: number, way: number[][]) {
-    const track = tracked.get(handle);
+    const track = trackOf(handle);
     if (!track) return;
     const { rows } = track;
     while (rows.at(-6)! >= way[0][0]) rows.length -= 6;
     for (const at of way) rows.push(...at);
-    track.at = undefined;
     moving.delete(track);
+    // The pickup can be reused before the old effect has faded.
+    anchorOf.delete(handle);
   }
 
   /** Gives a control point of what `slot` holds a number. */

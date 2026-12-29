@@ -116,6 +116,18 @@ function checkRecorder() {
   assert.equal(changes.models[changes.attachment[1] - 1], 'tome_health');
   assert.equal(changes.attachment[2], 0);
 
+  const recycled = effectRecorder(() => [400, 0, 0, 0, 0], () => false, () => -1, () => true);
+  recycled.hold('orb', 'first', 92n, 51, 1);
+  recycled.sample(1);
+  recycled.drop('orb', 3);
+  recycled.reroute(51, [[2, 350, 0, 0, 0, 0], [3, 200, 0, 0, 0, 0]]);
+  recycled.hold('orb', 'second', 92n, 51, 5);
+  recycled.sample(5);
+  const drops = recycled.finish();
+  const path = (i: number) => drops.tracks.find(t => t.anchor === drops.anchor[drops.first[i]])!.rows;
+  assert.deepEqual([...path(0).slice(-6)], [3, 200, 0, 0, 0, 0], 'a fading pickup stays at its collector when its handle is reused');
+  assert.deepEqual([...path(1)], [5, 400, 0, 0, 0, 0]);
+
   const tornado = effectRecorder(() => [0, 0, 0, 0, 0], () => true, () => 0, () => true);
   tornado.hold('modifier 1', 'cast', BigInt(Object.values(modifierParticles.attached).find((id) => index.effects[BigInt(id).toString(36)] === 'abilities/mirage/mirage_tornado')!), 1, 5);
   const { point, place } = tornado.finish();

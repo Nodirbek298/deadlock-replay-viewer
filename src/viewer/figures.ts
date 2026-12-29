@@ -232,7 +232,7 @@ export function createFigures(replay: Replay, parent: THREE.Object3D, rehearse: 
   };
 
   return {
-    ready,
+    ready, reserveBars: bars.reserve,
 
     /** What effects of this unit hang from while it is drawn. */
     find(handle: number) {

@@ -683,6 +683,7 @@ export interface Replay {
   /** Independently timed debuffs, including overlapping applications to the same hero. */
   statuses?: ParticleLink[];
   modifiers?: ModifierEffect[];
+  itemModifiers?: ModifierEffect[];
   effects?: EffectStream;
   flashes?: FlashStream;
 }
@@ -746,6 +747,8 @@ export interface ActiveEffect {
   to?: number;
   ability: string;
   phase?: 'warning' | 'immobilized';
+  /** Reported expiry at each refresh, or zero while inside an aura. */
+  expires?: Change<number>[];
   stacks?: { tick: number; count: number }[];
   armor?: { tick: number; remaining: number; max: number }[];
 }

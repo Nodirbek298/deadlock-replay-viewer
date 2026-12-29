@@ -2,7 +2,7 @@ import { isPulseLaunch } from './pulseGrenade.ts';
 import { sampleHero } from './sample.ts';
 import type { HeroState } from './sample.ts';
 import { CHANNEL, DASH, LIGHT_MELEE, MANTLE, MELEE, MELEE_LUNGE, MELEE_WINDUP, ON_GROUND, PARRY, RELOAD, RELOAD_STEP, SLIDE, WINDUP, ZIPLINE } from './types.ts';
-import type { ActiveEffect, Camp, HeroTrack, Objective, Replay, Shot, UltimateState } from './types.ts';
+import type { ActiveEffect, Camp, Cast, HeroTrack, ItemTransaction, ModifierEffect, Objective, Replay, Shot, UltimateState } from './types.ts';
 
 const DEATH_SECONDS = 5;
 const yawDelta = (from: number, to: number) => ((to - from + 540) % 360) - 180;
@@ -96,6 +96,47 @@ export function campRemaining(camp: Camp, tick: number, clock: number) {
 
 export function lastAtOrBefore<T extends { tick: number }>(events: readonly T[], tick: number): T | undefined {
   return events[firstAtOrAfter(events, tick, false) - 1];
+}
+
+export function effectExpiryAt(effect: Pick<ActiveEffect, 'end' | 'expires'>, tick: number) {
+  return effect.expires ? lastAtOrBefore(effect.expires, tick)?.value ?? 0 : effect.end;
+}
+
+export interface ItemHistory {
+  orders: ItemTransaction[];
+  casts: Cast[];
+  effects: ModifierEffect[];
+}
+
+export function itemHistories(replay: Replay, owner: number) {
+  const items = new Map<string, ItemHistory>();
+  function history(item: string) {
+    let entry = items.get(item);
+    if (!entry) {
+      entry = { orders: [], casts: [], effects: [] };
+      items.set(item, entry);
+    }
+    return entry;
+  }
+  for (const order of replay.transactions ?? []) if (order.hero === owner) history(order.item).orders.push(order);
+  for (const cast of replay.casts) if (cast.hero === owner && cast.ability.startsWith('upgrade_')) history(cast.ability).casts.push(cast);
+  for (const list of [replay.modifiers, replay.itemModifiers]) {
+    for (const effect of list ?? []) {
+      if (effect.from === owner && effect.ability.startsWith('upgrade_')) history(effect.ability).effects.push(effect);
+    }
+  }
+  return items;
+}
+
+export function itemActivityAt(history: ItemHistory | undefined, tick: number) {
+  if (!history) return;
+  const { orders, casts, effects } = history;
+  const order = lastAtOrBefore(orders, tick);
+  const since = order?.tick ?? 0;
+  const end = firstAtOrAfter(casts, tick, false);
+  const uses = order?.sell ? 0 : end - firstAtOrAfter(casts, since);
+  const active = order?.sell ? [] : effects.filter(e => e.tick >= since && e.tick <= tick && tick < e.end);
+  return { order, uses, last: uses ? casts[end - 1].tick : undefined, active };
 }
 
 /** The model that an ability has in place of the hero's own. */

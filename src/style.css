@@ -2882,6 +2882,16 @@ body[data-map] #hud :is(button, .ability, .item, .timers, .incoming, .boost, .so
   font-size: calc(11 * var(--p));
 }
 
+.inventory .item[data-active]::before {
+  content: '';
+  position: absolute;
+  inset: auto 0 0;
+  height: max(2px, 10%);
+  z-index: 1;
+  background: var(--shardlight);
+  box-shadow: 0 0 4px var(--ink);
+}
+
 .item[data-cooldown]::after {
   content: attr(data-cooldown);
   grid-area: 1 / 1;
@@ -2934,6 +2944,28 @@ body[data-map] #hud :is(button, .ability, .item, .timers, .incoming, .boost, .so
 
 .stats:focus-within .item-info {
   pointer-events: auto;
+}
+
+.item-live {
+  flex-wrap: wrap;
+  background: #99ffd619;
+  color: var(--shardlight);
+}
+
+.item-live span {
+  color: var(--paper);
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3em;
+}
+
+.item-card .item-live img {
+  background: none;
+}
+
+.item-used {
+  color: #dccfb8;
+  background: #0003;
 }
 
 .item-info section {

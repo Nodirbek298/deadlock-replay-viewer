@@ -1,5 +1,6 @@
 import type { CModifierTableEntry } from '@deademx/deadlock/proto';
 import { abilityId } from './ability.ts';
+import { recordChange } from './playerState.ts';
 import type { ModifierEffect } from './types.ts';
 
 interface Definition {
@@ -31,6 +32,58 @@ define(1094202160, 'ability_doorman_bomb');
 define(1397769555, 'ability_bookworm_knightbarrier', 'either');
 define(RAT_ARMOR, 'ability_ratking_ratarmor', 'self');
 
+// These records describe item targets, including buffs with no world particle.
+const inventory = new Set<number>();
+function item(modifier: number, ability: string, target: Definition['target'] = 'other') {
+  define(modifier, ability, target);
+  inventory.add(modifier);
+}
+
+item(3331141240, 'upgrade_withering_whip');
+item(2979051684, 'upgrade_greater_withering_whip');
+item(3691658781, 'upgrade_containment');
+item(3118233839, 'upgrade_cold_front');
+item(3551149514, 'upgrade_capacitor');
+item(823110131, 'upgrade_thermal_detonator');
+item(2287179908, 'upgrade_guardian_ward', 'either');
+item(3030632715, 'upgrade_divine_barrier', 'either');
+item(1392763577, 'upgrade_dps_aura', 'either');
+item(873756399, 'upgrade_grit', 'self');
+item(1589823212, 'upgrade_warp_stone', 'self');
+item(3270398928, 'upgrade_non_player_bonus_sacrifice', 'self');
+item(2579682460, 'upgrade_rocket_booster', 'self');
+item(475859007, 'upgrade_fury_trance', 'self');
+item(3901908316, 'upgrade_fleetfoot_boots', 'self');
+item(1099783081, 'upgrade_reduce_debuff_duration', 'self');
+item(2853479408, 'upgrade_return_fire', 'self');
+item(1806155542, 'upgrade_self_bubble', 'self');
+item(1951282741, 'upgrade_self_bubble', 'self');
+
+item(3022419781, 'upgrade_acolytes_glove');
+item(88243082, 'upgrade_close_quarter_combat');
+item(4266320853, 'upgrade_headshot_booster2');
+item(2663763460, 'upgrade_healbane');
+item(3611006813, 'upgrade_hollow_point_rounds');
+item(2958748599, 'upgrade_inhibitor');
+item(777291388, 'upgrade_juggernaut');
+item(2547752631, 'upgrade_magic_slow');
+item(63901299, 'upgrade_suppressor');
+item(2216747834, 'upgrade_tech_defense_shredders');
+item(1416001973, 'upgrade_weapon_backstabber');
+item(2874504660, 'upgrade_weighted_shots');
+item(2900620873, 'upgrade_active_reload', 'self');
+item(1162457243, 'upgrade_arcane_surge', 'self');
+item(752477467, 'upgrade_burst_fire', 'self');
+item(3903891080, 'upgrade_counterspell', 'self');
+item(3054868952, 'upgrade_ethereal_bullets', 'self');
+item(1551086536, 'upgrade_kinetic_sash', 'self');
+item(455432195, 'upgrade_melee_rebuttal', 'self');
+item(4127390711, 'upgrade_mystic_regeneration', 'self');
+item(3240332519, 'upgrade_quick_silver', 'self');
+item(3110906041, 'upgrade_resonant_healing', 'self');
+item(339989942, 'upgrade_tech_overflow', 'self');
+item(87610371, 'upgrade_veil_walker', 'self');
+
 interface Live {
   slot: number;
   entry: CModifierTableEntry;
@@ -43,7 +96,8 @@ const validHandle = (handle: number) => Number.isInteger(handle) && handle > 0 &
 export function modifierEffects() {
   const live = new Map<string, Live>();
   const slots = new Map<number, Live>();
-  const intervals: ModifierEffect[] = [];
+  const modifiers: ModifierEffect[] = [];
+  const itemModifiers: ModifierEffect[] = [];
 
   function close(current: Live, tick: number) {
     const { effect, entry, slot } = current;
@@ -52,11 +106,12 @@ export function modifierEffects() {
     if (tick <= effect.tick) return;
     effect.end = tick;
     if (effect.stacks?.at(-1)?.tick === tick) effect.stacks.pop();
+    if (effect.expires?.at(-1)?.tick === tick) effect.expires.pop();
     if (effect.armor?.at(-1)?.tick === tick) effect.armor.pop();
-    intervals.push(effect);
+    (inventory.has(entry.modifierSubclass) ? itemModifiers : modifiers).push(effect);
   }
 
-  function record(tick: number, to: number, entry: CModifierTableEntry, slot: number, from: number) {
+  function record(tick: number, to: number, entry: CModifierTableEntry, slot: number, from: number, serverTick?: number, tickRate?: number) {
     if (entry.entryType === 2) {
       const current = live.get(key(entry));
       if (current) close(current, tick);
@@ -76,6 +131,13 @@ export function modifierEffects() {
 
     const id = key(entry);
     let current = live.get(id);
+    // A second hero can refresh the same debuff without changing its serial.
+    if (current && inventory.has(entry.modifierSubclass) && current.entry.modifierSubclass === entry.modifierSubclass &&
+      current.effect.to === to && current.effect.from !== from && current.entry.caster !== entry.caster &&
+      current.entry.ability !== entry.ability && entry.lastAppliedTime > current.entry.lastAppliedTime) {
+      close(current, tick);
+      current = undefined;
+    }
     if (!current) {
       const effect: ModifierEffect = { tick, end: tick, from, to, ability: def.ability };
       if (def.phase) effect.phase = def.phase;
@@ -86,6 +148,7 @@ export function modifierEffects() {
       const original = current.entry;
       if (original.modifierSubclass !== entry.modifierSubclass || original.caster !== entry.caster ||
         original.ability !== entry.ability || current.effect.from !== from || current.effect.to !== to) return;
+      current.entry = entry;
       if (current.slot !== slot) {
         slots.delete(current.slot);
         current.slot = slot;
@@ -93,6 +156,15 @@ export function modifierEffects() {
       }
     }
     const { effect } = current;
+    if (def.ability.startsWith('upgrade_') && serverTick !== undefined && tickRate) {
+      // The removal tick would reveal later refreshes or a cleanse when seeking back.
+      const until = entry.inAuraRange ? 0 : Math.round(tick + (entry.lastAppliedTime + entry.duration) * tickRate - serverTick);
+      if (Number.isFinite(until)) {
+        const last = effect.expires?.at(-1);
+        if (last?.tick === tick) last.value = until;
+        else recordChange(effect.expires ??= [], tick, until);
+      }
+    }
     if (armor) {
       const last = effect.armor?.at(-1);
       if (last?.tick === tick) Object.assign(last, { remaining, max });
@@ -108,7 +180,8 @@ export function modifierEffects() {
 
   function finish(endTick: number) {
     for (const current of live.values()) close(current, endTick);
-    return intervals.sort((a, b) => a.tick - b.tick);
+    const byTick = (a: ModifierEffect, b: ModifierEffect) => a.tick - b.tick;
+    return { modifiers: modifiers.sort(byTick), itemModifiers: itemModifiers.sort(byTick) };
   }
 
   return { record, finish };

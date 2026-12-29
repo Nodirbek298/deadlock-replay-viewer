@@ -245,6 +245,42 @@ async function checkPickupSides(replay: Replay, stream: EffectStream, names: Rec
   if (replay.matchId === '149213230' || replay.matchId === '147726071') assert.equal(tested.size, 6);
 }
 
+async function checkLongSeeks(replay: Replay, stream: EffectStream, names: Record<string, string>) {
+  if (replay.matchId !== '147726071') return;
+  const tick = 77264;
+  const i = stream.effect.findIndex((kind, j) => names[stream.ids[kind]] === 'modifiers/respawn_credit_buff' &&
+    stream.tick[j] === 74348 && replay.heroes[stream.heroes[stream.anchor[stream.first[j]]]]?.heroId === 65);
+  assert.ok(i >= 0);
+  const hero = replay.heroes[stream.heroes[stream.anchor[stream.first[i]]]];
+  const at = [...hero.pos.subarray(tick * 3, tick * 3 + 3)];
+  const play = await player(replay, only(stream, i));
+  play.update(at, tick);
+  await settle(20);
+  play.update(at, tick);
+  const { corners } = play.drawn();
+  const heights = [];
+  for (let k = 0; k < corners.length; k += 36) {
+    if (corners[k + 28] < 40) continue;
+    // The midpoint of opposite corners is the center of the sprite.
+    const [x, y, z] = at.map((v, j) => (corners[k + j] + corners[k + j + 12]) / 2 - v);
+    assert.ok(Math.hypot(x, y) < 0.1);
+    heights.push(Math.round(z));
+  }
+  assert.deepEqual(heights.sort((a, b) => a - b), [2, 70], 'the respawn ring and beam follow Venator through fast movement');
+  play.effects.dispose();
+
+  const pickup = stream.effect.findIndex((kind, j) => names[stream.ids[kind]] === 'environment/health_pack_floating_world' &&
+    stream.tick[j] === 9584 && stream.stop[j] > 79705);
+  assert.ok(pickup >= 0);
+  const drop = await player(replay, only(stream, pickup));
+  const point = placeOf(replay, stream, pickup);
+  drop.update(point, 79705, 500, undefined, 32);
+  await settle(20);
+  drop.update(point, 79705, 500, undefined, 32);
+  assert.ok(drop.drawn().quads, 'a stationary pickup catches up without stepping through thousands of leftover ticks');
+  drop.effects.dispose();
+}
+
 async function checkCatchUp(replay: Replay, stream: EffectStream, names: Record<string, string>) {
   if (replay.matchId !== '149213230' && replay.matchId !== '147726071') return;
   const first = replay.matchId === '149213230';
@@ -288,6 +324,7 @@ export async function checkEffectsPlay(replay: Replay) {
     const { effects: names } = JSON.parse(readFileSync('public/game/fx/index.json', 'utf8')) as { effects: Record<string, string> };
     await checkPickupSides(replay, stream, names);
     await checkCatchUp(replay, stream, names);
+    await checkLongSeeks(replay, stream, names);
     const all = new Map<number, number[]>();
     stream.effect.forEach((kind, i) => {
       const list = all.get(kind);

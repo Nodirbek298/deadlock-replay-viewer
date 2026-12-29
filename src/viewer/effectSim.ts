@@ -137,6 +137,7 @@ const vecFrom = (sources: (Num | Vec)[], run: Vec): Vec => Object.assign(run, { 
 /** One of a file's inputs worked out per system or, for particle `i`, per particle. */
 export class Compiler {
   unsupported = new Set<string>();
+  jumps: ((points: Float32Array) => boolean)[] = [];
   salt = 0;
   slots = 0;
   /** The renderer of the system that draws models, if any. */
@@ -1238,11 +1239,16 @@ export const OP: Record<string, Maker<PerStep>> = {
     const point = z.point(o.TransformInput) * POINT_SIZE, salt = z.salt += 2, jump = o.flJumpThreshold ?? 512;
     const { flStartTime_min: s0 = 1, flStartTime_max: s1 = 1, flStartTime_exp: se = 1, flEndTime_min: e0 = 1, flEndTime_max: e1 = 1, flEndTime_exp: ee = 1 } = o;
     const fades = s0 < 1 || s1 < 1;
+    const movement = (points: Float32Array) => {
+      let moved = size3(points[point] - points[point + 12], points[point + 1] - points[point + 13], points[point + 2] - points[point + 14]);
+      if (o.bLockRot) for (let k = 3; k < 12; k++) moved += Math.abs(points[point + k] - points[point + 12 + k]);
+      return moved;
+    };
+    if (point >= 0) z.jumps.push(points => movement(points) > jump);
     return (s) => {
       const { now, points, late, dt } = s;
       if (point < 0) return;
-      let moved = size3(points[point] - points[point + 12], points[point + 1] - points[point + 13], points[point + 2] - points[point + 14]);
-      if (o.bLockRot) for (let k = 3; k < 12; k++) moved += Math.abs(points[point + k] - points[point + 12 + k]);
+      const moved = movement(points);
       if (moved < 1e-5 || moved > jump) return;
       for (let i = 0, end = s.count * ROW; i < end; i += ROW) {
         let hold = s.weight * (late[i / ROW] < 0 ? 1 : dt > 0 ? late[i / ROW] / dt : 0);

@@ -184,6 +184,13 @@ export function checkEffects() {
     root.settle();
     return root;
   };
+  const lock = start(compileEffect(() => ({ nInitialParticles: 1, op: [{ class: 'PositionLock', flJumpThreshold: 30 }] }), 'lock')!);
+  for (const [x, expected] of [[0, 0], [30, 30], [100, 30], [115, 45]]) {
+    lock.setPoint(0, x, 0, 60);
+    lock.step(STEP);
+    lock.settle();
+    assert.equal(lock.now[0], expected, 'only the single-tick jump exceeds the authored lock distance');
+  }
   const trail = start(compileEffect((name) => systems[name], 'particles/generic/spirit_orb_ambient_trail_dark.vpcf', known)!);
   trail.setPoint(1, 1, 1, 1);
   for (let i = 0; i < 20; i++) {

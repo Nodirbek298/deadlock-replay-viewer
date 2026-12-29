@@ -140,6 +140,7 @@ interface Kind {
   tail: number;
   far: number;
   bodies: boolean;
+  jumps: CompiledSystem['compiler']['jumps'];
   status: ReturnType<typeof statusLook>;
   textures?: string[];
 }
@@ -239,9 +240,11 @@ export function createEffects(replay: Replay & { effects: EffectStream }, stage:
     for (const [i, path] of paths.entries()) {
       const system = path ? compileEffect((name) => library.get(name), path, compiled) : undefined;
       if (system) {
+        const parts = [...systemsOf(system)];
         kinds[i] = {
           system, life: duration(system) * tickRate, tail: tail(system) * tickRate, far: Math.min(FAR, drawDistance(system)), status: statusLook(system),
-          bodies: [...systemsOf(system)].some(({ data }) => [...data.init ?? [], ...data.op ?? []].some((o) => /Model|Bone|Hitbox/.test(o.class))),
+          jumps: parts.flatMap(part => part.compiler.jumps),
+          bodies: parts.some(({ data }) => [...data.init ?? [], ...data.op ?? []].some((o) => /Model|Bone|Hitbox/.test(o.class))),
         };
       }
       if (performance.now() - since < 8) continue;
@@ -710,7 +713,7 @@ export function createEffects(replay: Replay & { effects: EffectStream }, stage:
   function advance(item: Playing, tick: number, deadline: number) {
     const { root, id } = item;
     const first = stream.tick[id], stop = stops[id];
-    const exact = tick - EXACT * tickRate;
+    const exact = Math.floor(tick - EXACT * tickRate);
     // A paused seek must take the same steps even if it spans several frames.
     if (item.target !== tick) {
       item.target = tick;
@@ -721,10 +724,18 @@ export function createEffects(replay: Replay & { effects: EffectStream }, stage:
       if (n % 8 === 0 && performance.now() > deadline) return false;
       const at = item.next;
       // Long steps would skip the beginning, where most effects do the most.
-      const ticks = at > first + 16 && at + stride <= exact ? stride : 1;
-      const to = at + ticks - 1;
-      while (item.row < stream.first[id + 1] && stream.at[item.row] <= to) bind(item, item.row++);
+      let ticks = at > first + 16 && at < exact ? Math.min(stride, exact - at) : 1;
+      while (item.row < stream.first[id + 1] && stream.at[item.row] <= at) bind(item, item.row++);
+      if (item.row < stream.first[id + 1]) ticks = Math.min(ticks, stream.at[item.row] - at);
+      if (stop >= at) ticks = Math.min(ticks, stop - at + 1);
+      let to = at + ticks - 1;
       aim(item, to);
+      // Split fast travel until only a jump in a single recorded tick can break a position lock.
+      while (ticks > 1 && item.kind.jumps.some(jump => jump(root.points))) {
+        ticks = Math.ceil(ticks / 2);
+        to = at + ticks - 1;
+        aim(item, to);
+      }
       if (at === first) root.settle();
       root.step(ticks * STEP);
       root.settle();

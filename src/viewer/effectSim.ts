@@ -1369,6 +1369,22 @@ export const OP: Record<string, Maker<PerStep>> = {
   },
   OscillateScalar: (o, z) => oscillate(o, z, 1),
   OscillateVector: (o, z) => oscillate(o, z, 3),
+  OscillateVectorSimple(o) {
+    const field = o.nField ?? 0, at = AT[field], rate = o.Rate ?? [0, 0, 0];
+    const speed = (o.Frequency ?? [1, 1, 1]).map((value: number) => Math.PI * (o.flOscMult ?? 2) * value);
+    const phase = Math.PI * (o.flOscAdd ?? 0.5);
+    return each((s, i) => {
+      const end = age(s, i), start = Math.max(0, end - s.dt);
+      for (let k = 0; k < 3; k++) {
+        if (!rate[k]) continue;
+        // Integrate the rate over the step so a long seek cannot magnify the bob.
+        const w = speed[k];
+        const delta = rate[k] * s.weight * (w ? (Math.cos(w * start + phase) - Math.cos(w * end + phase)) / w : (end - start) * Math.sin(phase));
+        s.now[i + at + k] += delta;
+        if (field === 0 && o.bOffset) s.now[i + PREV + k] += delta;
+      }
+    });
+  },
   OscillateScalarSimple(o) {
     const at = AT[o.nField ?? 7], { Rate: rate = 0, Frequency: speed = 1, flOscMult: times = 2, flOscAdd: shift = 0.5 } = o;
     return each((s, i) => {

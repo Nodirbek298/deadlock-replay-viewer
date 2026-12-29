@@ -157,7 +157,7 @@ export function checkEffects() {
   const value = new Compiler().num(mapped)({ seed: 1, now, time: 0 } as System, 0);
   assert.ok(value >= 2 && value <= 3, 'a random input keeps none of the mapping it had before');
   const systems: Record<string, SystemData> = {};
-  for (const file of readdirSync(`${FX}/systems`)) if (/^(abilities-(familiar|inferno|shiv|tengu)|generic|trooper|npc-tier2boss|weapon_fx-npc)\.bin$/.test(file)) Object.assign(systems, JSON.parse(gunzipSync(readFileSync(`${FX}/systems/${file}`)).toString()));
+  for (const file of readdirSync(`${FX}/systems`)) if (/^(abilities-(familiar|inferno|shiv|tengu)|environment|generic|trooper|npc-tier2boss|weapon_fx-npc)\.bin$/.test(file)) Object.assign(systems, JSON.parse(gunzipSync(readFileSync(`${FX}/systems/${file}`)).toString()));
   for (const { id } of [...UNIT_BEAMS.values(), { id: WALKER_BEAM.aim }, { id: WALKER_BEAM.fire }]) assert.ok(index.effects[id.toString(36)], `effect ${id}`);
 
   const asked = new Set<string>();
@@ -191,6 +191,20 @@ export function checkEffects() {
     lock.settle();
     assert.equal(lock.now[0], expected, 'only the single-tick jump exceeds the authored lock distance');
   }
+  const apple = start(compileEffect(name => systems[name], 'particles/environment/health_pack_floating_world.vpcf', known)!);
+  apple.setPoint(10, 0, 0, 60);
+  apple.settle();
+  apple.step(STEP);
+  const checkHeight = (height: number) => {
+    for (const part of apple.children) assert.ok(Math.abs(part.now[2] - height) < 0.001, 'apple and glow float together');
+  };
+  checkHeight(60);
+  apple.step(0.5);
+  checkHeight(60 + 10 / Math.PI);
+  apple.step(61);
+  checkHeight(60 - 10 / Math.PI);
+  for (let i = 0; i < 32; i++) apple.step(STEP);
+  checkHeight(60);
   const trail = start(compileEffect((name) => systems[name], 'particles/generic/spirit_orb_ambient_trail_dark.vpcf', known)!);
   trail.setPoint(1, 1, 1, 1);
   for (let i = 0; i < 20; i++) {
@@ -283,6 +297,11 @@ export function checkEffectStream(replay: Replay) {
     if (list) list.push(i);
     else starting.set(name, [i]);
   });
+  for (const i of starting.get('health_pack_floating_world') ?? []) {
+    const rows = point.subarray(first[i], first[i + 1]);
+    const model = rows.indexOf(10);
+    assert.ok(model >= 0 && anchor[first[i] + model] === anchor[first[i] + rows.indexOf(0)], 'the apple starts on its pickup');
+  }
   /** Whether an effect hangs from all of these heroes over the same time. */
   const shows = (names: string[], from: number, to: number, on: number[]) => names.some((name) => starting.get(name)?.some((i) => {
     if (Math.abs(tick[i] - from) > 8 || Math.abs(stop[i] - to) > 8) return false;

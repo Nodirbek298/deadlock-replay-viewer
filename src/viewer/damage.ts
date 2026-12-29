@@ -144,19 +144,22 @@ function damageNumbers(replay: Replay) {
   for (const block of replay.absorptions ?? []) {
     const { tick, attacker, victim, type, crit, emphasized } = block;
     if (attacker < 0 || attacker === victim) continue;
-    const damage = Math.floor(block.amount);
-    const group = blocked.get(key(block));
-    if (group) group.damage += damage;
-    else if (damage) blocked.set(key(block), { tick, attacker, victim, type, crit, emphasized, damage });
+    const id = key(block);
+    const group = blocked.get(id) ?? { tick, attacker, victim, type, damage: 0 };
+    group.damage += Math.floor(block.amount);
+    if (crit) group.crit = true;
+    if (emphasized) group.emphasized = true;
+    blocked.set(id, group);
   }
   if (!blocked.size) return hits;
   const numbers = hits.map((hit) => {
     const block = 'victim' in hit ? blocked.get(key(hit)) : undefined;
     if (!block) return hit;
     blocked.delete(key(block));
-    return { ...hit, damage: hit.damage + block.damage };
+    return { ...hit, damage: hit.damage + block.damage, crit: hit.crit || block.crit, emphasized: hit.emphasized || block.emphasized };
   });
-  return [...numbers, ...blocked.values()].sort((a, b) => a.tick - b.tick);
+  for (const block of blocked.values()) if (block.damage) numbers.push(block);
+  return numbers.sort((a, b) => a.tick - b.tick);
 }
 
 export function damageTimeline(replay: Replay, hits = damageNumbers(replay)) {

@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { getEventListeners } from 'node:events';
 import { readFileSync } from 'node:fs';
 import * as THREE from 'three';
 
@@ -65,7 +66,7 @@ function placeOf(replay: Replay, stream: EffectStream, i: number) {
 }
 
 /** Runs the viewer's own effects over effects of the demo without a graphics card, and counts what they would draw. */
-async function player(replay: Replay, stream: EffectStream, leaveDuringAdd = false) {
+async function player(replay: Replay, stream: EffectStream, leaveDuringAdd = false, canvas = new EventTarget()) {
   const world = new THREE.Group().rotateX(-Math.PI / 2);
   world.updateMatrixWorld(true);
   const camera = new THREE.PerspectiveCamera(70, 16 / 9, 4, 40000);
@@ -77,7 +78,7 @@ async function player(replay: Replay, stream: EffectStream, leaveDuringAdd = fal
   const anchor = stream.anchor[stream.point.indexOf(0)];
   const wearer = heroes[stream.heroes[anchor]] ?? nothing();
   const effects = createEffects({ ...replay, shots: [], effects: stream }, {
-    world, camera, fog: new THREE.Fog(0, 8000, 40000), renderer: { domElement: new EventTarget() },
+    world, camera, fog: new THREE.Fog(0, 8000, 40000), renderer: { domElement: canvas },
     async addEffects(pass: Pass) {
       if (leaveDuringAdd) effects.dispose();
       passes.add(pass);
@@ -177,11 +178,13 @@ async function checkAttachedModel(replay: Replay, stream: EffectStream, names: R
   if (i < 0) return;
   const shield = only(stream, i), hero = shield.heroes[shield.anchor[0]];
   if (!(hero >= 0)) return;
-  const play = await player(replay, shield);
+  const canvas = new EventTarget();
+  const play = await player(replay, shield, false, canvas);
   const { fetch } = globalThis;
-  let models = 0;
+  let models = 0, symbols = 0;
   globalThis.fetch = (url) => {
     if (String(url).includes('bookworm_shield.bin')) models++;
+    if (String(url).includes('particle-symbols-symbol_shield.webp')) symbols++;
     return fetch(url);
   };
   try {
@@ -197,6 +200,23 @@ async function checkAttachedModel(replay: Replay, stream: EffectStream, names: R
     play.effects.follow(hero);
     await settle();
     assert.equal(models, 1, 'reuse the pending model');
+    assert.equal(symbols, 1);
+    const full = await player(replay, shield, false, canvas);
+    try {
+      play.effects.dispose();
+      full.effects.follow(hero);
+      full.update([0, 0, 0], shield.tick[0] - replay.tickRate * 10);
+      await settle();
+      assert.equal(symbols, 1, 'the full replay inherits the opening textures');
+      assert.equal(getEventListeners(canvas, 'webglcontextrestored').length, 1);
+      canvas.dispatchEvent(new Event('webglcontextrestored'));
+      full.update([0, 0, 0], shield.tick[0] - replay.tickRate * 9);
+      await settle();
+      assert.equal(symbols, 2, 'restoring the graphics context needs a fresh texture');
+    } finally {
+      full.effects.dispose();
+    }
+    assert.equal(getEventListeners(canvas, 'webglcontextrestored').length, 0);
   } finally {
     globalThis.fetch = fetch;
     play.effects.dispose();

@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict';
+import type { Entity } from '@deademx/deadlock';
 import { readFile } from 'node:fs/promises';
 import { gunzipSync } from 'node:zlib';
 
 import {
-  EMPTY_POSE, FOLLOW, MASK, MASK_BLEND, MASK_CONSTANT, MODEL_SPACE, SAMPLE, TWO_BONE_IK, createTasks, readTasks, readTopology,
+  EMPTY_POSE, FOLLOW, MASK, MASK_BLEND, MASK_CONSTANT, MODEL_SPACE, SAMPLE, TWO_BONE_IK, createTasks, readTasks, readTopology, recipeRecorder, recipeSizes, topologyList,
 } from '../src/replay/recipe.ts';
 import { bodyAt } from '../src/replay/timeline.ts';
 import type { Replay } from '../src/replay/types.ts';
@@ -68,6 +69,18 @@ export function checkRecipes() {
   }
   assert.equal(readTasks(topology, recipe, 0, [99, 50, 9], createTasks()), 0, 'reject clips the hero does not have');
   assert.equal(readTasks(topology, recipe.subarray(0, 12), 0, [100, 50, 9], createTasks()), 0, 'reject a list cut short');
+  const recorder = recipeRecorder(15, topologyList());
+  const single = pack([2, 4], [1, 2], [SAMPLE, 4]);
+  const clipBits = 32 - Math.clz32(recipeSizes(15)![0]);
+  const sample = (tick: number) => pack([tick, 32], [1, clipBits], [tick, 16]);
+  for (const tick of [10, 11, 13]) {
+    const pawn = { getField: (name: string) => name.endsWith('VersionAG2') ? 3 : name.endsWith('ActiveSlot') ? 0
+      : name.endsWith('m_topology') ? single : sample(tick) } as Entity;
+    recorder.record(pawn, tick - 10, tick);
+  }
+  const poses = recorder.finish()!;
+  assert.deepEqual([...poses.topology], [1, 1, 0, 1], 'keep odd ticks and leave holes only where a sample is missing');
+  assert.deepEqual([...poses.data], [10, 11, 13].flatMap(tick => [...sample(tick).subarray(4)]));
   console.log('animation recording ok');
 }
 

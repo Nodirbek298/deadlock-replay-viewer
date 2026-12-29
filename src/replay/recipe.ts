@@ -11,9 +11,6 @@ const VERSION = `${controller}m_nSerializePoseRecipeVersionAG2`;
 const ACTIVE_SLOT = `${controller}m_nSerializePoseRecipeAG2ActiveSlot`;
 const DYNAMIC = `${controller}m_SerializePoseRecipeAG2Dynamic`;
 
-/** Samples from one recorded task list to the next. The phases and weights between them are linear. */
-export const RECIPE_STEP = 2;
-
 /** What the game does with the poses of a hero's animation graph, in order, to get the pose it draws. */
 export const CACHE_WRITE = 0;
 export const SAMPLE = 1;
@@ -197,7 +194,7 @@ export function recipeRecorder(body: number | string, topologies: TopologyList) 
   let length = 0;
   return {
     record(pawn: Entity | undefined, n: number, tick: number | null) {
-      if (n % RECIPE_STEP || !size) return;
+      if (!size) return;
       let entry = 0;
       const recipe = pawn && recordedRecipe(pawn, tick);
       if (recipe) {
@@ -215,7 +212,7 @@ export function recipeRecorder(body: number | string, topologies: TopologyList) 
           length += count;
         }
       }
-      while (topology.length < n / RECIPE_STEP) {
+      while (topology.length < n) {
         topology.push(0);
         ends.push(ends.at(-1) ?? 0);
       }

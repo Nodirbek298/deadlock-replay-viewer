@@ -1,6 +1,6 @@
 import type * as THREE from 'three';
 
-import { ADDITIVE, CACHE_READ, CACHE_WRITE, EMPTY_POSE, FOLLOW, RECIPE_STEP, SAMPLE, TWO_BONE_IK, createTasks, readTasks } from '../replay/recipe.ts';
+import { ADDITIVE, CACHE_READ, CACHE_WRITE, EMPTY_POSE, FOLLOW, SAMPLE, TWO_BONE_IK, createTasks, readTasks } from '../replay/recipe.ts';
 import type { PoseTasks } from '../replay/recipe.ts';
 import type { HeroTrack, RecipeTrack } from '../replay/types.ts';
 import type { BonePose, ClipLibrary } from './library.ts';
@@ -8,8 +8,8 @@ import { taskRunner, weaponBlend } from './tasks.ts';
 
 type Topologies = (Uint8Array | undefined)[];
 
-/** Recordings to look back over a gap. */
-const HOLD = 8;
+/** Samples to look back over a gap. */
+const HOLD = 16;
 
 /**
  * The numbers in a recording only mean the exported clips when both come from the same set of clips, which game updates change.
@@ -99,7 +99,7 @@ export function recordedPose(library: ClipLibrary, hero: HeroTrack, topologies: 
   // A write saves an intermediate pose, before the remaining tasks modify it.
   function saved(i: number, slot: number) {
     for (let j = i - 1; j >= 0 && j >= i - HOLD; j--) {
-      if (!hero.health[j * RECIPE_STEP]) break;
+      if (!hero.health[j]) break;
       if (!decode(j, prior)) continue;
       let nested = false;
       for (let k = 0; k < prior.count; k++) {
@@ -128,29 +128,27 @@ export function recordedPose(library: ClipLibrary, hero: HeroTrack, topologies: 
   }
 
   return (sample: number): BonePose | undefined => {
-    const at = sample / RECIPE_STEP;
-    const index = Math.floor(at);
+    const index = Math.floor(sample);
     let here = index;
     while (here >= 0 && here > index - HOLD && !read(here, now, cache)) here--;
     if (here < 0 || here <= index - HOLD) {
       // A new life can start up to three samples before its first recorded pose.
-      const atSample = Math.floor(sample);
-      let spawn = atSample;
-      while (spawn > 0 && spawn > atSample - 3 && hero.health[spawn - 1]) spawn--;
-      for (let i = index + 1; i * RECIPE_STEP <= spawn + 3; i++) {
-        if (hero.health.subarray(atSample, i * RECIPE_STEP + 1).includes(0)) break;
+      let spawn = index;
+      while (spawn > 0 && spawn > index - 3 && hero.health[spawn - 1]) spawn--;
+      for (let i = index + 1; i <= spawn + 3; i++) {
+        if (hero.health.subarray(index, i + 1).includes(0)) break;
         if (read(i, now, cache)) return run(now, cache);
       }
       return;
     }
-    if (at === here) return run(now, cache);
-    if (here < index && hero.health.subarray(here * RECIPE_STEP, Math.floor(sample) + 1).includes(0)) return;
+    if (sample === here) return run(now, cache);
+    if (here < index && hero.health.subarray(here, index + 1).includes(0)) return;
     let there = index + 1;
     const limit = Math.min(topology.length - 1, here + HOLD);
     while (there <= limit && !read(there, next, nextCache)) there++;
     if (there > limit) return run(now, cache);
-    if (there > here + 1 && hero.health.subarray(index * RECIPE_STEP, there * RECIPE_STEP + 1).includes(0)) return run(now, cache);
-    const t = (at - here) / (there - here);
+    if (there > here + 1 && hero.health.subarray(index, there + 1).includes(0)) return run(now, cache);
+    const t = (sample - here) / (there - here);
     if (topology[here] === topology[there] && alike(library, now, next)) {
       advance(now, next, t);
       return run(now, cache);

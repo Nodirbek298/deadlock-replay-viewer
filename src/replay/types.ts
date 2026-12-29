@@ -94,7 +94,7 @@ export interface Signature {
   upgrades?: { tick: number; rank: number }[];
 }
 
-/** The animation tasks of a hero as the game ran them, once every RECIPE_STEP samples. */
+/** The animation tasks of a hero at each replay sample. */
 export interface RecipeTrack {
   /** How many clips, bones and bone masks the numbers choose from. */
   sizes: number[];

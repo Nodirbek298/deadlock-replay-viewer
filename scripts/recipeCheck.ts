@@ -3,7 +3,7 @@ import { readFile } from 'node:fs/promises';
 import { gunzipSync } from 'node:zlib';
 
 import {
-  FOLLOW, MASK, MASK_BLEND, MASK_CONSTANT, MODEL_SPACE, SAMPLE, TWO_BONE_IK, createTasks, readTasks, readTopology,
+  EMPTY_POSE, FOLLOW, MASK, MASK_BLEND, MASK_CONSTANT, MODEL_SPACE, SAMPLE, TWO_BONE_IK, createTasks, readTasks, readTopology,
 } from '../src/replay/recipe.ts';
 import { bodyAt } from '../src/replay/timeline.ts';
 import type { Replay } from '../src/replay/types.ts';
@@ -54,6 +54,11 @@ export function checkRecipes() {
   const even = pack([5, 7], [65535, 16], [99, 7], [0, 16], [51, 8], [1, 1], [1, 5], [MASK_CONSTANT, 3], [255, 8], [40, 6], [1, 1], [12, 6], [0, 2]);
   assert.equal(readTasks(topology, even, 0, [100, 50, 9], list), even.length);
   assert.deepEqual(list.tasks[2].masks[0], { type: MASK_CONSTANT, a: 0, b: 0, weight: 1 }, 'nothing is left of the list read before');
+  const layered = readTopology(pack([2, 4], [3, 2], [EMPTY_POSE, 4], [SAMPLE, 4], [MODEL_SPACE, 4], [0, 2], [1, 2]))!;
+  assert.deepEqual([...layered], [EMPTY_POSE, 0, 0, SAMPLE, 0, 0, MODEL_SPACE, 0, 1]);
+  const layerData = pack([5, 7], [65535, 16], [51, 8], [0, 1]);
+  assert.equal(readTasks(layered, layerData, 0, [100, 50, 9], list), layerData.length);
+  assert.deepEqual([list.tasks[1].clip, list.tasks[1].phase, list.tasks[2].weight], [5, 1, 0.2], 'an empty pose consumes no clip or blend data');
   const following = readTopology(pack([2, 4], [2, 2], [SAMPLE, 4], [FOLLOW, 4], [0, 2]))!;
   for (const [mode, translationOnly] of [[0, false], [2, true]] as const) {
     const follow = pack([5, 7], [0, 16], [40, 6], [12, 6], [mode, 2]);
@@ -80,13 +85,25 @@ export async function checkRecorded({ matchId, heroes, topologies, ticksPerSampl
     const play = recordedPose(library, hero, topologies);
     assert.ok(play, `${hero.hero} plays the exported clips`);
     const gap = matchId === '149213230' && hero.heroId === 67 ? [28116, 28128]
-      : matchId === '147726071' && hero.heroId === 52 ? [19722, 19726] : undefined;
+      : matchId === '147726071' && hero.heroId === 52 ? [19722, 19726]
+      : matchId === '147726071' && hero.heroId === 10 ? [42592, 42622] : undefined;
     if (gap) {
       const [start, end] = gap;
       const rotations = Array.from({ length: end - start + 1 }, (_, i) => play(start + i)!.rotation.slice());
       for (let i = end - start; i > 0; i--) {
-        assert.notDeepEqual(rotations[i], rotations[i - 1], 'a cached task must not freeze the entire pose');
+        assert.notDeepEqual(rotations[i], rotations[i - 1], 'the recorded pose must keep moving across task changes');
         assert.deepEqual(play(start + i)!.rotation, rotations[i], 'the same intermediate pose on rewind');
+      }
+    }
+    if (matchId === '147726071' && hero.heroId === 10) {
+      const at = library.bones.indexOf('weapon_hand_R') * 3;
+      assert.ok(at >= 0);
+      const grip = (tick: number) => play(tick)!.position.slice(at, at + 3);
+      for (const [start, end] of [[42592, 42622], [58366, 58380], [60650, 60682], [93398, 93422]]) {
+        const held = grip(start);
+        for (let tick = end; tick > start; tick--) {
+          assert.ok(grip(tick).every((x, i) => Math.abs(x - held[i]) < 0.001), 'Paradox keeps the weapon in hand while casting');
+        }
       }
     }
     const others = new Map(await Promise.all(Object.entries(hero.bodyRecipes ?? {}).map(async ([body, recipes]) => {

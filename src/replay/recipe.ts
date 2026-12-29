@@ -17,6 +17,7 @@ export const RECIPE_STEP = 2;
 /** What the game does with the poses of a hero's animation graph, in order, to get the pose it draws. */
 export const CACHE_WRITE = 0;
 export const SAMPLE = 1;
+export const EMPTY_POSE = 3;
 export const TWO_BONE_IK = 4;
 export const CACHE_READ = 5;
 export const BLEND = 6;
@@ -24,8 +25,7 @@ export const ADDITIVE = 7;
 export const OVERLAY = 8;
 export const MODEL_SPACE = 9;
 export const FOLLOW = 11;
-// Type 3 takes two poses and a weight, like the blends. It is too rare in the demos seen to tell more.
-const INPUTS: Record<number, number> = { [CACHE_WRITE]: 1, [SAMPLE]: 0, 3: 2, [TWO_BONE_IK]: 1, [CACHE_READ]: 0, [BLEND]: 2, [ADDITIVE]: 2, [OVERLAY]: 2, [MODEL_SPACE]: 2, [FOLLOW]: 1 };
+const INPUTS: Record<number, number> = { [CACHE_WRITE]: 1, [SAMPLE]: 0, [EMPTY_POSE]: 0, [TWO_BONE_IK]: 1, [CACHE_READ]: 0, [BLEND]: 2, [ADDITIVE]: 2, [OVERLAY]: 2, [MODEL_SPACE]: 2, [FOLLOW]: 1 };
 
 export const MASK = 0;
 export const MASK_CONSTANT = 1;
@@ -95,13 +95,13 @@ export function readTopology(topology: Uint8Array): Uint8Array | undefined {
   if (!count) return;
   const result = new Uint8Array(count * 3);
   for (let i = 0; i < count; i++) {
-    if (bit + 4 + 2 * reference > topology.length * 8 + reference) return;
+    if (bit + 4 > topology.length * 8) return;
     const type = take(4);
-    if (INPUTS[type] === undefined) return;
+    if (INPUTS[type] === undefined || bit + INPUTS[type] * reference > topology.length * 8) return;
     result[i * 3] = type;
     for (let k = 1; k <= INPUTS[type]; k++) if ((result[i * 3 + k] = take(reference)) >= i) return;
   }
-  return bit <= topology.length * 8 ? result : undefined;
+  return result;
 }
 
 /** Reads the numbers that go with a topology into `out`. Returns the offset after them, or 0 when they do not fit. */
@@ -121,6 +121,7 @@ export function readTasks(topology: Uint8Array, data: ArrayLike<number>, start: 
     task.clip = task.phase = 0;
     task.maskCount = 0;
     task.weight = 1;
+    if (type === EMPTY_POSE) continue;
     if (type === SAMPLE) {
       task.clip = take(clipWidth);
       task.phase = take(16) / 65535;

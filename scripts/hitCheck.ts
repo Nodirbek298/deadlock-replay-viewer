@@ -205,7 +205,9 @@ export function checkHits() {
     }
   }
 
-  draw(15, 0, 64, [{ left: 400, right: 600, top: 0, bottom: 310 }]);
+  const strip = [{ left: 400, right: 600, top: 0, bottom: 310 }];
+  draw(15, 0, 64, strip);
+  assert.ok(places.get('63')!.y > 310, 'trooper damage clears the portrait strip');
   assert.ok(places.get('28')!.y - textSize / 2 > 310, 'a reward below the portrait strip clears the full HUD');
   draw(15, 0, 64);
   assert.equal(places.get('28')!.y, 300, 'the reward returns to its source when the HUD moves');
@@ -220,6 +222,12 @@ export function checkHits() {
   assert.deepEqual(overlay, ['33', 'hit'], 'the number of a full block counts what the shield took');
   protect(3, 0, 64);
   assert.deepEqual(overlay, ['33', '+7', 'hit'], 'healing shows to the healer');
+  const original = [...places.values()];
+  protect(3, 0, 64, [{ left: 0, right: 800, top: 0, bottom: 330 }, { left: 0, right: 800, top: 334, bottom: 365 }]);
+  for (const value of ['33', '+7']) assert.ok(places.get(value)!.y > 365, 'shield and heal clear the HUD and active effects');
+  protect(2, 0, 64);
+  protect(3, 0, 64);
+  assert.deepEqual([...places.values()], original, 'combat labels return to their own positions after rewind');
   for (const tick of [2, 4, 30]) {
     protect(tick, 1, 64);
     assert.deepEqual(overlay, [], 'the game shows no numbers for healing or shields on oneself');

@@ -3,6 +3,7 @@ import { MarchingCubes } from 'three/addons/objects/MarchingCubes.js';
 
 import { AT, ROW } from './effectSim.ts';
 import type { Num, System } from './effectSim.ts';
+import { upload } from './sprites.ts';
 
 const GRID = 32, MAX_FIELDS = 12;
 
@@ -15,22 +16,27 @@ export interface Blobs {
 }
 
 export function createEffectBlobs(world: THREE.Object3D, unseen: (x: number, y: number, z: number, reach: number) => boolean) {
-  const pool: MarchingCubes[] = [];
+  const pool: ReturnType<typeof make>[] = [];
+  const sphere = new THREE.SphereGeometry(1, 12, 8), place = new THREE.Matrix4();
   const box = new THREE.Box3(), center = new THREE.Vector3(), size = new THREE.Vector3();
   let used = 0;
 
   function make() {
-    const mesh = new MarchingCubes(GRID, new THREE.MeshStandardMaterial({ roughness: 0.28 }), true);
+    const material = new THREE.MeshStandardMaterial({ roughness: 0.28 });
+    const mesh = new MarchingCubes(GRID, material, true);
+    const drops = new THREE.InstancedMesh(sphere, material, 256);
+    drops.frustumCulled = false;
+    mesh.add(drops);
     mesh.isolation = 1;
     mesh.geometry.boundingSphere!.radius = Math.sqrt(3);
     mesh.visible = false;
     world.add(mesh);
-    return mesh;
+    return { mesh, material, drops };
   }
 
   return {
     begin() {
-      while (used) pool[--used].visible = false;
+      while (used) pool[--used].mesh.visible = false;
     },
 
     add(blob: Blobs, s: System, map: THREE.Texture, tint: number[]) {
@@ -50,26 +56,39 @@ export function createEffectBlobs(world: THREE.Object3D, unseen: (x: number, y: 
 
       // Keep a border for normals when the cloud outgrows its authored cell width.
       const span = Math.max(size.x, size.y, size.z) + 2 * cutoff;
-      const side = GRID * Math.max(Math.min(blob.width(s, -1), cutoff / 3), span / (GRID - 6));
-      const mesh = pool[used] ??= make();
-      mesh.reset();
+      const width = Math.min(blob.width(s, -1), cutoff / 3);
+      const cell = Math.max(width, span / (GRID - 6)), side = GRID * cell;
+      const { mesh, material, drops } = pool[used] ??= make();
+      drops.count = 0;
+      let field = false;
       for (let i = 0; i < end; i += ROW) {
         const radius = now[i + AT[3]], weight = blob.radius(s, i) * Math.min(1, now[i + AT[7]] * now[i + AT[16]]);
         if (!(radius > 0 && weight > 0)) continue;
-        mesh.addBall(0.5 + (now[i] - x) / side, 0.5 + (now[i + 1] - y) / side, 0.5 + (now[i + 2] - z) / side,
-          weight * (radius / side) ** 2, weight * (radius / cutoff) ** 2);
+        const strength = weight * (radius / side) ** 2, subtract = weight * (radius / cutoff) ** 2;
+        const dx = (now[i] - x) / side, dy = (now[i + 1] - y) / side, dz = (now[i + 2] - z) / side;
+        // When the field expands, a drop smaller than one cell can fall between all samples.
+        const r = Math.sqrt(strength / (mesh.isolation + subtract));
+        if (cell > width && r * GRID < 1 && drops.count < drops.instanceMatrix.count) {
+          place.makeScale(2 * r, 2 * r, 2 * r).setPosition(2 * dx, 2 * dy, 2 * dz);
+          drops.setMatrixAt(drops.count++, place);
+          continue;
+        }
+        if (!field) mesh.reset();
+        field = true;
+        mesh.addBall(0.5 + dx, 0.5 + dy, 0.5 + dz, strength, subtract);
       }
-      mesh.update();
-      const count = Math.min(mesh.count, mesh.geometry.attributes.position.count);
-      if (!count) return;
+      if (field) mesh.update();
+      const count = field ? Math.min(mesh.count, mesh.geometry.attributes.position.count) : 0;
+      if (!count && !drops.count) return;
+      drops.visible = drops.count > 0;
+      if (drops.visible) upload(drops.instanceMatrix, drops.count);
       mesh.geometry.setDrawRange(0, count);
-      for (const attribute of Object.values(mesh.geometry.attributes)) if (attribute instanceof THREE.BufferAttribute) {
+      for (const attribute of Object.values(mesh.geometry.attributes)) if (count && attribute instanceof THREE.BufferAttribute) {
         attribute.clearUpdateRanges();
         attribute.addUpdateRange(0, count * attribute.itemSize);
       }
       mesh.position.copy(center);
       mesh.scale.setScalar(side / 2);
-      const material = mesh.material as THREE.MeshStandardMaterial;
       material.map = map;
       if (blob.color === undefined) material.color.fromArray(tint);
       else material.color.fromArray(now, blob.color);
@@ -85,10 +104,12 @@ export function createEffectBlobs(world: THREE.Object3D, unseen: (x: number, y: 
     },
 
     dispose() {
-      for (const mesh of pool) {
+      sphere.dispose();
+      for (const { mesh, drops, material } of pool) {
         mesh.removeFromParent();
         mesh.geometry.dispose();
-        (mesh.material as THREE.Material).dispose();
+        drops.dispose();
+        material.dispose();
       }
       pool.length = used = 0;
     },

@@ -93,7 +93,7 @@ function blendInModel(a: BonePose, b: BonePose, parents: number[], weight: numbe
 }
 
 /** Position, rotation and scale of a bone in the model, by walking up from it. */
-class Place {
+export class Place {
   readonly position = new Float32Array(3);
   readonly rotation = new Float32Array(4);
   scale = 1;

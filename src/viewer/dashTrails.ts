@@ -1,5 +1,7 @@
 import * as THREE from 'three';
 
+import { recordedPose } from '../animation/recorded.ts';
+import { Place } from '../animation/tasks.ts';
 import { sampleHero } from '../replay/sample.ts';
 import type { HeroState } from '../replay/sample.ts';
 import { DASH } from '../replay/types.ts';
@@ -19,10 +21,41 @@ const SLOWED = 0.9 ** 30;
 /** Farthest that a dash can carry him between two points of the flame. */
 const JUMP = 100;
 const END_GLOW = 0.09;
+const BOOTS = ['jet_0_L', 'jet_0_R'];
+const UP = new THREE.Vector3(0, 0, 1);
+
+function jetHistory(replay: Replay, hero: HeroTrack, { library, object }: HeroModel) {
+  if (!library) return;
+  const bones = BOOTS.map(name => library.bones.indexOf(name));
+  const read = recordedPose(library, hero, replay.topologies);
+  if (!read || bones.includes(-1)) return;
+  const place = new Place(), rotation = new THREE.Quaternion();
+  const frames = Array.from({ length: POINTS + 1 }, () => ({
+    sample: -1, valid: false, jets: bones.map(() => ({ point: new THREE.Vector3(), axis: new THREE.Vector3() })),
+  }));
+  return (point: THREE.Vector3, boot: number, sample: number, offset: number, slot: number) => {
+    const frame = frames[slot];
+    if (frame.sample !== sample) {
+      frame.sample = sample;
+      const pose = read(sample);
+      frame.valid = !!pose;
+      if (pose) for (const [i, jet] of frame.jets.entries()) {
+        place.read(pose, library.parents, bones[i]);
+        jet.point.fromArray(place.position).applyMatrix4(object.matrix);
+        rotation.fromArray(place.rotation);
+        jet.axis.set(i ? -1 : 1, 0, 0).applyQuaternion(rotation).transformDirection(object.matrix);
+      }
+    }
+    if (!frame.valid) return false;
+    const jet = frame.jets[boot];
+    point.copy(jet.point).addScaledVector(jet.axis, offset);
+    return true;
+  };
+}
 
 /** The jets of Shiv's boots while he dashes. */
 export function createDashTrails(replay: Replay, world: THREE.Group,
-  heroes: { hero: HeroTrack; group: THREE.Group; model: HeroModel | null }[]) {
+  heroes: { hero: HeroTrack; group: THREE.Group; model: HeroModel | null; timeline?: { turnAt(sample: number): number } }[]) {
   const shiv = heroes.find(({ hero }) => hero.heroId === 19);
   if (!shiv) return () => {};
   const jets = new THREE.InstancedMesh(new THREE.PlaneGeometry(2, 2), new THREE.ShaderMaterial({
@@ -85,7 +118,8 @@ export function createDashTrails(replay: Replay, world: THREE.Group,
   world.add(jets, ribbons);
 
   const step = replay.ticksPerSample;
-  const { hero, group } = shiv;
+  const span = LIFE * replay.tickRate, spacing = span / (POINTS - 1);
+  const { hero, group, timeline } = shiv;
   const jet = new THREE.Vector3();
   const blow = new THREE.Vector3();
   const point = new THREE.Vector3();
@@ -95,6 +129,7 @@ export function createDashTrails(replay: Replay, world: THREE.Group,
   const toWorld = new THREE.Matrix4();
   const past = {} as HeroState;
   let sockets: (THREE.Object3D | undefined)[] | undefined;
+  let history: ReturnType<typeof jetHistory>;
   return (tick: number) => {
     jets.visible = ribbons.visible = false;
     jets.count = 0;
@@ -102,15 +137,18 @@ export function createDashTrails(replay: Replay, world: THREE.Group,
     const at = Math.floor(tick / step);
     if (!model?.object.visible || !group.visible || !hero.health[at]) return;
     let last = at;
-    const span = LIFE * replay.tickRate;
     while (last >= 0 && !(hero.moves[last] & DASH)) {
       if (tick - (last + 1) * step >= span || !hero.health[last]) return;
       last--;
     }
     if (last < 0) return;
-    const over = Math.max(0, tick - (last + 1) * step);
+    const end = Math.min(tick, (last + 1) * step), over = tick - end;
+    const first = Math.ceil(end / spacing);
     const glow = 1 - THREE.MathUtils.smoothstep(over / replay.tickRate, 0, END_GLOW);
-    sockets ??= ['jet_0_L', 'jet_0_R'].map((name) => model.object.getObjectByName(name));
+    if (!sockets) {
+      sockets = BOOTS.map(name => model.object.getObjectByName(name));
+      history = jetHistory(replay, hero, model);
+    }
     world.updateWorldMatrix(true, false);
     toWorld.copy(world.matrixWorld).invert();
     const { scale } = group;
@@ -128,15 +166,28 @@ export function createDashTrails(replay: Replay, world: THREE.Group,
       let length = 0;
       let i = 0;
       for (; i < POINTS; i++) {
-        const age = over / replay.tickRate + (LIFE - over / replay.tickRate) * i / (POINTS - 1);
-        const when = tick - age * replay.tickRate;
+        // Keep the interior points at fixed emission times even between ticks and on rewind.
+        const index = first - i;
+        const when = i === 0 ? end : i === POINTS - 1 ? tick - span : index * spacing;
+        if (when < tick - span) break;
+        const age = (tick - when) / replay.tickRate;
         if (when < 0 || (when < last * step && !(hero.moves[Math.floor(when / step)] & DASH))) break;
-        point.copy(jet).addScaledVector(blow, (BLOW * (1 - SLOWED ** age) / -Math.log(SLOWED) - 3.5) * scale.x);
-        if (age) {
+        const offset = BLOW * (1 - SLOWED ** age) / -Math.log(SLOWED) - 3.5;
+        if (!age) point.copy(jet).addScaledVector(blow, offset * scale.x);
+        else {
           sampleHero(replay, hero, when, past);
-          point.x += past.x - group.position.x;
-          point.y += past.y - group.position.y;
-          point.z += past.z - group.position.z;
+          const sample = when / step;
+          let yaw = THREE.MathUtils.degToRad(past.bodyYaw + (timeline?.turnAt(sample) ?? 0));
+          const slot = i === 0 ? POINTS : i === POINTS - 1 ? POINTS - 1 : index % (POINTS - 1);
+          if (history?.(point, boot, sample, offset, slot)) point.multiplyScalar(scale.x);
+          else {
+            point.copy(jet).sub(group.position).addScaledVector(blow, offset * scale.x);
+            yaw -= group.rotation.z;
+          }
+          point.applyAxisAngle(UP, yaw);
+          point.x += past.x;
+          point.y += past.y;
+          point.z += past.z;
         }
         if (i) {
           way.subVectors(point, before);

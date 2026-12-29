@@ -222,6 +222,26 @@ function reach(pose: BonePose, { parents, rest }: ClipLibrary, bone: number, wei
   put(pose, parents, bone, tip, true);
 }
 
+// The hand tracks the grip. A straight line between swings can take it through the shoulder.
+function weaponArc(a: BonePose, b: BonePose, weight: number, weapon: number) {
+  if (weight <= 0 || weight >= 1) return;
+  const i = weapon * 3;
+  for (let k = 0; k < 3; k++) {
+    from[k] = a.position[i + k];
+    to[k] = b.position[i + k];
+  }
+  const start = Math.hypot(from[0], from[1], from[2]), end = Math.hypot(to[0], to[1], to[2]);
+  if (!start || !end) return;
+  between(from, to);
+  if (!arc[0] && !arc[1] && !arc[2]) return;
+  back.fill(0)[3] = 1;
+  mixRotation(arc, 0, back, 0, arc, 0, weight);
+  spin(local, arc, 0, from);
+  const scale = 1 + weight * (end / start - 1);
+  for (let k = 0; k < 3; k++) local[k] *= scale;
+  return local;
+}
+
 /** Retain a grip across a change of clips only when both recorded poses hold the same part of the weapon. */
 export function weaponBlend(library: ClipLibrary) {
   const { bones, parents } = library;
@@ -338,9 +358,20 @@ function mask(library: ClipLibrary, task: PoseTask) {
   return made;
 }
 
+function uniformMask(task: PoseTask) {
+  for (let i = 0; i < task.maskCount; i++) if (task.masks[i].type === MASK) return false;
+  return true;
+}
+
 /** Carries out recorded animation tasks for one skeleton. The pose returned is valid until the next call. */
 export function taskRunner(library: ClipLibrary, current?: BonePose) {
-  const { parents } = library;
+  const { parents, bones } = library;
+  const weapon = bones.indexOf('weapon');
+  function gripping(tasks: PoseTask[], i: number) {
+    const follow = tasks[i + 1], hand = tasks[i + 2];
+    return follow.type === FOLLOW && follow.a === i && follow.translationOnly && follow.bone === parents[weapon] &&
+      hand.type === TWO_BONE_IK && hand.a === i + 1 && hand.weight === 1 && parents[hand.target] === weapon;
+  }
   const pool: BonePose[] = [];
   const poses: (BonePose | undefined)[] = [];
   const copy = (i: number, { position, rotation, scale }: BonePose) => {
@@ -381,12 +412,19 @@ export function taskRunner(library: ClipLibrary, current?: BonePose) {
         continue;
       }
       const other = poses[task.b];
+      if (!pose || !other) {
+        poses[i] = pose ?? other;
+        continue;
+      }
+      const cover = mask(library, task);
+      const held = type === MODEL_SPACE && i + 2 < count && gripping(tasks, i) && uniformMask(task);
+      const offset = held ? weaponArc(pose, other, weight * (cover?.[weapon] ?? 1), weapon) : undefined;
       // In a full-body roll, adjacent bones can take opposite paths around a half turn in model space.
       const fullBody = !task.maskCount || (task.maskCount === 1 && task.masks[0].type === MASK_CONSTANT);
-      if (!pose || !other) poses[i] = pose ?? other;
-      else if (type === ADDITIVE) addPose(pose, other, weight, mask(library, task));
-      else if (type === MODEL_SPACE && !fullBody) blendInModel(pose, other, parents, weight, mask(library, task));
-      else blend(pose, other, weight, mask(library, task));
+      if (type === ADDITIVE) addPose(pose, other, weight, cover);
+      else if (type === MODEL_SPACE && !fullBody) blendInModel(pose, other, parents, weight, cover);
+      else blend(pose, other, weight, cover);
+      if (offset) pose.position.set(offset, weapon * 3);
     }
     return poses[count - 1] ?? copy(0, library.rest);
   };

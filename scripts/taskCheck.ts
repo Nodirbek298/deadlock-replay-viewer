@@ -7,7 +7,7 @@ import type { ClipLibrary } from '../src/animation/library.ts';
 import { recordedPose } from '../src/animation/recorded.ts';
 import { blend, taskRunner, weaponBlend } from '../src/animation/tasks.ts';
 import {
-  ADDITIVE, BLEND, CACHE_READ, CACHE_WRITE, EMPTY_POSE, FOLLOW, MASK_CONSTANT, MODEL_SPACE, SAMPLE, TWO_BONE_IK, createTask, recipeSizes,
+  ADDITIVE, BLEND, CACHE_READ, CACHE_WRITE, EMPTY_POSE, FOLLOW, MASK_BLEND, MASK_CONSTANT, MODEL_SPACE, SAMPLE, TWO_BONE_IK, createTask, recipeSizes,
 } from '../src/replay/recipe.ts';
 import type { PoseTask } from '../src/replay/recipe.ts';
 import type { HeroPose } from '../src/replay/timeline.ts';
@@ -114,6 +114,26 @@ export function checkTasks() {
     near(place(folded, leg, 'ankle_L').position, 0.3, 0.4, 0, 'the foot reaches its target through a fold');
     assert.ok(place(folded, leg, 'leg_lower_L').position.y < 0.4, 'the knee stays on the same side of the leg');
   }
+
+  const club = testLibrary([], ['pelvis', 'arm_upper_R', 'arm_lower_R', 'hand_R', 'weaponPivot', 'weapon', 'weaponHand_R', 'prop']);
+  club.parents[4] = 0;
+  club.rest.position.set([0.4, 0.3, 0, 0, 0, 0], 15);
+  new THREE.Quaternion().setFromEuler(new THREE.Euler(0, 0, 0.3)).toArray(club.rest.rotation, 8);
+  const across = structuredClone(club.rest);
+  across.position[15] = -0.4;
+  const swing = taskRunner(club);
+  const swings = new Map([[0, club.rest], [1, across]]);
+  const layerWeight = task({ ...full, maskCount: 3, masks: [
+    { type: MASK_CONSTANT, a: 0, b: 0, weight: 1 }, { type: MASK_CONSTANT, a: 0, b: 0, weight: 0 },
+    { type: MASK_BLEND, a: 0, b: 1, weight: 0.5 },
+  ] });
+  const steps = [task({ type: CACHE_READ }), task({ type: CACHE_READ, slot: 1 }), layerWeight,
+    task({ type: FOLLOW, a: 2, bone: 4, target: 0, translationOnly: true }), task({ type: TWO_BONE_IK, a: 3, bone: 3, target: 6 })];
+  const strike = swing({ count: 5, tasks: steps }, swings);
+  near(place(club, strike, 'weapon').position, 0, 0.5, 0, 'a held weapon swings around its pivot');
+  near(place(club, strike, 'hand_R').position, 0, 0.5, 0, 'the gripping hand follows the arc');
+  const loose = swing({ count: 4, tasks: steps }, swings);
+  near(place(club, loose, 'weapon').position, 0, 0.3, 0, 'a released weapon keeps its recorded blend');
 
   const [clips, bones, masks] = recipeSizes(15)!;
   const table = testLibrary([

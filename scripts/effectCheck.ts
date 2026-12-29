@@ -237,6 +237,27 @@ export function checkEffects() {
   assert.ok(pull.now[0] > 0 && pull.now[0] < 160, 'a glyph moves toward the current bone late in life');
   pull.step(0.125);
   assert.deepEqual([...pull.now.slice(0, 6)], [160, -125, 100, 160, -125, 100]);
+  const orb = start(compileEffect(name => systems[name], 'particles/environment/spirit_orb_dropped_ambient_model.vpcf', known)!);
+  for (let i = 0; i < 83; i++) orb.step(STEP);
+  const size = orb.now[AT[3]];
+  assert.ok(size > 0.99);
+  orb.end();
+  for (let i = 0; i < 16; i++) orb.step(STEP);
+  assert.ok(orb.now[AT[3]] > size * 0.45 && orb.now[AT[3]] < size * 0.55, 'a collected soul shrinks even while its growth curve is active');
+  for (let i = 0; i < 16; i++) orb.step(STEP);
+  assert.equal(orb.count, 0);
+  const shrink = start(compileEffect(() => ({ nInitialParticles: 1, flConstantRadius: 5, op: [
+    { class: 'LerpEndCapScalar', flOutput: 0, flLerpTime: 0.5 },
+    { class: 'SetFloat', InputValue: 2, nSetMethod: 'SCALE_INITIAL_VALUE' },
+    { class: 'LerpEndCapScalar', nFieldOutput: 7, flOutput: 0, flLerpTime: 0.5 },
+    { class: 'SetFloat', nOutputField: 7, InputValue: 0.75, nOpEndCapState: 'ENDCAP_ON' },
+  ] }), 'shrink')!);
+  shrink.step(STEP);
+  assert.equal(shrink.now[AT[3]], 10);
+  shrink.end();
+  for (let i = 0; i < 16; i++) shrink.step(STEP);
+  assert.ok(shrink.now[AT[3]] > 5 && shrink.now[AT[3]] < 5.5);
+  assert.equal(shrink.now[AT[7]], 0.75, 'an explicit end cap still controls opacity');
   const apple = start(compileEffect(name => systems[name], 'particles/environment/health_pack_floating_world.vpcf', known)!);
   apple.setPoint(10, 0, 0, 60);
   apple.settle();

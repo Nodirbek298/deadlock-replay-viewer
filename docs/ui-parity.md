@@ -117,7 +117,7 @@ The game spreads its marks for distant heroes, damage and souls 1.19 times farth
 - The timers beside the minimap follow a community HUD mod. The game has no such list.
 - The crosshair and hit marker are drawn in code. The game ships no texture for either of the common ones.
 - Damage, healing and soul numbers in the world have no Panorama file. The viewer sets their size and movement itself.
-- The item card uses the viewer’s layout with the bundled item images, tier, component prices and known weapon damage and spirit bonuses. Purchase and sale details follow the replay. The full descriptions and conditional effects in `tooltips/citadel_tooltip_mod_hover` are unavailable.
+- The item card groups base stats, passive effects and active effects using the game's tooltip sections. Its short explanations omit some exceptions from `tooltips/citadel_tooltip_mod_hover`. The values come from the bundled game version and do not include hero scaling or temporary buffs. Purchases, sales and remaining cooldowns follow the replay.
 - The viewer infers charge capacity from observed full counts and confirmed grants during a refill. Until capacity is known it shows the count and refill ring.
 - Active effects under the top bar, the review tools, the orbit camera's name plates and the start screen belong to the viewer.
 - Labels and numbers the game sets in its licensed sans-serif use Valve Oracle.

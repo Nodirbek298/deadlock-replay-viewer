@@ -9,13 +9,49 @@ import { itemDetails, shopItem } from './shop.ts';
 const ROMAN = ['', 'I', 'II', 'III', 'IV', 'V'];
 const amount = new Intl.NumberFormat('en-US').format;
 
-export function createItemCard(parent: HTMLElement, replay: Replay) {
+export interface ItemEffect {
+  kind: 'Innate' | 'Active' | 'Passive';
+  text?: string;
+  cooldown?: number;
+  stats: [string, string][];
+}
+
+function effectRow(effect: ItemEffect) {
+  const row = document.createElement('section');
+  const label = document.createElement('small');
+  label.textContent = effect.kind === 'Innate' ? 'Base Stats' : effect.kind;
+  row.append(label);
+  if (effect.cooldown) {
+    const cooldown = document.createElement('span');
+    cooldown.textContent = effect.cooldown + 's base cooldown';
+    label.append(' ', cooldown);
+  }
+  if (effect.text) {
+    const text = document.createElement('p');
+    text.textContent = effect.text;
+    row.append(text);
+  }
+  for (const [value, name] of effect.stats) {
+    const stat = document.createElement('span');
+    const number = document.createElement('b');
+    number.textContent = value;
+    stat.append(number, ' ' + name);
+    row.append(stat, ' ');
+  }
+  return row;
+}
+
+export function createItemCard(parent: HTMLElement, replay: Replay, effects: Promise<Record<string, ItemEffect[]>>) {
   const card = document.createElement('aside');
   card.className = card.id = 'item-card';
   card.setAttribute('role', 'tooltip');
   card.hidden = true;
   parent.append(card);
 
+  const body = document.createElement('div');
+  body.className = 'item-info';
+  body.tabIndex = -1;
+  card.onpointerdown = event => event.preventDefault();
   const footer = document.createElement('footer');
   const receipt = document.createElement('span');
   const time = document.createElement('b');
@@ -28,6 +64,12 @@ export function createItemCard(parent: HTMLElement, replay: Replay) {
   let queue: string[] | undefined;
   let details: ReturnType<typeof itemDetails>;
   let orders: ItemTransaction[] = [];
+
+  let catalog: Record<string, ItemEffect[]> = {};
+  effects.then(data => {
+    catalog = data;
+    if (target?.isConnected) show(target);
+  });
 
   function hide() {
     if (!target) return false;
@@ -78,14 +120,15 @@ export function createItemCard(parent: HTMLElement, replay: Replay) {
       price.setAttribute('aria-label', amount(details.total) + ' souls');
       header.append(price);
     }
-    card.replaceChildren(header);
-    const bonuses = [];
-    if (details?.weapon) bonuses.push('+' + details.weapon + '% Weapon Damage');
-    if (details?.spirit) bonuses.push('+' + details.spirit + ' Spirit Power');
-    if (bonuses.length) {
-      const stats = document.createElement('div');
-      stats.textContent = bonuses.join(' · ');
-      card.append(stats);
+    card.replaceChildren(header, body, footer);
+    body.replaceChildren();
+    if (Object.hasOwn(catalog, item)) {
+      body.append(...catalog[item].map(effectRow));
+    } else if (details?.weapon || details?.spirit) {
+      const stats: ItemEffect['stats'] = [];
+      if (details.weapon) stats.push(['+' + details.weapon + '%', 'Weapon Damage']);
+      if (details.spirit) stats.push(['+' + details.spirit, 'Spirit Power']);
+      body.append(effectRow({ kind: 'Innate', stats }));
     }
     for (const part of details?.components ?? []) {
       const row = document.createElement('div');
@@ -93,20 +136,20 @@ export function createItemCard(parent: HTMLElement, replay: Replay) {
       const label = document.createElement('small');
       label.textContent = queued ? part.owned ? 'Owned' : 'Needed' : 'Component';
       row.append(label);
-      card.append(row);
+      body.append(row);
     }
-    card.append(footer);
     if (queued && queue && queue.length > 1) {
       const next = document.createElement('div');
       next.className = 'up-next';
       next.append('Next');
       for (const name of queue.slice(1, 8)) next.append(abilityImage(name, labelFor(name)));
       if (queue.length > 8) next.append('+' + (queue.length - 8));
-      card.append(next);
+      body.append(next);
     }
     refresh();
     card.hidden = false;
     tile.setAttribute('aria-describedby', card.id);
+    body.scrollTop = 0;
   }
 
   return {
@@ -119,9 +162,20 @@ export function createItemCard(parent: HTMLElement, replay: Replay) {
       tile.setAttribute('aria-label', labelFor(item));
       tile.append(abilityImage(item, ''));
       if (tier) tile.appendChild(document.createElement('small')).textContent = ROMAN[tier];
-      tile.onpointerenter = event => { if (event.pointerType !== 'touch') show(tile); };
+      tile.onpointerenter = event => { if (event.pointerType !== 'touch' && target !== tile) show(tile); };
       tile.onpointerleave = () => { if (target === tile && document.activeElement !== tile) hide(); };
-      tile.onfocus = () => show(tile);
+      tile.onfocus = () => { if (target !== tile) show(tile); };
+      tile.onwheel = event => {
+        if (target !== tile || event.ctrlKey || body.scrollHeight <= body.clientHeight) return;
+        event.preventDefault();
+        body.scrollTop += event.deltaY;
+      };
+      tile.onkeydown = event => {
+        if (target !== tile || !['ArrowDown', 'ArrowUp', 'PageDown', 'PageUp'].includes(event.key)) return;
+        event.preventDefault();
+        const step = event.key.startsWith('Page') ? body.clientHeight * 0.9 : 36;
+        body.scrollTop += event.key.endsWith('Down') ? step : -step;
+      };
       tile.onblur = () => { if (target === tile) hide(); };
       tile.onclick = () => { if (target !== tile) show(tile); };
     },

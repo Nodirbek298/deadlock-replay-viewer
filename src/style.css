@@ -2905,7 +2905,10 @@ body[data-map] #hud :is(button, .ability, .item, .timers, .incoming, .boost, .so
   bottom: calc(100% + 8px);
   left: 0;
   z-index: 2;
-  width: min(94vw, 23em);
+  display: flex;
+  flex-direction: column;
+  width: min(94vw, 27em);
+  max-height: calc(100vh - 100% - 250 * var(--p));
   pointer-events: none;
   background: #151612fa;
   border-top: 3px solid var(--kind);
@@ -2914,11 +2917,54 @@ body[data-map] #hud :is(button, .ability, .item, .timers, .incoming, .boost, .so
   text-shadow: none;
 }
 
-.item-card > * {
+.item-card > :is(header, footer), .item-info > div {
+  flex: none;
   display: flex;
   align-items: center;
   gap: 0.5em;
   padding: 0.28em 0.75em;
+}
+
+.item-info {
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  scrollbar-color: var(--kind) #0004;
+}
+
+.stats:focus-within .item-info {
+  pointer-events: auto;
+}
+
+.item-info section {
+  padding: 0.52em 0.75em;
+  border-bottom: 1px solid #ffffff17;
+  line-height: 1.35;
+}
+
+.item-info section small {
+  display: block;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+}
+
+.item-info small span {
+  float: right;
+  color: #dccfb8;
+  letter-spacing: normal;
+  text-transform: none;
+}
+
+.item-info p {
+  margin: 0.15em 0 0.3em;
+  font-weight: 400;
+}
+
+.item-info section > span {
+  display: inline-block;
+  max-width: 100%;
+  margin-right: 0.8em;
+  color: #dfd4c0;
 }
 
 .item-card img {
@@ -2973,28 +3019,38 @@ body[data-map] #hud :is(button, .ability, .item, .timers, .incoming, .boost, .so
   color: #dccfb8;
 }
 
+@media (max-width: 899px), (max-height: 519px) {
+  .item-card {
+    --card-top: calc(9px + 147 * var(--portrait-unit));
+    position: fixed;
+    top: var(--card-top);
+    left: 8px;
+    width: min(45vw, 29em);
+    max-height: calc(100vh - var(--card-top) - var(--transport-height) - var(--map-gap) - 61px);
+    bottom: auto;
+  }
+}
+
 @media (max-width: 549px) {
   .item-card {
-    position: fixed;
-    top: clamp(76px, 50vh - 200px, 28vh);
-    bottom: auto;
+    --card-top: max(76px, 50vh - 308px);
+    max-height: max(128px, 50vh - var(--card-top) - 9px);
+    width: 94vw;
     left: 50%;
     translate: -50% 0;
   }
 }
 
-@media (max-height: 450px) {
+@media (max-height: 519px) and (min-width: 550px) {
   .item-card {
-    position: fixed;
-    top: max(76px, 9px + 147 * var(--portrait-unit));
-    bottom: auto;
-    left: 8px;
-    translate: none;
+    max-height: calc(100vh - var(--card-top) - var(--transport-height) - 15vh);
     font-size: 11px;
   }
+}
 
-  .item-card > :is(div, header, footer) {
-    padding: 0.14em 0.55em;
+@media (max-height: 600px), (max-width: 549px) {
+  .item-card > :is(header, footer), .item-info > :is(div, section) {
+    padding: 0.2em 0.55em;
   }
 
   .item-card header > img {

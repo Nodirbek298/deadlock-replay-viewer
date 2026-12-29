@@ -26,6 +26,7 @@ import { nearestOnSegments } from '../src/animation/ragdoll.ts';
 import { abilityId, isGun } from '../src/replay/ability.ts';
 import { HERO_NAMES } from '../src/replay/heroNames.ts';
 import { bakeHeroMaterials, toLinear, toSrgb } from './heroMaterials.mjs';
+import { itemEffects } from './itemEffects.mjs';
 import { overlayLight, packAir, packLightmap, packReflection, packSky } from './light.mjs';
 import { exportParticleModels } from './model-export.mjs';
 import { packLibrary, packSight } from './pack.mjs';
@@ -2228,6 +2229,10 @@ async function exportIcons(temp) {
     .map(([, souls, percent]) => [Number(souls), Number(percent)]))];
   const rules = { items, levels, investment };
   writeFileSync(resolve(import.meta.dirname, '../src/viewer/shopRules.json'), JSON.stringify(rules) + '\r\n');
+  const attributes = localized('main', 'heroes', 'attributes', 'mods', 'seasonal', 'christmas_items');
+  const data = parseKv3(readFileSync(join(temp, 'scripts/abilities.vdata'), 'utf8'));
+  const effects = Object.fromEntries(Object.keys(items).map(name => [name, itemEffects(data[name], attributes)]));
+  writeFileSync(join(output, 'itemEffects.json'), JSON.stringify(effects) + '\r\n');
   writeFileSync(resolve(import.meta.dirname, '../src/replay/unitIcons.json'), JSON.stringify(unitIcons) + '\r\n');
 
   const strings = localized('main');

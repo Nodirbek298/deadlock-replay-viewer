@@ -444,11 +444,15 @@ export function createDamageOverlay(replay: Replay, ctx: CanvasRenderingContext2
     drawNumber(value, x, y, size, style.weight ?? 400, `rgb(${channel(0)} ${channel(1)} ${channel(2)})`, fade, icon);
   }
 
+  function textReach(metrics: TextMetrics, size: number) {
+    const reach = Math.max(FONT_SIZE / 2, metrics.width / 2, metrics.actualBoundingBoxLeft, metrics.actualBoundingBoxRight);
+    return reach * size / FONT_SIZE + Math.max(1, size / 12) + 1;
+  }
+
   function drawNumber(value: string, x: number, y: number, size: number, weight: number, color: string, opacity: number, icon?: HTMLImageElement) {
     setFont(weight);
     const metrics = ctx.measureText(value);
-    const reach = Math.max(FONT_SIZE / 2, metrics.width / 2, metrics.actualBoundingBoxLeft, metrics.actualBoundingBoxRight);
-    const half = reach * size / FONT_SIZE + Math.max(1, size / 12) + 1;
+    const half = textReach(metrics, size);
     const extra = icon?.naturalWidth ? 3 + size * 1.4 : 0;
     const tall = extra ? size * 1.4 : size;
     if (Math.max(screen.x, x + half + extra) < 0 || Math.min(screen.x, x - half) > width) return;
@@ -480,10 +484,12 @@ export function createDamageOverlay(replay: Replay, ctx: CanvasRenderingContext2
     setFont(700);
     const icon = soul && soul.naturalWidth ? greenSoul ??= tintSoul(soul) : undefined;
     const beside = icon ? 38 * unit : 0;
-    const half = (ctx.measureText(value).width * size / FONT_SIZE + beside) / 2;
-    const { x, y } = place(screen.x, clamp(screen.y, size, Math.max(size, height - size)), half, size, 0, false);
+    const metrics = ctx.measureText(value);
+    const reach = textReach(metrics, size) + beside / 2;
+    const { x, y } = place(screen.x, clamp(screen.y, size, Math.max(size, height - size)), reach, size, 0, false);
     text(value, x + beside / 2, y, size, 700, SOUL_COLOR, opacity);
     if (!icon) return;
+    const half = (metrics.width * size / FONT_SIZE + beside) / 2;
     const tall = 36 * unit;
     const wide = Math.min(30 * unit, tall * icon.width / icon.height);
     ctx.drawImage(icon, x - half + 15 * unit - wide / 2, y - tall / 2, wide, tall);

@@ -15,9 +15,9 @@ Replays you download in game are in `<Steam>/steamapps/common/Deadlock/game/cita
 
 Demos contain no playable audio, so sound is synthesized unless you attach your own recording under Review.
 
-The viewer plays the game's particle systems. Ripples bend the scene and apply box blur when the effect specifies a radius. Beams light nearby surfaces along a straight line with the average opacity of their particles. Spotlights use the recorded direction and the particle system's cone angles.
+The viewer plays the game's particle systems. Ripples bend the scene and apply box blur when the effect specifies a radius. Beams light nearby surfaces along a straight line with the average opacity of their particles. Spotlights use the recorded direction and the particle system's cone angles. If either angle is omitted, the viewer uses [Deadlock's defaults](https://s2v.app/SchemaExplorer/deadlock/particles/C_OP_RenderStandardLight) of 45° for the inner cone and 60° for the outer cone.
 
-The viewer approximates Rem's light falloff. It skips spotlights without an outer angle, solid refraction and blur without a specified radius.
+The viewer approximates Rem's light falloff. It skips solid refraction and blur without a specified radius.
 
 Large replays can start while the viewer reads the rest of the file. You can seek, step or mark a loop ahead of the loaded section. The picture catches up when that part is ready. If the rest cannot be read, the timeline shrinks to the playable section and the match is labeled **Incomplete file**.
 

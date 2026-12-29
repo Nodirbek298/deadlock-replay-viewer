@@ -384,15 +384,21 @@ export function checkEffects() {
   beam.settle();
   assert.deepEqual(measure(beam), [], 'coincident endpoints give no light');
   assert.equal(measure(flash)[11], 0, 'point lights never reuse the previous beam');
-  const aura = start(compileEffect((name) => systems[name], 'particles/abilities/ratking/ratking_standard_bearer_aura_light.vpcf', known)!);
-  for (let i = 0; i < 12; i++) {
-    aura.step(STEP);
-    aura.settle();
+  for (const [suffix, inner, outer] of [['aura', 10, 50], ['exploded_aura', 20, 60]] as const) {
+    const aura = start(compileEffect((name) => systems[name], `particles/abilities/ratking/ratking_standard_bearer_${suffix}_light.vpcf`, known)!);
+    for (let i = 0; i < 12; i++) {
+      aura.step(STEP);
+      aura.settle();
+    }
+    const cone = measure(aura);
+    assert.equal(cone.length, 12, `${suffix} contributes a spotlight`);
+    const atAngle = (degrees: number) => -cone[10] * Math.cos(degrees * Math.PI / 180) + cone[11];
+    assert.ok(Math.abs(atAngle(inner) - 1) < 1e-5 && Math.abs(atAngle(outer)) < 1e-5, 'the aura points down and fades between its two angles');
   }
-  const cone = measure(aura);
-  assert.equal(cone.length, 12);
-  const atAngle = (degrees: number) => -cone[10] * Math.cos(degrees * Math.PI / 180) + cone[11];
-  assert.ok(Math.abs(atAngle(10) - 1) < 1e-5 && Math.abs(atAngle(50)) < 1e-5, 'the aura points down and fades between its two angles');
+  const plain = start(compileEffect(() => ({ nInitialParticles: 1, render: [{ class: 'RenderStandardLight', nLightType: 'PARTICLE_LIGHT_TYPE_SPOT' }] }), 'spot')!);
+  plain.step(STEP);
+  const angle = measure(plain);
+  assert.ok(Math.abs(Math.hypot(...angle.slice(8, 11)) * (Math.SQRT1_2 - 0.5) - 1) < 1e-5, 'default spotlight fades from 45 to 60 degrees');
   const sleep = start(compileEffect((name) => systems[name], 'particles/abilities/familiar/familiar_naptime_cone_indicator_light.vpcf', known)!);
   sleep.setPoint(2, 748, 982, 38);
   sleep.step(STEP);

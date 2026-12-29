@@ -5,6 +5,8 @@ import { floatNumbers } from './bones.ts';
 import type { Textures } from './effectDraw.ts';
 import { AT, modelName, placeOf, random, ROW } from './effectSim.ts';
 import type { CompiledSystem, Fields, Operator, System } from './effectSim.ts';
+import { createFigureModel, loadFigure } from './figureModel.ts';
+import type { FigureKit } from './figureModel.ts';
 import { TOON } from './heroShading.ts';
 import { LIGHT_AT, LIGHT_ON } from './lighting.ts';
 
@@ -234,6 +236,7 @@ export function createEffectModels(world: THREE.Object3D, textures: Textures, sh
   const kitReady = { promise: undefined as Promise<void> | undefined };
   const models = new Map<string, Model | null>();
   const batches = new Map<string, Batch>();
+  const figures = new Map<string, { kit?: FigureKit; copies: THREE.Group[]; used: number }>();
   let closed = false;
 
   const learn = () => kitReady.promise ??= loadAsset('game/fx/models.json').then((bytes) => {
@@ -282,6 +285,27 @@ export function createEffectModels(world: THREE.Object3D, textures: Textures, sh
       fetchModel(name).catch(() => {});
     }
     return model;
+  }
+
+  function figureOf(name: string) {
+    let entry = figures.get(name);
+    if (!entry) {
+      figures.set(name, entry = { copies: [], used: 0 });
+      loadFigure(name, 0).then(kit => {
+        if (!kit || closed) return;
+        entry!.kit = kit;
+        loaded();
+      }).catch(error => console.warn('Skipping particle model:', name, error));
+    }
+    if (!entry.kit) return;
+    const at = entry.used++;
+    if (!entry.copies[at]) {
+      const copy = new THREE.Group().add(createFigureModel(entry.kit).object);
+      copy.matrixAutoUpdate = false;
+      group.add(copy);
+      entry.copies.push(copy);
+    }
+    return entry.copies[at];
   }
 
   function batchOf(model: Model, part: number, material: string, clip: number) {
@@ -345,7 +369,7 @@ export function createEffectModels(world: THREE.Object3D, textures: Textures, sh
   function compile(o: Operator, { compiler: z, data }: CompiledSystem): Placing | undefined {
     const list = (o.ModelList ?? []).filter(({ model }: Fields) => model && model !== 'models/null.vmdl')
       .map(({ model, flRelativeProbabilityOfSpawn: share = 1 }: Fields) => ({ model, share }));
-    if (!list.length) return;
+    if (!list.length && o.modelInput?.nType !== 'PM_TYPE_CONTROL_POINT') return;
     for (const { model } of list) get(model);
     if (o.hOverrideMaterial) learn().then(() => imagesOf(kit!.materials[o.hOverrideMaterial]).forEach(textures.get)).catch(() => {});
     const written = [...data.init ?? [], ...data.op ?? []].some(({ nOutputField, nFieldOutput }: Fields) => (nOutputField ?? nFieldOutput) === 18);
@@ -405,6 +429,7 @@ export function createEffectModels(world: THREE.Object3D, textures: Textures, sh
 
     begin() {
       for (const batch of batches.values()) batch.count = 0;
+      for (const entry of figures.values()) while (entry.used) entry.copies[--entry.used].visible = false;
     },
 
     /** Adds every particle of a system. `seconds` runs the materials that move by themselves. */
@@ -415,6 +440,20 @@ export function createEffectModels(world: THREE.Object3D, textures: Textures, sh
         const alpha = Math.min(1, Math.max(0, now[i + AT[7]] * now[i + AT[o.nAlpha2Field ?? 16]] * num.alpha(s, i)));
         const radius = o.bIgnoreRadius ? 1 : now[i + AT[3]] * num.radius(s, i);
         if (!(alpha > 0.004) || !(radius > 1e-4)) continue;
+        if (!place.models.length) {
+          const name = s.root.models?.[o.modelInput.nControlPoint ?? 0];
+          const copy = name && figureOf(name);
+          if (!copy) continue;
+          place.turned(s, i, turned);
+          copy.matrix.set(
+            turned[0], turned[3], turned[6], now[i],
+            turned[1], turned[4], turned[7], now[i + 1],
+            turned[2], turned[5], turned[8], now[i + 2],
+            0, 0, 0, 1,
+          );
+          copy.matrixWorldNeedsUpdate = copy.visible = true;
+          continue;
+        }
         const chosen = num.pick(s, i);
         let path = place.models[0].model;
         if (chosen >= 0) path = place.models[Math.min(place.models.length - 1, Math.floor(chosen))].model;

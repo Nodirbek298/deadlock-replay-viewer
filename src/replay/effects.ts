@@ -3,6 +3,7 @@ import type { CUserMsg_ParticleManager } from '@deademx/deadlock/proto';
 
 import { abilityId } from './ability.ts';
 import bullets from './abilityBullets.json' with { type: 'json' };
+import unitModels from './unitModels.json' with { type: 'json' };
 import type { EffectStream, Flight, Shot } from './types.ts';
 
 /** Rows of `point` that carry something other than a control point. */
@@ -13,6 +14,8 @@ export const SETUP = 254;
 export const SIDE = 253;
 /** A row that turns control point 2 the way its anchor moves and keeps the anchor's speed in control point 3, as the game's code does for slides. */
 export const SLIDING = 249;
+/** MODEL + control point selects an exported tome by its one-based attachment index. Zero clears it. */
+export const MODEL = 128;
 /** The setup the game's code falls back on. */
 const PREVIEW = 'preview';
 /** `attachment` of a place in the world that an effect only reaches where no wall stands before it. */
@@ -103,6 +106,7 @@ export function effectRecorder(
   const early = new Set<{ index: number; entry: Live; tick: number }>();
   const met = new Map<number, number[]>();
   const setups: string[] = [];
+  const models = Object.values(unitModels.models).map(({ name }) => name).filter(name => name.startsWith('tome_'));
   const followed = new Map<number, Set<number>>();
   /** What each effect follows. */
   const follows = new Map<number, number[]>();
@@ -239,7 +243,14 @@ export function effectRecorder(
     if (packet.destroyParticle) end(index, tick, packet.destroyParticle.destroyImmediately);
     else if (packet.type === PARTICLE_MESSAGE.GAME_PARTICLE_MANAGER_EVENT_RELEASE) release(index, tick);
     else if (packet.updateParticleShouldDraw) row(entry, tick, SHOWN, -1, 0, packet.updateParticleShouldDraw.shouldDraw ? 1 : 0, 0, 0);
-    else if (packet.updateParticleTransform) {
+    else if (packet.setControlPointModel) {
+      const { controlPoint, modelName } = packet.setControlPointModel;
+      if (controlPoint < 0 || controlPoint >= 64) return;
+      const kind = /^models\/props_gameplay\/powerup_tomes\/powerup_([a-z]+)_tome\.vmdl$/.exec(modelName)?.[1];
+      const model = kind ? models.indexOf('tome_' + kind) + 1 : 0;
+      const point = MODEL + controlPoint;
+      if (model || entry.last.has(point)) row(entry, tick, point, -1, model, 0, 0, 0);
+    } else if (packet.updateParticleTransform) {
       const { controlPoint, position, orientation } = packet.updateParticleTransform;
       let turn = -1;
       if (orientation) {
@@ -485,7 +496,7 @@ export function effectRecorder(
       turns: Float32Array.from(turns),
       anchors: Uint32Array.from(anchors),
       heroes: Int8Array.from(heroes),
-      setups,
+      setups, models,
       flights,
       tracks: [...tracked.values()].filter(({ anchor, rows }) => heroes[anchor] < 0 && rows.length).map(({ anchor, rows }) => ({ anchor, rows: Float32Array.from(rows) })),
     };

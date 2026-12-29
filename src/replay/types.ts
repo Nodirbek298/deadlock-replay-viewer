@@ -585,7 +585,7 @@ export interface EffectStream {
   cut: Uint8Array;
   first: Uint32Array;
   at: Uint32Array;
-  /** Control point, SETUP, SLIDING, or SHOWN with place x telling whether the effect is drawn. */
+  /** Control point, MODEL + point, SETUP, SIDE, SLIDING, or SHOWN with place x telling whether the effect is drawn. */
   point: Uint8Array;
   /** Index into anchors, or -1 for a place in the world. */
   anchor: Int32Array;
@@ -602,6 +602,8 @@ export interface EffectStream {
   heroes: Int8Array;
   /** Names of the setups in the effects' files that SETUP rows refer to. */
   setups: string[];
+  /** Unit names that MODEL rows select by one-based attachment index. */
+  models: string[];
   /** Rows of tick, x, y, z, yaw and pitch for anchors that are no hero, trooper or objective. */
   tracks: { anchor: number; rows: Float32Array }[];
   flights: Flight[];

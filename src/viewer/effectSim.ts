@@ -154,6 +154,7 @@ export class Compiler {
   /** The renderer of the system that draws models, if any. */
   model?: Operator;
   sheet?: Sheet;
+  boltPoint?: number;
 
   /** A number that lasts between steps, per running system. */
   slot() {
@@ -616,6 +617,19 @@ const path2: Maker<PerParticle> = (o, z) => {
 };
 
 export const INIT: Record<string, Maker<PerParticle>> = {
+  InitFromCPSnapshot(o, z) {
+    const field = o.nAttributeToWrite ?? 0;
+    if (z.boltPoint === undefined || o.nControlPointNumber !== z.boltPoint || ![0, 3, 16, 18].includes(field)) {
+      z.unsupported.add('InitFromCPSnapshot');
+      return () => {};
+    }
+    return (s, i) => {
+      const vertex = s.bolt?.nodes[s.now[i + ID]];
+      if (!vertex) return;
+      if (!field) setPosition(s, i, vertex);
+      else s.now[i + AT[field]] = field === 3 ? vertex[3] : field === 18 ? vertex[4] : 1;
+    };
+  },
   /** What src/viewer/bodyStatus.ts lays over a body, in attributes that other operators fade. */
   StatusEffectCitadel(o) {
     const { flSFXColorWarpAmount: warp = 0, flSFXNormalAmount: bumps = 0, flSFXMetalnessAmount: metal = 0, flSFXRoughnessAmount: roughness = 0,
@@ -2003,8 +2017,10 @@ type Emitter = (s: System, emit: (count: number, rate: number) => void) => void;
 
 export const EMIT: Record<string, Maker<Emitter>> = {
   InstantaneousEmitter(o, z) {
-    const count = z.num(o.nParticlesToEmit, 100), start = z.num(o.flStartTime), done = z.slot(), most = z.num(o.nMaxEmittedPerFrame, -1);
-    if (o.nSnapshotControlPoint !== undefined) z.unsupported.add('snapshot');
+    const bolt = o.nSnapshotControlPoint !== undefined && o.nSnapshotControlPoint === z.boltPoint;
+    const count: Num = bolt ? (s) => s.bolt?.nodes.length ?? 0 : z.num(o.nParticlesToEmit, 100);
+    const start = z.num(o.flStartTime), done = z.slot(), most = z.num(o.nMaxEmittedPerFrame, -1);
+    if (o.nSnapshotControlPoint !== undefined && !bolt) z.unsupported.add('snapshot');
     if (o.flInitFromKilledParentParticles) z.unsupported.add('killed parents');
     const scaled = o.flParentParticleScale !== undefined ? z.num(o.flParentParticleScale) : undefined;
     const fixed = scaled ? undefined : count.fixed;
@@ -2079,7 +2095,57 @@ function onceEach(o: Fields, z: Compiler, run: PerStep): PerStep {
   };
 }
 
+/** The replay supplies endpoints and a recipe, but no baked lightning vertices. */
+function lightning(s: System, o: Fields) {
+  const { points, seed, system: { max } } = s;
+  const end = (point: number, radius: number, uv: number) => {
+    const i = point * POINT_SIZE;
+    return [points[i], points[i + 1], points[i + 2], radius, uv];
+  };
+  const from = end(o.nCPStartPnt ?? 0, o.flRadiusStart ?? 10, o.flUVOffset ?? 0);
+  const to = end(o.nCPEndPnt ?? 1, o.flRadiusEnd ?? 0, from[4] + (o.flUVScale ?? 100));
+  const nodes: number[][] = [], ends: number[] = [];
+  const depth = Math.max(0, Math.min(Math.round(o.flSegments ?? 4), Math.floor(Math.log2(max - 1))));
+  const paths = [{ from, to, depth, offset: o.flOffset ?? 32 }];
+  let reserved = 2 ** depth + 1, id = 0;
+  const axes: number[] = [];
+  function divide(a: number[], b: number[], depth: number, offset: number) {
+    if (!depth) {
+      nodes.push(b);
+      return;
+    }
+    const angle = random(seed, id, 0) * Math.PI * 2;
+    const amount = Math.sqrt(random(seed, id, 1)) * offset;
+    axesToward(b[0] - a[0], b[1] - a[1], b[2] - a[2], axes);
+    const mid = [0, amount * Math.cos(angle), amount * Math.sin(angle), 0, 0];
+    rotate(axes, 0, mid);
+    for (let k = 0; k < 5; k++) mid[k] += (a[k] + b[k]) / 2;
+    const spread = offset * (o.flOffsetDecay ?? 0.5);
+    const count = 2 ** (depth - 1) + 1;
+    if (random(seed, id++, 2) < (o.flSplitRate ?? 0.25) && reserved + count <= max) {
+      // Continue the incoming direction while the main arc bends toward its target.
+      const tip = [2 * mid[0] - a[0], 2 * mid[1] - a[1], 2 * mid[2] - a[2], 0, b[4]];
+      paths.push({ from: mid, to: tip, depth: depth - 1, offset: spread });
+      reserved += count;
+    }
+    divide(a, mid, depth - 1, spread);
+    divide(mid, b, depth - 1, spread);
+  }
+  for (const path of paths) {
+    nodes.push(path.from);
+    divide(path.from, path.to, path.depth, path.offset);
+    ends.push(nodes.length);
+  }
+  return { nodes, ends };
+}
+
 export const PRE: Record<string, Maker<PerStep>> = {
+  LightningSnapshotGenerator(o, z) {
+    z.boltPoint = o.nCPSnapshot ?? 0;
+    return (s) => {
+      if (s.first) s.bolt = lightning(s, o);
+    };
+  },
   StopAfterCPDuration(o, z) {
     const time = z.num(o.flDuration, 1);
     return (s) => {
@@ -2346,6 +2412,10 @@ export function compileEffect(library: Library, path: string, known = new Map<st
   if (!data) return;
   const z = new Compiler();
   z.model = data.render?.find((o) => o.class === 'RenderModels');
+  // Endpoint setters may follow the generator in the file.
+  let pre = data.pre;
+  const bolt = pre?.find(o => o.class === 'LightningSnapshotGenerator');
+  if (pre && bolt) pre = pre.filter(o => o !== bolt).concat(bolt);
   let init = data.init;
   const timer = init?.find(o => o.class === 'SequenceLifeTime');
   if (init && timer && sheets) {
@@ -2397,7 +2467,7 @@ export function compileEffect(library: Library, path: string, known = new Map<st
   const compiled: CompiledSystem = {
     data, path, group: data.nGroupID ?? 0,
     // Files list a few operators under either heading.
-    pre: list(data.pre, PRE, OP), emit: list(data.emit, EMIT), init: list(init, INIT).map(({ run }) => run), op: list(data.op, OP, PRE), lone: [],
+    pre: list(pre, PRE, OP), emit: list(data.emit, EMIT), init: list(init, INIT).map(({ run }) => run), op: list(data.op, OP, PRE), lone: [],
     force: list(data.force, FORCE), constrain: list(data.constrain, CONSTRAIN), children: [],
     slots: 0, max: data.nMaxParticles || 1000, far: data.flMaxDrawDistance ?? Infinity, blank, life: longest(data, z.sheet), emits: lastEmission(data), compiler: z, unsupported: z.unsupported,
   };
@@ -2460,6 +2530,7 @@ const NO_FLOATS = new Float32Array(0), NO_BYTES = new Uint8Array(0);
 /** One particle system of a playing effect. */
 export class System {
   children: System[] = [];
+  bolt?: ReturnType<typeof lightning>;
   now = NO_FLOATS;
   /** Values each particle started with. */
   born = NO_FLOATS;

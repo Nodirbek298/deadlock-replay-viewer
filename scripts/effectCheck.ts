@@ -168,7 +168,7 @@ export function checkEffects() {
   const value = new Compiler().num(mapped)({ seed: 1, now, time: 0 } as System, 0);
   assert.ok(value >= 2 && value <= 3, 'a random input keeps none of the mapping it had before');
   const systems: Record<string, SystemData> = {};
-  for (const file of readdirSync(`${FX}/systems`)) if (/^(abilities-(chrono|familiar|inferno|ratking|shiv|tengu|unicorn|warden)|environment|generic|trooper|npc-tier2boss|weapon_fx-npc|upgrades)\.bin$/.test(file)) Object.assign(systems, JSON.parse(gunzipSync(readFileSync(`${FX}/systems/${file}`)).toString()));
+  for (const file of readdirSync(`${FX}/systems`)) if (/^(abilities-(chrono|familiar|gigawatt|inferno|ratking|shiv|tengu|unicorn|warden)|environment|generic|trooper|npc-tier2boss|weapon_fx-npc|upgrades)\.bin$/.test(file)) Object.assign(systems, JSON.parse(gunzipSync(readFileSync(`${FX}/systems/${file}`)).toString()));
   for (const { id } of [...UNIT_BEAMS.values(), { id: WALKER_BEAM.aim }, { id: WALKER_BEAM.fire }]) assert.ok(index.effects[id.toString(36)], `effect ${id}`);
 
   const asked = new Set<string>();
@@ -310,6 +310,37 @@ export function checkEffects() {
     previous = radius;
   }
   assert.ok(previous > 220);
+  for (const suffix of ['cast_bolt_detailed', 'ground_bolt_endcap_bolt']) {
+    const system = compileEffect(name => systems[name], `particles/abilities/gigawatt/gigawatt_storm_cloud_${suffix}.vpcf`, known)!;
+    const strike = () => {
+      const bolt = start(system);
+      for (let i = 0; i < 10; i++) {
+        bolt.step(STEP);
+        bolt.settle();
+      }
+      return bolt;
+    };
+    const bolt = strike();
+    assert.ok(bolt.count > 65 && bolt.count <= system.max, 'the main bolt has six levels of subdivision and splits into branches');
+    assert.deepEqual([...bolt.now.subarray(0, 3)], [0, 0, 560]);
+    assert.deepEqual([...bolt.now.subarray(64 * ROW, 64 * ROW + 3)], [0, 0, 60]);
+    assert.equal(bolt.now[AT[3]], 20);
+    assert.equal(bolt.now[64 * ROW + AT[3]], 0);
+    assert.ok(bolt.now[32 * ROW + AT[18]] > 0);
+    draw.fill([bolt], 1);
+    assert.ok(draw.quads > 0, 'a storm strike draws a rope');
+    assert.deepEqual(strike().now, bolt.now, 'rewind recreates the same branches');
+  }
+  const fork = start(compileEffect(() => ({
+    nMaxParticles: 10, pre: [{ class: 'LightningSnapshotGenerator', nCPSnapshot: 11, flSegments: 2, flSplitRate: 1 }],
+    emit: [{ class: 'InstantaneousEmitter', nSnapshotControlPoint: 11, nParticlesToEmit: 1 }],
+    init: [{ class: 'InitFromCPSnapshot', nControlPointNumber: 11 }],
+    render: [{ class: 'RenderRopes', nMaxTesselation: 1 }],
+  }), 'fork')!);
+  fork.step(STEP);
+  assert.equal(fork.count, 10, 'a full lightning pool keeps complete branches');
+  draw.fill([fork], 1);
+  assert.equal(draw.quads, 7, 'three separate paths have no links from their tips to the next branch');
   const trail = start(compileEffect((name) => systems[name], 'particles/generic/spirit_orb_ambient_trail_dark.vpcf', known)!);
   trail.setPoint(1, 1, 1, 1);
   for (let i = 0; i < 20; i++) {

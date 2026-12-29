@@ -17,6 +17,8 @@ Demos contain no playable audio, so sound is synthesized unless you attach your 
 
 The viewer plays the game's particle systems. Ripples bend the scene and apply box blur when the effect specifies a radius. With [solid refraction](https://s2v.app/SchemaExplorer/deadlock/particles/CBaseRendererSource2), particle opacity controls how far the background shifts while the refracted image stays opaque. Beams light nearby surfaces along a straight line with the average opacity of their particles. Spotlights use the recorded direction and the particle system's cone angles. If either angle is omitted, the viewer uses [Deadlock's defaults](https://s2v.app/SchemaExplorer/deadlock/particles/C_OP_RenderStandardLight) of 45° for the inner cone and 60° for the outer cone.
 
+Storm Cloud's casts and ground strikes use the recorded endpoints and [lightning settings](https://s2v.app/SchemaExplorer/deadlock/particles/C_OP_LightningSnapshotGenerator). The viewer generates the branches from a repeatable seed, so their paths stay the same on rewind but can differ from the game.
+
 The viewer approximates Rem's light falloff. It skips blur without a specified radius.
 
 Large replays can start while the viewer reads the rest of the file. You can seek, step or mark a loop ahead of the loaded section. The picture catches up when that part is ready. If the rest cannot be read, the timeline shrinks to the playable section and the match is labeled **Incomplete file**.

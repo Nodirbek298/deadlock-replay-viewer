@@ -526,13 +526,6 @@ export function createEffectDraw(world: THREE.Object3D, textures: Textures, fog:
 
   const rows = new Float32Array(MAX_ROWS * TEXELS * 4);
   const params = new THREE.DataTexture(rows, TEXELS, MAX_ROWS, THREE.RGBAFormat, THREE.FloatType);
-  // The first upload makes room for every row. Those after it only send the rows in use.
-  const allocated = new Set<THREE.DataTexture>();
-  params.onUpdate = corners.onUpdate = (texture) => allocated.add(texture as THREE.DataTexture);
-  function send(texture: THREE.DataTexture, height: number) {
-    if (allocated.has(texture)) texture.image.height = height;
-    texture.needsUpdate = true;
-  }
   const stops = new Uint8Array(GRADIENTS * GRADIENT_SIZE * 4);
   const gradients = new THREE.DataTexture(stops, GRADIENT_SIZE, GRADIENTS, THREE.RGBAFormat);
   gradients.colorSpace = THREE.SRGBColorSpace;
@@ -1253,6 +1246,11 @@ export function createEffectDraw(world: THREE.Object3D, textures: Textures, fog:
       const { bloom } = this, glowing = !!bloom?.enabled && glowGeometry.groups.length > 0;
       if (bloom) bloom.materialHighPassFilter.uniforms.effects.value = glowing ? glowTarget.texture : null;
       if (!quads && !lights.count) return;
+      // Each new graphics context needs the full allocation before partial uploads.
+      if (quads) {
+        corners.image.height = renderer.properties.has(corners) ? Math.ceil(quads / QUADS_ACROSS) : MAX_QUADS / QUADS_ACROSS;
+        params.image.height = renderer.properties.has(params) ? used : MAX_ROWS;
+      }
       shared.sceneColor.value = texture;
       shared.sceneDepth.value = depthTexture;
       shared.view.value.set(camera.near, camera.far);
@@ -1390,8 +1388,7 @@ export function createEffectDraw(world: THREE.Object3D, textures: Textures, fog:
       close();
       models.end();
       if (!quads) return;
-      send(corners, Math.ceil(quads / QUADS_ACROSS));
-      send(params, used);
+      corners.needsUpdate = params.needsUpdate = true;
     },
 
     dispose() {

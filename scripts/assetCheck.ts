@@ -125,7 +125,7 @@ export async function checkAssets() {
     await gun;
 
     Object.assign(globalThis, { createImageBitmap: async () => ({ width: 4096, height: 4096, close() {} }) });
-    const effects = createTextures({}, {}, () => {});
+    const effects = createTextures(() => {});
     effects.get('visible');
     effects.foresee('next');
     assert.equal(await seen(), 'game/fx/textures/visible.webp', 'future effects wait for the current frame');
@@ -141,6 +141,16 @@ export async function checkAssets() {
     effects.get('visible');
     effects.trim();
     assert.equal(effects.get('next'), next, 'a texture needed again soon survives eviction');
+    effects.trim();
+    effects.trim();
+    effects.get('visible');
+    effects.release();
+    assert.equal(await seen(), '', 'wait for the context before reloading');
+    effects.renew();
+    assert.equal(await seen(), 'game/fx/textures/visible.webp', 'restore only pictures in use');
+    ends.get('game/fx/textures/visible.webp')!('bytes');
+    await settle();
+    assert.ok(effects.get('visible'));
     effects.dispose();
   } finally {
     replace(caches);

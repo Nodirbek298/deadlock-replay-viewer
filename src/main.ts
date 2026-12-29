@@ -16,7 +16,7 @@ import { effectLabel, killDescription, labelsReady, transactionLabel } from './v
 import { overlayFrames, replayFrames, watchSize, write } from './viewer/frames.ts';
 import { forgetFigures } from './viewer/figureModel.ts';
 import type { Opening } from './viewer/figures.ts';
-import { forgetModels, hasModel, hurryHero, isHere, renewTextures } from './viewer/heroModel.ts';
+import { forgetModels, hasModel, hurryHero, isHere, releaseTextures, renewTextures } from './viewer/heroModel.ts';
 import { createHud } from './viewer/hud.ts';
 import { abilityImage } from './viewer/icons.ts';
 import { createMinimap, MAP_INSET, minimapHeroAt } from './viewer/minimap.ts';
@@ -82,6 +82,7 @@ let workers: Worker[] = [];
 let playback: Playback | undefined;
 let view: ReturnType<typeof createView> | undefined;
 let stage: Stage | undefined;
+let restoring: Promise<void> | undefined;
 let map: Object3D | undefined;
 let mapReading: AbortController | undefined;
 let mapShown: Promise<void>;
@@ -116,10 +117,27 @@ function stopWorkers() {
 /** The scene without the replay, set up while the worker is still parsing. */
 function openStage() {
   if (stage) return stage;
-  stage = createStage(viewport);
-  stage.renderer.domElement.addEventListener('webglcontextrestored', () => {
-    readMap();
-    renewTextures();
+  const opened = stage = createStage(viewport);
+  const canvas = opened.renderer.domElement;
+  canvas.addEventListener('webglcontextlost', () => {
+    if (stage !== opened) return;
+    mapReading?.abort();
+    mapReading = undefined;
+    releaseTextures();
+    suspendPlayback();
+    const ready = new Promise<void>(resolve => canvas.addEventListener('webglcontextrestored', () => resolve(), { once: true }))
+      .then(async () => {
+        if (stage !== opened || restoring !== ready) return;
+        opened.renewing = renewTextures();
+        readMap(true);
+        const [restored] = await Promise.allSettled([mapShown, opened.renewing]);
+        if (restoring !== ready) return;
+        opened.renewing = restoring = undefined;
+        if (restored.status === 'rejected') tell(MAP_MISSING);
+        requestDraw();
+      });
+    restoring = ready;
+    tell('Restoring the map and heroes…', ready);
   });
   if (map) stage.setMap(map);
   return stage;
@@ -135,7 +153,7 @@ function closeStage() {
   if (!stage) return;
   if (view) view.dispose();
   else stage.dispose();
-  view = stage = undefined;
+  view = stage = restoring = undefined;
   forgetModels();
   forgetFigures();
   readMap();
@@ -346,19 +364,20 @@ async function extend(replay: Replay) {
   setPlayback(new Playback(replay));
 }
 
-function readMap() {
+function readMap(restoringWorld = false) {
   mapReading?.abort();
   const reading = mapReading = new AbortController();
   map?.removeFromParent();
   map = undefined;
   mapMissing = false;
   mapShown = new Promise((resolve) => {
+    let shown: Promise<void> | undefined;
     loadMap((loaded) => {
       map = loaded;
-      stage?.setMap(map).then(() => view?.useMap());
-      resolve();
+      shown = stage?.setMap(map).then(() => view?.useMap());
+      if (!restoringWorld) resolve();
     }, reading.signal).then((complete) => {
-      resolve();
+      resolve(shown);
       if (complete || reading !== mapReading) return;
       if (!map) reading.abort();
       mapMissing = true;
@@ -648,7 +667,7 @@ function updateReview(player: Playback) {
 const overlays = overlayFrames();
 
 function frame(now: number) {
-  if (!playback || !view || !drawMinimap) return false;
+  if (restoring || !playback || !view || !drawMinimap) return false;
 
   const from = playback.tick;
   const rate = Number(speed.value);
@@ -855,11 +874,15 @@ async function setVolume(value: number) {
 
 sound.addEventListener('click', () => setVolume(volume.valueAsNumber ? 0 : lastVolume));
 volume.addEventListener('input', () => setVolume(volume.valueAsNumber));
+function suspendPlayback() {
+  playback?.suspend();
+  audio.reset();
+  recording?.pause();
+}
+
 document.addEventListener('visibilitychange', () => {
-  if (document.hidden) {
-    audio.reset();
-    recording?.pause();
-  } else requestDraw();
+  if (document.hidden) suspendPlayback();
+  else requestDraw();
 });
 
 playButton.addEventListener('click', () => playback?.toggle());

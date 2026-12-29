@@ -180,6 +180,10 @@ export class Playback {
     this.previous = undefined;
   }
 
+  suspend() {
+    this.previous = undefined;
+  }
+
   advance(now: number, speed: number) {
     this.wraps = 0;
     if (!this.playing) return this.tick;

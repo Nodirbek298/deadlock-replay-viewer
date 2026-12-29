@@ -142,6 +142,14 @@ export function checkTransport() {
   assert.ok(player.playing);
   assert.equal(press([], -1), 30);
 
+  const resuming = new Playback({ ...replay, tickRate: 10 });
+  resuming.toggle();
+  resuming.advance(100, 16);
+  const before = resuming.advance(150, 16);
+  resuming.suspend();
+  assert.equal(resuming.advance(12000, 16), before, 'rebuilding graphics does not advance the replay');
+  assert.equal(resuming.advance(12050, 16), before + 8, 'speed resumes from the restored frame');
+
   const cut = new Playback({ ...replay, firstTick: 50, startTick: 90 });
   assert.equal(cut.tick, 90, 'open a cut replay where its cut begins');
   cut.seek(0);

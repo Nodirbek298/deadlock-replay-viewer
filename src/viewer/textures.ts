@@ -144,9 +144,12 @@ export function pictures(colorsOf: (material: any) => ({ index: number } | undef
   return {
     plugin,
     filled: () => Promise.all([...shared.values()].map(({ filled }) => filled)),
+    release() {
+      for (const { texture } of shared.values()) for (const each of users.get(texture.source)!) each.dispose();
+    },
     /** Reads them all again for a graphics card that has reset. */
     renew() {
-      for (const { texture, file } of shared.values()) fill(texture, file).catch(() => {});
+      return Promise.allSettled(Array.from(shared.values(), ({ texture, file }) => fill(texture, file)));
     },
     forget: () => shared.clear(),
   };

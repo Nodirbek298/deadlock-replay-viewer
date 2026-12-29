@@ -35,6 +35,7 @@ const textures = pictures(({ pbrMetallicRoughness, extensions, extras }) => {
   // The second layers of units are not blended in but hold masks.
   return [pbrMetallicRoughness?.baseColorTexture, through, extras?.detail?.blend ? layers : undefined];
 });
+export const releaseTextures = textures.release;
 export const renewTextures = textures.renew;
 const loader = new GLTFLoader().setMeshoptDecoder(MeshoptDecoder).register(textures.plugin).register((parser) => ({
   name: TRANSMISSION,

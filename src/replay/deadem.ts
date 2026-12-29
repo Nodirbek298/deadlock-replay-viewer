@@ -1766,6 +1766,7 @@ export const deademParser: ReplayParser = {
         const attacker = heroOfPawn(entindexAttacker);
         const victim = heroOfPawn(entindexVictim);
         const periodic = periodicAbility(abilityId, messagePacket.data.type, citadelType);
+        const crit = messagePacket.data.critDamage > 0;
         const sourceYaw = victim >= 0 && victim !== attacker && damageDirection && (damage > 0 || damageAbsorbed > 0)
           ? incomingYaw(demo.getEntity(entindexInflictor), demo.getEntity(entindexVictim), damageDirection) : undefined;
         // Even a fully absorbed damage tick can confirm a status on this recipient.
@@ -1774,6 +1775,7 @@ export const deademParser: ReplayParser = {
           const { attackerClass, attackerSubclass, preDamage, flags } = messagePacket.data;
           const kind = NPC_VARIANTS.get(attackerSubclass) ?? NPC_KINDS[attackerClass] ?? 'Damage';
           const event: IncomingDamage = { tick, victim, attacker, damage: Math.max(0, damage), kind };
+          if (crit) event.crit = true;
           if (periodic) event.periodicAbility = periodic;
           if (sourceYaw !== undefined) event.sourceYaw = sourceYaw;
           if (preDamage > 0 && Number.isFinite(preDamage)) event.preDamage = preDamage;
@@ -1790,7 +1792,6 @@ export const deademParser: ReplayParser = {
         const impact = citadelType === 1 && abilityId && localOrigin
           ? { weapon: abilityId, x: localOrigin.x, y: localOrigin.y, z: localOrigin.z } : undefined;
         const type = DAMAGE_TYPES[citadelType];
-        const crit = messagePacket.data.critDamage > 0;
         const emphasized = !!(messagePacket.data.flags & DAMAGE_FLAG_EMPHASIS);
         let projectilePulse = false;
         if (localOrigin && abilityId === LIGHTNING_BALL) {

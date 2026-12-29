@@ -440,6 +440,7 @@ export interface IncomingDamage {
   attacker: number;
   /** Zero when shields took the whole hit. */
   damage: number;
+  crit?: boolean;
   /** The hit before resistances and shields. */
   preDamage?: number;
   /** Anything else counts as weapon damage. */

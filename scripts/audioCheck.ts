@@ -114,6 +114,8 @@ export async function checkAudio() {
     incoming: [
       { tick: 5, attacker: 0, victim: 1, damage: 100, kind: 'Gun damage', sourceYaw: -90 },
       { tick: 10, attacker: -1, victim: 0, damage: 5, kind: 'Trooper' },
+      { tick: 32, attacker: 0, victim: 1, damage: 100, kind: 'Gun damage', crit: true, sourceYaw: -90 },
+      { tick: 33, attacker: 0, victim: 1, damage: 30, kind: 'Melee' },
     ],
   });
   const at = (tick: number, hero = 0) => replaySounds(replay, hero, tick - 1, tick, listener);
@@ -171,6 +173,10 @@ export async function checkAudio() {
   }
   const hurt = at(5, 1).get('hurt')!;
   assert.ok(hurt.pan > 0 && !hurt.spatial, 'a directional personal hit keeps its own voice budget');
+  const critical = at(32, 1).get('hurt')!;
+  assert.equal(critical.rate, hurt.rate * 1.35);
+  assert.equal(critical.pan, hurt.pan);
+  assert.equal(replaySounds(replay, 1, 31, 33, listener).get('hurt')?.rate, 0.72, 'a melee hit takes priority over a critical hit in the same frame');
   const turned = replaySounds(replay, 1, 4, 5, { ...listener, rightY: 1 });
   assert.equal(turned.get('hurt')?.pan, -hurt.pan, 'turning the camera reverses the bearing');
   assert.equal(at(10).get('hurt')?.pan, 0, 'an unknown source stays centered');

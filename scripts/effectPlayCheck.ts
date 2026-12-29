@@ -3,14 +3,18 @@ import { getEventListeners } from 'node:events';
 import { readFileSync } from 'node:fs';
 import * as THREE from 'three';
 
+import { recordedPose } from '../src/animation/recorded.ts';
+import { Place } from '../src/animation/tasks.ts';
 import { MODEL, SIDE } from '../src/replay/effects.ts';
 import type { EffectStream, Replay, Team } from '../src/replay/types.ts';
 import { statusUniforms } from '../src/viewer/bodyStatus.ts';
 import { createEffects } from '../src/viewer/effects.ts';
 import type { EffectModel } from '../src/viewer/effects.ts';
 import { loadFigure } from '../src/viewer/figureModel.ts';
+import { toSource } from '../src/viewer/heroModel.ts';
 import { EFFECT_MODEL } from '../src/viewer/lighting.ts';
 import type { Stage } from '../src/viewer/stage.ts';
+import { readClips } from './recipeCheck.ts';
 
 /** Effects of the demos that may draw nothing, each for something the viewer does not have. */
 const EMPTY = new Set([
@@ -97,7 +101,7 @@ async function player(replay: Replay, stream: EffectStream, leaveDuringAdd = fal
       wearer.model = { object: wearer.group, status: () => uniforms };
       return uniforms;
     },
-    update([x, y, z]: number[], tick: number, near = 500, team?: Team, budgetChecks = Infinity) {
+    update([x, y, z]: number[], tick: number, near = 500, team?: Team, budgetChecks = Infinity, advancing = false) {
       camera.position.set(x - near * 0.8, z + near * 0.5, -y + near * 0.33);
       camera.lookAt(x, z + 40, -y);
       camera.updateMatrixWorld();
@@ -105,7 +109,7 @@ async function player(replay: Replay, stream: EffectStream, leaveDuringAdd = fal
       let checks = 0;
       performance.now = () => ++checks > budgetChecks ? 1000 : 0;
       try {
-        effects.update(tick, frustum.setFromProjectionMatrix(matrix.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse)), team);
+        effects.update(tick, frustum.setFromProjectionMatrix(matrix.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse)), team, advancing);
       } finally {
         performance.now = now;
       }
@@ -404,6 +408,44 @@ async function checkTomes(replay: Replay, stream: EffectStream) {
   }
 }
 
+async function checkDashOrigin(replay: Replay, stream: EffectStream, names: Record<string, string>) {
+  const start = replay.matchId === '149213230' ? 1440 : replay.matchId === '147726071' ? 54343 : 0;
+  if (!start) return;
+  const id = stream.effect.findIndex((kind, i) => stream.tick[i] === start && names[stream.ids[kind]] === 'generic/air_dash');
+  assert.ok(id >= 0);
+  const index = stream.heroes[stream.anchor[stream.first[id]]], hero = replay.heroes[index];
+  const library = await readClips(hero.heroId);
+  const read = recordedPose(library, hero, replay.topologies)!;
+  const play = await player(replay, only(stream, id));
+  const joint = new THREE.Object3D(), place = new Place(), bone = library.bones.indexOf('spine_2');
+  joint.name = 'spine_2';
+  const object = toSource(joint, 1);
+  const wearer = play.heroes[index], at = placeOf(replay, stream, id);
+  wearer.group.add(object);
+  wearer.model = { object, library };
+  const step = (tick: number, advancing = false) => {
+    place.read(read(tick / replay.ticksPerSample)!, library.parents, bone);
+    joint.position.fromArray(place.position);
+    joint.quaternion.fromArray(place.rotation);
+    play.update(at, tick, 500, undefined, Infinity, advancing);
+  };
+  step(start);
+  await settle(20);
+  for (const scale of [1, 1.6]) {
+    wearer.group.scale.setScalar(scale);
+    step(start - 1);
+    for (let tick = start; tick <= start + 16; tick++) step(tick, true);
+    const live = play.drawn().corners;
+    assert.ok(live.length);
+    step(start - 1);
+    step(start + 16);
+    const sought = play.drawn().corners;
+    assert.equal(sought.length, live.length);
+    assert.ok(sought.every((v, j) => Math.abs(v - live[j]) < 0.001), 'seeking into a dash keeps the launch pose of its trails');
+  }
+  play.effects.dispose();
+}
+
 async function checkLongSeeks(replay: Replay, stream: EffectStream, names: Record<string, string>) {
   const effects = replay.matchId === '149213230'
     ? [['generic/air_jump', 1248], ['generic/spirit_orb_ambient', 2045]] as const
@@ -514,6 +556,7 @@ export async function checkEffectsPlay(replay: Replay) {
     await checkDebris(replay, stream, names);
     await checkTomes(replay, stream);
     await checkCatchUp(replay, stream, names);
+    await checkDashOrigin(replay, stream, names);
     await checkLongSeeks(replay, stream, names);
     const all = new Map<number, number[]>();
     stream.effect.forEach((kind, i) => {

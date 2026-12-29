@@ -4,6 +4,7 @@ import * as THREE from 'three';
 
 import { SIDE } from '../src/replay/effects.ts';
 import type { EffectStream, Replay, Team } from '../src/replay/types.ts';
+import { statusUniforms } from '../src/viewer/bodyStatus.ts';
 import { createEffects } from '../src/viewer/effects.ts';
 import type { EffectModel } from '../src/viewer/effects.ts';
 import type { Stage } from '../src/viewer/stage.ts';
@@ -72,20 +73,27 @@ async function player(replay: Replay, stream: EffectStream, leaveDuringAdd = fal
   const nothing = (): EffectModel => ({ group: new THREE.Group(), model: null });
   const heroes = replay.heroes.map(nothing);
   for (const { group } of heroes) world.add(group);
-  const effects = createEffects({ ...replay, effects: stream }, {
+  const anchor = stream.anchor[stream.point.indexOf(0)];
+  const wearer = heroes[stream.heroes[anchor]] ?? nothing();
+  const effects = createEffects({ ...replay, shots: [], effects: stream }, {
     world, camera, fog: new THREE.Fog(0, 8000, 40000), renderer: { domElement: new EventTarget() },
     async addEffects(pass: Pass) {
       if (leaveDuringAdd) effects.dispose();
       passes.add(pass);
     },
     removeEffects(pass: Pass) { assert.ok(passes.delete(pass)); },
-  } as unknown as Stage, heroes, () => undefined, () => {});
+  } as unknown as Stage, heroes, handle => handle === stream.anchors[anchor] ? wearer : undefined, () => {});
   await effects.prepared;
   assert.equal(passes.size, leaveDuringAdd ? 0 : 1, 'only a live view keeps a particle pass');
   const [pass] = passes;
   const frustum = new THREE.Frustum(), matrix = new THREE.Matrix4();
   return {
     effects, heroes, passes,
+    wearStatus() {
+      const uniforms = statusUniforms();
+      wearer.model = { object: wearer.group, status: () => uniforms };
+      return uniforms;
+    },
     update([x, y, z]: number[], tick: number, near = 500, team?: Team) {
       camera.position.set(x - near * 0.8, z + near * 0.5, -y + near * 0.33);
       camera.lookAt(x, z + 40, -y);
@@ -138,9 +146,8 @@ async function checkMissingGroup(replay: Replay, stream: EffectStream) {
     if (message === 'Skipping particle group generic:' || message === 'Skipping weapon particles:') warnings++;
     else warn(message, ...args);
   };
-  const isolated = { ...replay, shots: [] };
   try {
-    const play = await player(isolated, pair);
+    const play = await player(replay, pair);
     assert.equal(warnings, 2);
     for (const tick of [9, 13, 16, 13]) {
       play.update([0, 0, 0], tick);
@@ -152,7 +159,7 @@ async function checkMissingGroup(replay: Replay, stream: EffectStream) {
     globalThis.fetch = fetch;
     console.warn = warn;
   }
-  await player(isolated, pair, true);
+  await player(replay, pair, true);
 }
 
 /** Until what the effects asked for has arrived; large models take longer. */
@@ -206,7 +213,6 @@ async function checkJumps(replay: Replay, stream: EffectStream) {
 }
 
 async function checkPickupSides(replay: Replay, stream: EffectStream, names: Record<string, string>) {
-  const isolated = { ...replay, shots: [] };
   const tested = new Set<string>();
   for (const [i, kind] of stream.effect.entries()) {
     const name = names[stream.ids[kind]];
@@ -217,7 +223,7 @@ async function checkPickupSides(replay: Replay, stream: EffectStream, names: Rec
     if (side < 0) continue;
     const owner = one.place[side * 3];
     const team = name.endsWith('_enemy') ? 1 - owner : owner;
-    const play = await player(isolated, one);
+    const play = await player(replay, one);
     const at = placeOf(replay, stream, i), tick = stream.tick[i] + 8;
     const count = (t: number, side: Team) => {
       play.update(at, t, 500, side);
@@ -238,9 +244,14 @@ async function checkPickupSides(replay: Replay, stream: EffectStream, names: Rec
 
 /** Every effect of the demo has to draw something, for the viewer draws nothing of its own in its place. */
 export async function checkEffectsPlay(replay: Replay) {
-  const { fetch: realFetch, createImageBitmap: realBitmap } = globalThis;
+  const { fetch: realFetch, createImageBitmap: realBitmap, OffscreenCanvas: realCanvas } = globalThis;
   globalThis.fetch = async (url) => new Response(String(url).endsWith('.webp') ? '' : new Uint8Array(readFileSync(`public/${String(url).split('?')[0]}`)));
   globalThis.createImageBitmap = (async () => ({ width: 1, height: 1, close() {} })) as unknown as typeof createImageBitmap;
+  globalThis.OffscreenCanvas = class {
+    getContext() {
+      return { drawImage() {}, getImageData: () => ({ data: new Uint8ClampedArray(4) }) };
+    }
+  } as unknown as typeof OffscreenCanvas;
   try {
     const stream = replay.effects!;
     await checkMissingGroup(replay, stream);
@@ -260,21 +271,36 @@ export async function checkEffectsPlay(replay: Replay) {
       const left: typeof waiting = [];
       for (const kind of waiting) {
         const i = kind[1][Math.floor(share * kind[1].length)];
-        // Alone, so that nothing beside it counts for it.
-        const play = await player(replay, only(stream, i));
+        const one = only(stream, i), name = names[one.ids[0]];
         const at = placeOf(replay, stream, i), start = stream.tick[i];
+        const side = one.point.indexOf(SIDE) * 3;
+        const team = side < 0 ? undefined : one.place[side + 1] ? 1 - one.place[side] : one.place[side];
+        if (name === 'weapon_fx/ratking/ratking_tracer' && one.stop[0] === start) {
+          // Point-blank shots end before the tracer fades in. Also test a flight that lasts long enough.
+          const instant = await player(replay, one);
+          instant.update(at, start + 8, near);
+          await settle(20);
+          instant.update(at, start + 8, near);
+          assert.equal(instant.drawn().quads, 0);
+          instant.effects.dispose();
+          one.stop[0] += 16;
+        }
+        const play = await player(replay, one);
+        const status = play.wearStatus();
         let seen = false;
         for (const later of TICKS) {
           // Textures are asked for by the first update that needs them.
-          play.update(at, start + later, near);
+          play.update(at, start + later, near, team);
           await settle(wait);
-          play.update(at, start + later, near);
+          play.update(at, start + later, near, team);
           const { quads, models, lights } = play.drawn();
           if (lights) lit++;
-          if (seen = quads + models > 0) break;
+          const worn = status.statusSize.value.x > 0;
+          seen = name === 'npc/unstable_rift/unstable_rift_trooper' ? worn && quads > 0 : worn || quads + models > 0;
+          if (seen) break;
         }
         play.effects.dispose();
-        if (!seen && !EMPTY.has(names[stream.ids[kind[0]]])) left.push(kind);
+        if (!seen && !EMPTY.has(name)) left.push(kind);
       }
       waiting = left;
     }
@@ -284,5 +310,6 @@ export async function checkEffectsPlay(replay: Replay) {
   } finally {
     globalThis.fetch = realFetch;
     globalThis.createImageBitmap = realBitmap;
+    globalThis.OffscreenCanvas = realCanvas;
   }
 }

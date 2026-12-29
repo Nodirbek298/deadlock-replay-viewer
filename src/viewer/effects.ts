@@ -858,7 +858,7 @@ export function createEffects(replay: Replay & { effects: EffectStream }, stage:
           const anchor = item.bindings.find(({ point }) => point === 0)?.anchor ?? -1;
           const wear = anchor < 0 ? undefined : posedOf(anchor).source?.model?.status;
           if (wear) statuses.show(wear, kind.status, item.root, id, tick / tickRate);
-          continue;
+          if (!item.root.children.length) continue;
         }
         item.root.part = done ? part : 1;
         visible.push(item.root);

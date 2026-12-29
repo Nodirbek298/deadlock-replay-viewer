@@ -9,7 +9,7 @@ import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { mergeVertices } from 'three/addons/utils/BufferGeometryUtils.js';
 import { updateOrbit } from '../src/viewer/frames.ts';
 import { avoidWalls, clearDistance, createShoulderView, distanceAt, heroCamera, heroSolid, holeDepth, openness, placeCamera, shoulderView, solidity, standing } from '../src/viewer/shoulderCamera.ts';
-import { createSolid, createWalls, orbitClearance } from '../src/viewer/walls.ts';
+import { createSolid, createWalls, footGround, orbitClearance } from '../src/viewer/walls.ts';
 import { DUCKED, ON_GROUND, SLIDE } from '../src/replay/types.ts';
 import { replayFixture } from './replayFixture.ts';
 
@@ -94,6 +94,22 @@ export async function checkShoulder() {
   const floor = new THREE.Mesh(new THREE.PlaneGeometry(200, 200), new THREE.MeshBasicMaterial());
   floor.rotation.x = -Math.PI / 2;
   const ground = createWalls(floor);
+  const ramp = createWalls(new THREE.Mesh(new THREE.PlaneGeometry(200, 200).rotateX(-Math.PI / 2).rotateZ(Math.atan(0.5))));
+  const model = new THREE.Group().rotateY(Math.PI / 2);
+  for (const scale of [40, 64]) {
+    model.scale.setScalar(scale);
+    const rise = footGround(model, ramp);
+    assert.ok(Math.abs(rise(0, 0.4) - 0.2) < 1e-6, 'slope follows the rotated model at both orbit scales');
+    assert.equal(rise(0, -0.4), 0, 'a drop does not drag the foot down');
+  }
+  const ledge = createWalls(new THREE.Mesh(new THREE.PlaneGeometry(100, 100).rotateX(-Math.PI / 2).translate(55, 10, 0)));
+  const step = footGround(model, ledge);
+  assert.ok(step(0, 0.1) > 0 && step(0, 0.1) < step(0, 0.3), 'a step lifts the foot gradually');
+  const beside = createWalls(new THREE.Mesh(new THREE.PlaneGeometry(100, 100).rotateX(-Math.PI / 2).translate(61, 20, 0)));
+  assert.ok(footGround(model, beside)(0, 0.1) <= 0.02, 'a ledge beside the boot cannot raise it a full step');
+  model.position.y = -22;
+  assert.equal(footGround(model, ledge)(0, 0.3), 0, 'ignore overhead geometry');
+
   const feet = new THREE.Vector3(0, 180, 0);
   assert.equal(orbitClearance(null, feet, 100), 0);
   assert.equal(orbitClearance(ground, feet, 0), 0);

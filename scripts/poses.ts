@@ -693,6 +693,23 @@ export async function checkSeeks(replay: Replay) {
       if (hero.heroId === 8) foot('mcginnisbody_6', 6587, 22270);
       if (hero.heroId === 20) foot('ivyivy_3', 270, 13514);
     }
+    if (replay.matchId === '149213230' && hero.heroId === 10 || replay.matchId === '147726071' && hero.heroId === 80) {
+      const [tick, grade] = hero.heroId === 10 ? [2195, -0.45] : [11424, 0.35];
+      const toe = scene.getObjectByName('ball_L')!;
+      const point = (bone: THREE.Object3D) => bone.getWorldPosition(new THREE.Vector3());
+      seek(tick);
+      const wrist = point(hand!), flat = point(toe);
+      const climb = () => {
+        timeline.update(tick);
+        animate(timeline.pose, 1, (_, z) => Math.max(0, grade * z));
+        return point(toe);
+      };
+      const raised = climb();
+      assert.ok(raised.y > flat.y + 0.2 && raised.y >= grade * raised.z, 'toe clears the uphill surface');
+      assert.ok(point(hand!).distanceTo(wrist) < 0.0001, 'foot placement leaves the weapon hand in place');
+      seek(tick + 64);
+      assert.ok(climb().distanceTo(raised) < 0.0001, 'the same uphill step on rewind');
+    }
     const muzzle = weaponMuzzle(scene, hero.heroId);
     if (hand && muzzle?.name.startsWith('muzzle')) {
       const shots = replay.shots.filter((shot) => shot.hero === index);

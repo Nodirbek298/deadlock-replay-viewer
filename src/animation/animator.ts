@@ -9,6 +9,7 @@ import type { ClipLibrary } from './library.ts';
 import { createLocomotion, grounded } from './locomotion.ts';
 import { bindRig, recordedPose } from './recorded.ts';
 import { footPlacement, taskRunner } from './tasks.ts';
+import type { FootHeight } from './tasks.ts';
 import { createZiplineGrip } from './zipline.ts';
 
 /** Keeps a gun that is posed with its grip in the hand, where one clip fades into another that holds it elsewhere. */
@@ -97,7 +98,7 @@ export function heroAnimator(
     }
   };
 
-  return (pose: HeroPose, size = 1) => {
+  return (pose: HeroPose, size = 1, ground?: FootHeight) => {
     model.position.set(0, 0, 0);
     const native = recorded?.(pose.sample);
     ride?.restore();
@@ -126,7 +127,7 @@ export function heroAnimator(
         rig!.read(moved!);
         mixed = false;
       }
-      if (grounded(hero.moves[Math.floor(pose.sample)])) plant?.(native);
+      if (grounded(hero.moves[Math.floor(pose.sample)])) plant?.(native, ground);
       rig!.write(native);
     }
     if (riding) ride?.apply(riding, size, native ? 0 : riding);

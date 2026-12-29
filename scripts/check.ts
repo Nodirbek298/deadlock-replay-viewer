@@ -580,6 +580,10 @@ for (const tick of [0, 1, 2, 0]) {
   contact({ sample: tick, sinceDeath: Infinity });
   assert.equal(shadow.visible, tick === 0, 'only grounded feet cast contact shadows');
 }
+contact({ sample: 0, sinceDeath: Infinity }, (_, z) => z / 2);
+assert.ok(shadow.position.y > 0.07 && shadow.rotation.x < 0, 'the contact follows an uphill toe');
+contact({ sample: 0, sinceDeath: Infinity });
+assert.equal(shadow.rotation.x, 0, 'the slope is forgotten on rewind');
 contact({ sample: 0, sinceDeath: 0.2 });
 assert.equal(shadow.visible, false, 'a falling rig cannot rotate the contact plane');
 heel.position.y = toe.position.y = 0.6;

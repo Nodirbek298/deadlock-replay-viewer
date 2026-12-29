@@ -2443,7 +2443,7 @@ body[data-map] #hud :is(button, .ability, .item, .timers, .incoming, .boost, .so
   rotate: 5deg;
 }
 
-.readouts b, .souls, .level {
+.readouts b, .souls {
   -webkit-text-stroke: calc(6 * var(--p)) var(--ink);
   paint-order: stroke fill;
 }
@@ -2457,7 +2457,7 @@ body[data-map] #hud :is(button, .ability, .item, .timers, .incoming, .boost, .so
   display: flex;
   align-items: center;
   gap: calc(8 * var(--p));
-  margin: 0 0 calc(6 * var(--p)) calc(-7 * var(--p));
+  margin: 0 0 calc(6 * var(--p)) calc(-5 * var(--p));
 }
 
 .level {
@@ -2467,9 +2467,9 @@ body[data-map] #hud :is(button, .ability, .item, .timers, .incoming, .boost, .so
   place-items: center;
   width: calc(60 * var(--p));
   aspect-ratio: 1;
-  padding: calc(6 * var(--p)) 0 0 calc(5 * var(--p));
-  font-size: calc(28 * var(--p));
-  font-weight: 700;
+  padding: calc(9 * var(--p)) 0 0 calc(5 * var(--p));
+  font: 700 calc(28 * var(--p)) / 1 'Retail Text Demo', 'Noto Sans', 'Radiance', var(--text-font);
+  text-shadow: 0 0 calc(5 * var(--p)) var(--ink), 0 0 calc(5 * var(--p)) var(--ink);
 }
 
 .level::before, .level::after {
@@ -2493,6 +2493,7 @@ body[data-map] #hud :is(button, .ability, .item, .timers, .incoming, .boost, .so
   align-items: center;
   font-size: calc(32 * var(--p));
   font-weight: 700;
+  filter: drop-shadow(0 0 calc(1.5 * var(--p)) var(--ink)) drop-shadow(0 0 var(--p) var(--ink));
   pointer-events: auto;
 }
 
@@ -2704,13 +2705,12 @@ body[data-map] #hud :is(button, .ability, .item, .timers, .incoming, .boost, .so
   margin-right: calc(3 * var(--p));
   background: var(--team);
   mask: url('/game/icons/hud/soul.webp') center / contain no-repeat;
-  filter: drop-shadow(0 0 2px var(--ink));
 }
 
 .souls::after {
   content: 'SOULS';
   align-self: flex-end;
-  margin: 0 0 calc(7 * var(--p)) calc(8 * var(--p));
+  margin: 0 0 calc(3 * var(--p)) calc(6 * var(--p));
   font-size: calc(14 * var(--p));
   -webkit-text-stroke: 0;
   color: var(--shardlight);
@@ -3238,7 +3238,7 @@ body:has(.ammo.reloading:not([hidden])) #crosshair {
   display: flex;
   align-items: center;
   gap: calc(5 * var(--p));
-  font: 700 calc(28 * var(--p)) / 1 var(--text-font);
+  font: 700 calc(28 * var(--p)) / 1 'Radiance', var(--text-font);
   color: #69e799;
 }
 

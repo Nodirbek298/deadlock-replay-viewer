@@ -288,6 +288,18 @@ export function createDamageOverlay(replay: Replay, ctx: CanvasRenderingContext2
   const frame = watchSize(ctx.canvas);
   const orbHits = replay.orbHits ?? [];
   const troopers = new Map<UnitHit, Unit | undefined>();
+  const isTrooper = ({ target }: UnitHit) => !target || target.kind === 'Trooper';
+  const labels: { left: number; right: number; top: number; bottom: number }[] = [];
+  // Assign rapid hits once so older numbers never swap columns as others fade.
+  const columns = new Uint8Array(numbers.length);
+  const previous = new Map<string, number>();
+  for (const [i, hit] of numbers.entries()) {
+    if (!('handle' in hit) || !isTrooper(hit) || hit.type || hit.emphasized) continue;
+    const key = hit.attacker + ':' + hit.handle;
+    const last = previous.get(key);
+    if (last !== undefined && hit.tick - numbers[last].tick < replay.tickRate * 0.2) columns[i] = 1 - columns[last];
+    previous.set(key, i);
+  }
   const aims = new Map<UnitHit, THREE.Vector3>();
   const sight = new THREE.Ray();
   const box = new THREE.Box3();
@@ -321,8 +333,6 @@ export function createDamageOverlay(replay: Replay, ctx: CanvasRenderingContext2
     const distance = offset.subVectors(world.localToWorld(offset.copy(screen)), camera.position).length();
     return 600 * camera.projectionMatrix.elements[5] * plateScale(distance) / Math.max(1, distance);
   }
-
-  const isTrooper = ({ target }: UnitHit) => !target || target.kind === 'Trooper';
 
   /** Moves `screen` to where a struck unit stands, or was last seen. False if that is not known. */
   function unitPoint(hit: UnitHit, tick: number) {
@@ -385,18 +395,31 @@ export function createDamageOverlay(replay: Replay, ctx: CanvasRenderingContext2
   }
 
   /** Draws a number that pops up at `screen`, rises, drifts and fades. */
-  function popup(value: string, style: NumberStyle, age: number, path: number, scale: number, big = false, icon?: HTMLImageElement) {
+  function popup(value: string, style: NumberStyle, age: number, path: number, scale: number, big = false, icon?: HTMLImageElement, trooper = false) {
     const fade = 1 - clamp((age / (big ? 1.2 : 1) - 0.35) / 0.4, 0, 1);
     if (!fade) return;
     const t = age / 2;
     const unit = pixel * scale;
-    const x = screen.x + unit * (style.x + (big ? 0 : lerp(DRIFTS[path % 5][0], DRIFTS[path % 5][1], t)));
-    const y = screen.y + unit * (style.y - (big ? 0 : 80 * t));
+    let x = screen.x + unit * (style.x + (big ? 0 : lerp(DRIFTS[path % 5][0], DRIFTS[path % 5][1], t)));
+    let y = screen.y + unit * (style.y - (big ? 0 : 80 * t));
     const grown = big ? age < 0.2 ? lerp(1, 1.7, age / 0.2) : lerp(1.7, 1.5, Math.min(1, (age - 0.2) / 0.2))
       : t < 0.1 ? lerp(1, 1.5, t / 0.1) : lerp(1.5, 1, Math.min(1, t / 0.1 - 1));
     const turned = Math.min(1, age / 0.3);
     const channel = (i: number) => Math.min(255, Math.round((big ? 2 : 1) * lerp(style.from[i], style.to[i], turned)));
     const size = (style.size ?? 14) * (style.scale ?? 1) * unit * grown * (big ? 1.5 : 1);
+    if (trooper && !big) {
+      const shift = columns[path] * 42 * unit;
+      x += x + shift + size > width ? -shift : shift;
+      setFont(style.weight ?? 400);
+      const half = Math.max(size, widthOf(value, size)) / 2 + 1;
+      const left = x - half, right = x + half;
+      let clash;
+      while ((clash = labels.find(box => left < box.right && right > box.left &&
+        y - size / 2 < box.bottom && y + size / 2 > box.top))) {
+        y = clash.top - size / 2 - 1;
+      }
+      labels.push({ left, right, top: y - size / 2, bottom: y + size / 2 });
+    }
     text(value, x, y, size, style.weight ?? 400, `rgb(${channel(0)} ${channel(1)} ${channel(2)})`, fade);
     if (icon?.naturalWidth) ctx.drawImage(icon, x + widthOf(value, size) / 2 + 3, y - size * 0.7, size * 1.4, size * 1.4);
   }
@@ -481,6 +504,7 @@ export function createDamageOverlay(replay: Replay, ctx: CanvasRenderingContext2
     }
 
     if (followed >= 0) {
+      labels.length = 0;
       for (let i = firstAtOrAfter(numbers, tick, false) - 1; i >= 0; i--) {
         const hit = numbers[i];
         const age = (tick - hit.tick) / replay.tickRate;
@@ -502,7 +526,7 @@ export function createDamageOverlay(replay: Replay, ctx: CanvasRenderingContext2
           scale = heroScale();
         }
         if (project()) popup(String(Math.round(hit.damage)), styleOf(hit), age, i, scale,
-          hit.emphasized || (!!full && hit.damage >= full / 4), icon);
+          hit.emphasized || (!!full && hit.damage >= full / 4), icon, 'handle' in hit && isTrooper(hit));
       }
 
       shown.clear();

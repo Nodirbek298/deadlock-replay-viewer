@@ -161,6 +161,8 @@ export function prepareSlide(model: THREE.Object3D, slide: THREE.AnimationClip) 
   model.traverse((bone) => {
     if (bone instanceof THREE.Bone && roots.test(bone.name)) hanging.set(bone, new THREE.Vector3());
   });
+  const soles = new Map<string, number[]>();
+  const vertex = new THREE.Vector3();
   let lowest = 0;
   model.traverse((mesh) => {
     if (!(mesh instanceof THREE.SkinnedMesh)) return;
@@ -178,6 +180,12 @@ export function prepareSlide(model: THREE.Object3D, slide: THREE.AnimationClip) 
       mesh.getVertexPosition(i, point);
       if (tip && point.y < tip.y) tip.copy(point);
       if (legs[index]) lowest = Math.min(lowest, point.y);
+      const name = mesh.skeleton.bones[index].name;
+      if (/^(ankle|ball)_[LR]$/.test(name)) {
+        const sole = soles.get(name) ?? soles.set(name, []).get(name)!;
+        vertex.fromBufferAttribute(mesh.geometry.attributes.position, i).applyMatrix4(mesh.bindMatrix).applyMatrix4(mesh.skeleton.boneInverses[index]);
+        sole.push(vertex.x, vertex.y, vertex.z);
+      }
     }
   });
   const lift = THREE.MathUtils.clamp(-lowest - 0.01, 0, 0.12);
@@ -198,7 +206,7 @@ export function prepareSlide(model: THREE.Object3D, slide: THREE.AnimationClip) 
     tracks = tracks.filter((track) => track.name !== name).concat(new THREE.QuaternionKeyframeTrack(name, [0], rotation.toArray()));
   }
   mixer.stopAllAction();
-  return { clip: new THREE.AnimationClip(slide.name, slide.duration, tracks), lift };
+  return { clip: new THREE.AnimationClip(slide.name, slide.duration, tracks), lift, soles };
 }
 
 export function add(action: THREE.AnimationAction | undefined, weight: number, seconds: number, loop = true) {

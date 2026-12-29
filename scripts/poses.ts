@@ -678,6 +678,21 @@ export async function checkSeeks(replay: Replay) {
       });
       count++;
     };
+    const foot = (name: string, vertex: number, tick: number) => {
+      const boot = scene.getObjectByName(name);
+      assert.ok(boot instanceof THREE.SkinnedMesh);
+      check(tick);
+      const point = boot.localToWorld(boot.getVertexPosition(vertex, new THREE.Vector3()));
+      assert.ok(point.y >= -0.03, `tick ${tick} boot below the ground at ${point.y}`);
+    };
+    if (replay.matchId === '149213230') {
+      if (hero.heroId === 1) foot('infernoinferno_1', 507, 40211);
+      if (hero.heroId === 25) foot('wardenbody', 267, 8344);
+    }
+    if (replay.matchId === '147726071') {
+      if (hero.heroId === 8) foot('mcginnisbody_6', 6587, 22270);
+      if (hero.heroId === 20) foot('ivyivy_3', 270, 13514);
+    }
     const muzzle = weaponMuzzle(scene, hero.heroId);
     if (hand && muzzle?.name.startsWith('muzzle')) {
       const shots = replay.shots.filter((shot) => shot.hero === index);

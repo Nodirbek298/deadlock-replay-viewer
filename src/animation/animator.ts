@@ -6,9 +6,9 @@ import { actionTasks } from './actions.ts';
 import { prepareClip, prepareSlide } from './clips.ts';
 import { createPose } from './library.ts';
 import type { ClipLibrary } from './library.ts';
-import { createLocomotion } from './locomotion.ts';
+import { createLocomotion, grounded } from './locomotion.ts';
 import { bindRig, recordedPose } from './recorded.ts';
-import { taskRunner } from './tasks.ts';
+import { footPlacement, taskRunner } from './tasks.ts';
 import { createZiplineGrip } from './zipline.ts';
 
 /** Keeps a gun that is posed with its grip in the hand, where one clip fades into another that holds it elsewhere. */
@@ -66,9 +66,10 @@ export function heroAnimator(
 ) {
   const mixer = new THREE.AnimationMixer(model);
   let lift = 0;
+  let soles: Map<string, number[]> | undefined;
   const actions = new Map(clips.map((source) => {
     let clip = prepareClip(source);
-    if (clip.name === 'slide') ({ clip, lift } = prepareSlide(model, clip));
+    if (clip.name === 'slide') ({ clip, lift, soles } = prepareSlide(model, clip));
     return [clip.name, mixer.clipAction(clip)];
   }));
   const zipline = actions.get('zipline');
@@ -86,6 +87,7 @@ export function heroAnimator(
   const act = library && actionTasks(library, hero, sampleSeconds);
   const run = library && taskRunner(library, moved!);
   const recorded = library && recordedPose(library, hero, topologies);
+  const plant = recorded && soles && footPlacement(library!, soles);
   if (rig) rig.read(moved!);
   let mixed = false;
   const clear = () => {
@@ -124,6 +126,7 @@ export function heroAnimator(
         rig!.read(moved!);
         mixed = false;
       }
+      if (grounded(hero.moves[Math.floor(pose.sample)])) plant?.(native);
       rig!.write(native);
     }
     if (riding) ride?.apply(riding, size, native ? 0 : riding);

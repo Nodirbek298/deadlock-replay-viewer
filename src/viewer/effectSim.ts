@@ -2393,6 +2393,7 @@ interface Root {
   world: EffectWorld;
   /** By control point. */
   bodies: (Body | undefined)[];
+  models?: (string | undefined)[];
   /** Systems of the effect that have control points of their own. */
   owners?: System[];
 }

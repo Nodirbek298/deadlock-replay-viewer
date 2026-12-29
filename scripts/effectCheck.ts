@@ -3,7 +3,7 @@ import { readdirSync, readFileSync } from 'node:fs';
 import { gunzipSync } from 'node:zlib';
 import * as THREE from 'three';
 
-import { effectRecorder, flightAt, ORPHANED, SETUP, SHOWN, SLIDING, UNIT_BEAMS, WALKER_BEAM, WALLED } from '../src/replay/effects.ts';
+import { effectRecorder, flightAt, MODEL, ORPHANED, SETUP, SHOWN, SLIDING, UNIT_BEAMS, WALKER_BEAM, WALLED } from '../src/replay/effects.ts';
 import { abilityId } from '../src/replay/ability.ts';
 import modifierParticles from '../src/replay/modifierParticles.json' with { type: 'json' };
 import type { Replay } from '../src/replay/types.ts';
@@ -103,6 +103,17 @@ function checkRecorder() {
   beside.record({ index: 1, createParticle: { particleNameIndex: 87n, entityHandle: 0xffffff } } as Packet, 1);
   beside.record({ index: 1, updateParticleEnt: { controlPoint: 0, entityHandle: 101, attachment: 0, offsetPosition: { x: 0, y: 45, z: 15 } } } as Packet, 1);
   assert.deepEqual([...beside.finish().place].map(Math.round), [-45, 0, 15], 'an offset turns with the entity it is from');
+
+  const pickup = effectRecorder(() => [0, 0, 0, 0, 0], () => true, () => 0, () => true);
+  pickup.record({ index: 2, createParticle: { particleNameIndex: 88n, entityHandle: 101 } } as Packet, 1);
+  const select = (tick: number, modelName: string) => pickup.record({ index: 2, setControlPointModel: { controlPoint: 2, modelName } } as Packet, tick);
+  select(1, 'models/props_gameplay/powerup_tomes/powerup_health_tome.vmdl');
+  select(2, 'models/null.vmdl');
+  select(3, 'models/props_gameplay/powerup_tomes/powerup_unknown_tome.vmdl');
+  const changes = pickup.finish();
+  assert.deepEqual([...changes.point], [0, MODEL + 2, MODEL + 2], 'a model can be set and cleared independently of the anchor');
+  assert.equal(changes.models[changes.attachment[1] - 1], 'tome_health');
+  assert.equal(changes.attachment[2], 0);
 
   const tornado = effectRecorder(() => [0, 0, 0, 0, 0], () => true, () => 0, () => true);
   tornado.hold('modifier 1', 'cast', BigInt(Object.values(modifierParticles.attached).find((id) => index.effects[BigInt(id).toString(36)] === 'abilities/mirage/mirage_tornado')!), 1, 5);

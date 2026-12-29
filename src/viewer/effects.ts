@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 
-import { flightAt, ORPHANED, SETUP, SHOWN, SIDE, SLIDING, UNMET, WALLED } from '../replay/effects.ts';
+import { flightAt, MODEL, ORPHANED, SETUP, SHOWN, SIDE, SLIDING, UNMET, WALLED } from '../replay/effects.ts';
 import { placeFigure, sampleHero, sampleUnit } from '../replay/sample.ts';
 import type { HeroState, UnitState } from '../replay/sample.ts';
 import { lastAtOrBefore } from '../replay/timeline.ts';
@@ -12,7 +12,7 @@ import { bulletEffects, createBullets } from './bullets.ts';
 import type { Trace, Weapons } from './bullets.ts';
 import { createEffectDraw } from './effectDraw.ts';
 import type { Material, Sheet } from './effectDraw.ts';
-import { axesOf, compileEffect, drawDistance, duration, rotate, STEP, System, systemsOf, tail } from './effectSim.ts';
+import { axesOf, compileEffect, drawDistance, duration, POINTS, rotate, STEP, System, systemsOf, tail } from './effectSim.ts';
 import type { Body, CompiledSystem, SystemData } from './effectSim.ts';
 import type { Stage } from './stage.ts';
 import { bytesOf, loadTexture } from './textures.ts';
@@ -561,6 +561,10 @@ export function createEffects(replay: Replay & { effects: EffectStream }, stage:
 
   function bind(playing: Playing, row: number) {
     const point = stream.point[row];
+    if (point >= MODEL && point < MODEL + POINTS) {
+      (playing.root.root.models ??= [])[point - MODEL] = stream.models[stream.attachment[row] - 1];
+      return;
+    }
     if (point === SLIDING) {
       playing.slides = stream.anchor[row];
       return;

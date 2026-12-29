@@ -2,11 +2,12 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import * as THREE from 'three';
 
-import { SIDE } from '../src/replay/effects.ts';
+import { MODEL, SIDE } from '../src/replay/effects.ts';
 import type { EffectStream, Replay, Team } from '../src/replay/types.ts';
 import { statusUniforms } from '../src/viewer/bodyStatus.ts';
 import { createEffects } from '../src/viewer/effects.ts';
 import type { EffectModel } from '../src/viewer/effects.ts';
+import { loadFigure } from '../src/viewer/figureModel.ts';
 import type { Stage } from '../src/viewer/stage.ts';
 
 /** Effects of the demos that may draw nothing, each for something the viewer does not have. */
@@ -88,7 +89,7 @@ async function player(replay: Replay, stream: EffectStream, leaveDuringAdd = fal
   const [pass] = passes;
   const frustum = new THREE.Frustum(), matrix = new THREE.Matrix4();
   return {
-    effects, heroes, passes,
+    effects, heroes, passes, world,
     wearStatus() {
       const uniforms = statusUniforms();
       wearer.model = { object: wearer.group, status: () => uniforms };
@@ -245,6 +246,42 @@ async function checkPickupSides(replay: Replay, stream: EffectStream, names: Rec
   if (replay.matchId === '149213230' || replay.matchId === '147726071') assert.equal(tested.size, 6);
 }
 
+async function checkTomes(replay: Replay, stream: EffectStream) {
+  const tested = new Set<string>();
+  let pickups = 0;
+  for (const i of stream.effect.keys()) {
+    const row = stream.point.subarray(stream.first[i], stream.first[i + 1]).indexOf(MODEL + 2);
+    if (row < 0) continue;
+    const name = stream.models[stream.attachment[stream.first[i] + row] - 1];
+    if (!name) continue;
+    pickups++;
+    if (tested.has(name)) continue;
+    const play = await player(replay, only(stream, i));
+    const at = placeOf(replay, stream, i), tick = stream.tick[i];
+    const visible = (t: number) => {
+      play.update(at, t);
+      const seen: string[] = [];
+      play.world.traverseVisible(object => {
+        if (/^powerup_[a-z]+_tome$/.test(object.name)) seen.push(object.name);
+      });
+      return seen;
+    };
+    visible(tick + 32);
+    await loadFigure(name, 0);
+    const expected = ['powerup_' + name.slice(5) + '_tome'];
+    assert.deepEqual(visible(tick + 32), expected);
+    assert.deepEqual(visible(tick + 130), [], 'the tome disappears before the glow ends');
+    assert.deepEqual(visible(tick - 1), [], 'seeking back before the pickup hides the model');
+    assert.deepEqual(visible(tick + 32), expected, 'the right tome returns on rewind');
+    play.effects.dispose();
+    tested.add(name);
+  }
+  if (replay.matchId === '149213230' || replay.matchId === '147726071') {
+    assert.equal(tested.size, 10);
+    assert.equal(pickups, replay.matchId === '149213230' ? 46 : 218);
+  }
+}
+
 async function checkLongSeeks(replay: Replay, stream: EffectStream, names: Record<string, string>) {
   if (replay.matchId !== '147726071') return;
   const tick = 77264;
@@ -310,7 +347,10 @@ async function checkCatchUp(replay: Replay, stream: EffectStream, names: Record<
 /** Every effect of the demo has to draw something, for the viewer draws nothing of its own in its place. */
 export async function checkEffectsPlay(replay: Replay) {
   const { fetch: realFetch, createImageBitmap: realBitmap, OffscreenCanvas: realCanvas } = globalThis;
-  globalThis.fetch = async (url) => new Response(String(url).endsWith('.webp') ? '' : new Uint8Array(readFileSync(`public/${String(url).split('?')[0]}`)));
+  const { self } = globalThis;
+  Object.assign(globalThis, { self: globalThis });
+  globalThis.fetch = async (url) => String(url instanceof Request ? url.url : url).startsWith('blob:') ? realFetch(url)
+    : new Response(String(url).endsWith('.webp') ? '' : new Uint8Array(readFileSync(`public/${String(url).split('?')[0]}`)));
   globalThis.createImageBitmap = (async () => ({ width: 1, height: 1, close() {} })) as unknown as typeof createImageBitmap;
   globalThis.OffscreenCanvas = class {
     getContext() {
@@ -323,6 +363,7 @@ export async function checkEffectsPlay(replay: Replay) {
     await checkJumps(replay, stream);
     const { effects: names } = JSON.parse(readFileSync('public/game/fx/index.json', 'utf8')) as { effects: Record<string, string> };
     await checkPickupSides(replay, stream, names);
+    await checkTomes(replay, stream);
     await checkCatchUp(replay, stream, names);
     await checkLongSeeks(replay, stream, names);
     const all = new Map<number, number[]>();
@@ -375,6 +416,7 @@ export async function checkEffectsPlay(replay: Replay) {
     assert(lit > 0, 'effects that light what is around them');
     console.log(`  ${all.size} kinds of effects played, lights seen ${lit} times`);
   } finally {
+    Object.assign(globalThis, { self });
     globalThis.fetch = realFetch;
     globalThis.createImageBitmap = realBitmap;
     globalThis.OffscreenCanvas = realCanvas;

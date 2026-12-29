@@ -2324,9 +2324,14 @@ export function compileEffect(library: Library, path: string, known = new Map<st
   if (!data) return;
   const z = new Compiler();
   z.model = data.render?.find((o) => o.class === 'RenderModels');
+  const fading = new Set<number>();
   const weigh = (o: Operator): Weigh | undefined => {
     const strength = z.num(o.flOpStrength, 1);
-    const phase = o.nOpEndCapState === 'ENDCAP_ON' ? 1 : o.nOpEndCapState === 'ENDCAP_OFF' ? 0 : -1;
+    let phase = o.nOpEndCapState === 'ENDCAP_ON' ? 1 : o.nOpEndCapState === 'ENDCAP_OFF' ? 0 : -1;
+    // A later growth curve must not overwrite the fade from the size at collection.
+    if (o.class === 'LerpEndCapScalar' && phase !== 0 && strength.fixed === 1) fading.add(o.nFieldOutput ?? 3);
+    if (o.class === 'SetFloat' && phase < 0 && fading.has(o.nOutputField ?? 3) &&
+        (!o.nSetMethod || o.nSetMethod === 'SCALE_INITIAL_VALUE')) phase = 0;
     const { flOpStartFadeInTime: i0 = 0, flOpEndFadeInTime: i1 = 0, flOpStartFadeOutTime: o0 = 0, flOpEndFadeOutTime: o1 = 0 } = o;
     if (phase < 0 && strength.fixed === 1 && i1 <= 0 && o1 <= 0) return;
     return (s) => {

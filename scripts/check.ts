@@ -121,7 +121,9 @@ assert.deepEqual(map.children, [stone]);
 
 const lit = { uniforms: {} as Record<string, THREE.IUniform>, vertexShader: THREE.ShaderLib.standard.vertexShader, fragmentShader: THREE.ShaderLib.standard.fragmentShader };
 applyLight(lit);
-assert.ok(lit.uniforms.lightColor && lit.fragmentShader.includes('reflectedLight.indirectDiffuse ='), 'the baked light replaces the ambient light');
+assert.ok(lit.uniforms.lightColor && lit.fragmentShader.includes('reflectedLight.indirectDiffuse ='), 'surfaces receive baked light');
+assert.match(lit.fragmentShader, /#ifdef LIGHTMAP\s+if \(vLight\.x > 0\.0\)[^#]*smoothstep\([^;]*\)[^#]*reflectedLight\.indirectDiffuse/,
+  'only underlit surfaces with lightmap coordinates keep ambient fill');
 assert.ok(lit.uniforms.lightmap && lit.vertexShader.includes('vLight = _light;'), 'walls and streets take theirs from the lightmap');
 assert.notEqual(orbitCutaway(focus, new THREE.DataTexture()).cacheKey(), cutaway.cacheKey(), 'snowy streets need their own sampler layout');
 const beamMesh = surface('shrine_sapphire_light_beams');

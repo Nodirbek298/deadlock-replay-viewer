@@ -147,6 +147,7 @@ export function applyLight(shader: Pick<THREE.WebGLProgramParametersWithUniforms
       vec3 facing = normalize(normal * mat3(viewMatrix));
       vec3 outward = vec3(facing.x, -facing.z, facing.y);
       vec3 baked;
+      vec3 ambient = vec3(0.0);
       #ifdef LIGHTMAP
         if (vLight.x > 0.0) {
           float level = texture2D(lightmap, vLight).r;
@@ -160,6 +161,9 @@ export function applyLight(shader: Pick<THREE.WebGLProgramParametersWithUniforms
           // The last term sharpens the light of lamps, by how much of it comes from one side. packLightmap has the same sum.
           baked = light * max(0.0, (0.8862275 + 1.0233277 * along) * RECIPROCAL_PI
             + part * (0.08 + 0.6 * part) * 0.0788479 * (3.0 * straight * straight - 1.0));
+          // Some rooms have almost no baked light. Limit the fill so brighter surfaces stay brighter.
+          float dim = 1.0 - smoothstep(0.0, 0.075, max(baked.r, max(baked.g, baked.b)));
+          ambient = dim * min(0.25 * reflectedLight.indirectDiffuse, 0.04 * diffuseColor.rgb);
         } else
       #endif
       {
@@ -170,7 +174,7 @@ export function applyLight(shader: Pick<THREE.WebGLProgramParametersWithUniforms
         vec3 point = eye - vec3(toEye.x, -toEye.z, toEye.y) + vec3(flatly.x, -flatly.z, flatly.y) * 24.0;
         baked = lightOn(point, outward);
       }
-      reflectedLight.indirectDiffuse = diffuseColor.rgb * baked;
+      reflectedLight.indirectDiffuse = diffuseColor.rgb * baked + ambient;
       // The lamps are not in what the game's surfaces reflect, so only metal gets any of this.
       reflectedLight.indirectSpecular = baked * max(vec3(0.0), material.specularColorBlended - 0.04);
     }

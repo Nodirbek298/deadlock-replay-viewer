@@ -31,8 +31,15 @@ function eachEvent<T extends { tick: number }>(events: T[] | undefined, from: nu
   for (let i = firstAtOrAfter(events, from, false); i < events.length && events[i].tick <= to; i++) visit(events[i]);
 }
 
-export function replaySounds(replay: Replay, selected: number, from: number, tick: number, listener: Listener) {
-  const cues = new Map<Sound, Cue>();
+export function replaySounds(replay: Replay, selected: number, from: number, tick: number, listener: Listener,
+  loop?: Pick<Playback, 'loopStart' | 'loopEnd' | 'wraps'>): Map<Sound, Cue> {
+  let cues = new Map<Sound, Cue>();
+  if (loop?.wraps && loop.loopStart !== undefined && loop.loopEnd !== undefined) {
+    // The out point is exclusive. Even at high speed each cue competes only once per frame.
+    if (loop.wraps > 1 || tick >= from) tick = loop.loopEnd - 1;
+    else cues = replaySounds(replay, selected, from, loop.loopEnd - 1, listener);
+    from = loop.loopStart - 1;
+  }
   function add(sound: Sound, gain: number, rate: number, priority = 0, pan?: number) {
     if (!(gain > 0)) return;
     // Pellets, overlapping damage packets and fast playback share a single accent per frame.
@@ -209,24 +216,20 @@ export function createReplayAudio() {
 
   function update(player: Playback, selected: number, from: number, listener: Listener) {
     if (!volume || !context) return;
-    const { playing: running, tick, replay, loopStart } = player;
+    const { playing: running, tick, replay, wraps } = player;
     if (!running || context.state !== 'running' || document.hidden) {
       if (lastTick !== undefined) reset();
       return;
     }
-    if (tick === lastTick && selected === lastHero) return;
+    if (!wraps && tick === lastTick && selected === lastHero) return;
     if (lastTick !== undefined && (lastTick !== from || selected !== lastHero)) reset();
-    if (tick < from) {
-      if (loopStart === undefined) return reset();
-      // Keep rate limits across wraps, even when the selected loop is only a few ticks.
-      stopVoices();
-      from = loopStart - 1;
-    }
+    if (wraps) stopVoices();
+    else if (tick < from) return reset();
     lastTick = tick;
     lastHero = selected;
-    if (Math.floor(tick) <= Math.floor(from)) return;
+    if (!wraps && Math.floor(tick) <= Math.floor(from)) return;
     const now = context.currentTime;
-    for (const [sound, cue] of replaySounds(replay, selected, from, tick, listener)) {
+    for (const [sound, cue] of replaySounds(replay, selected, from, tick, listener, player)) {
       const gate = cue.spatial && sound !== 'nearby' && sound !== 'pulse' ? 'nearbyMove' : sound;
       const previous = next.get(gate);
       if (previous && now < previous.until && previous.priority >= cue.priority) continue;

@@ -664,7 +664,7 @@ export function createView(container: HTMLElement, stage: Stage, replay: Replay,
       });
       fightMaterial.opacity = 0.3 + 0.15 * Math.sin(seconds * 4);
 
-      effects?.update(tick, frustum, followed < 0 ? undefined : heroes[followed].hero.team);
+      effects?.update(tick, frustum, followed < 0 ? undefined : heroes[followed].hero.team, advancing);
       composer.render();
       labelRenderer.render(labels, camera);
       if (playing) adaptResolution(started);

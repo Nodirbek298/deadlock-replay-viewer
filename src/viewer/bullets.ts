@@ -391,6 +391,10 @@ export function createBullets(replay: Replay, weapons: Weapons, effects: Record<
   }
 
   return {
+    reset() {
+      live.clear();
+    },
+
     setTrace(next: Trace | null) {
       trace = next;
       live.clear();

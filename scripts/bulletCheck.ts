@@ -86,6 +86,20 @@ function checkSkipped(replay: Replay, table: Weapons) {
   };
   assert.deepEqual([flying('near'), flying('astray')], [0, 1], 'only a tracer that starts elsewhere shows far beside the way of its bullet');
 
+  const barrel = new THREE.Vector3(10, 0, 0);
+  const rounds = createBullets({ ...replay, hits: [] }, { 1: { ...table[1], tracer: 'near' } }, {}, systemOf,
+    { eye: [0, 0, 0], ground: () => undefined }, () => barrel);
+  const tracer = (tick: number) => {
+    const drawn: System[] = [];
+    rounds.update(tick, tick, 1, Infinity, () => true, drawn);
+    return drawn[0].points[0];
+  };
+  assert.ok(tracer(2) > 0);
+  barrel.x = -10;
+  assert.ok(tracer(3) > 0, 'continuous playback keeps the muzzle at the time of the shot');
+  rounds.reset();
+  assert.ok(tracer(3) < 0, 'seeking rebuilds the tracer from the selected pose');
+
   const holder = systemOf('holder')!, brief = systemOf('brief')!;
   assert.deepEqual([drawDistance(holder), drawDistance(brief)], [4000, 4000], 'an effect is drawn as far as what it is made of');
   assert.equal(brief.lone.length, 1, 'only control points are set without particles');

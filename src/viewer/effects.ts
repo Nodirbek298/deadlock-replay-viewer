@@ -149,6 +149,7 @@ interface Binding {
   /** Index into the stream's anchors, or -1 for a place in the world. */
   anchor: number;
   attachment: number;
+  model?: THREE.Object3D;
   /** A place in the world, or where the server had the attachment as seen from the anchor, turned with it. */
   offset: number[];
   turn: number[];
@@ -606,11 +607,17 @@ export function createEffects(replay: Replay & { effects: EffectStream }, stage:
     root.setPoint(3, 1, THREE.MathUtils.mapLinear(THREE.MathUtils.clamp(speed, 250, 700), 250, 700, 0.1, 1), 0, level);
   }
 
+  function attachedModel({ anchor, attachment }: Binding, kind: Kind) {
+    return anchor >= 0 && (attachment || kind.bodies) ? posedOf(anchor).source?.model?.object : undefined;
+  }
+
   /** Puts the control points where they were at a tick. */
   function aim(playing: Playing, tick: number) {
     if (playing.slides >= 0) course(playing.root, playing.slides, tick);
     const { root, bindings, kind, bodies } = playing;
-    for (const { point, anchor, attachment, offset, turn, beside, walled } of bindings) {
+    for (const binding of bindings) {
+      const { point, anchor, attachment, offset, turn, beside, walled } = binding;
+      binding.model = attachedModel(binding, kind);
       if (walled) {
         // Control point 0 comes first.
         const [x, y, z] = root.points;
@@ -797,8 +804,13 @@ export function createEffects(replay: Replay & { effects: EffectStream }, stage:
     },
 
     /** Call once models and camera are where they are drawn. */
-    update(tick: number, frustum: THREE.Frustum, team?: Team) {
+    update(tick: number, frustum: THREE.Frustum, team?: Team, advancing = false) {
       if (!ready || !draw || !textures || !statuses) return;
+      // Particles and tracers remember the attachments of the frame they started on.
+      if (!advancing && now !== tick) {
+        playing.clear();
+        bullets!.reset();
+      }
       frame++;
       now = tick;
       textures.trim();
@@ -826,7 +838,8 @@ export function createEffects(replay: Replay & { effects: EffectStream }, stage:
         if (tick >= ends[id]) continue;
         const kind = kinds[stream.effect[id]]!;
         let item = playing.get(id);
-        if (!item || item.next > step + 1) playing.set(id, item = start(id, kind));
+        const changed = !advancing && item?.bindings.some(binding => binding.model !== attachedModel(binding, kind));
+        if (!item || item.next > step + 1 || changed) playing.set(id, item = start(id, kind));
         item.used = frame;
         if (isHidden(item, team)) {
           item.current = false;

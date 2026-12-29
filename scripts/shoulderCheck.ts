@@ -9,7 +9,7 @@ import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { mergeVertices } from 'three/addons/utils/BufferGeometryUtils.js';
 import { updateOrbit } from '../src/viewer/frames.ts';
 import { avoidWalls, clearDistance, createShoulderView, distanceAt, heroCamera, heroSolid, holeDepth, openness, placeCamera, shoulderView, solidity, standing } from '../src/viewer/shoulderCamera.ts';
-import { createSolid, createWalls, footGround, orbitClearance } from '../src/viewer/walls.ts';
+import { createSolid, createWalls, footGround, orbitBlocked, orbitClearance } from '../src/viewer/walls.ts';
 import { DUCKED, ON_GROUND, SLIDE } from '../src/replay/types.ts';
 import { replayFixture } from './replayFixture.ts';
 
@@ -118,6 +118,19 @@ export async function checkShoulder() {
   for (const y of [119, 50, 1, 0, -2]) {
     assert.equal(orbitClearance(ground, feet.setY(y), 100), Math.max(0, y), 'keep the landing surface');
   }
+  const focus = new THREE.Vector3(0, 0, 250);
+  const paving = createWalls(new THREE.Mesh(new THREE.PlaneGeometry(200, 200).rotateX(-Math.PI / 2).translate(0, -35, 120)));
+  assert.equal(orbitBlocked(paving, null, eye, focus, 75), false, 'keep the street in an unobstructed orbit');
+  wall.position.set(0, 0, 200);
+  const barrier = createWalls(wall);
+  assert.equal(orbitBlocked(barrier, null, eye, focus, 75), true);
+  assert.equal(orbitBlocked(paving, barrier, eye, focus, 75), true, 'a passable prop can still hide the hero');
+  wall.position.set(0, -30, 200);
+  assert.equal(orbitBlocked(createWalls(wall), null, eye, focus, 75), true, 'the center clears a wall that hides the torso');
+  wall.position.set(0, 0, 240);
+  assert.equal(orbitBlocked(createWalls(wall), null, eye, focus, 75), false, 'leave the ground next to the hero intact');
+  assert.deepEqual(focus.toArray(), [0, 0, 250]);
+
   assert.equal(distance(0, 170), 150);
   assert.ok(Math.abs(distance(0, 150.1) - distance(0, 149.9) - 0.2) < 1e-4, 'continuous clearance at camera range');
   assert.equal(distance(0, 12), 0);

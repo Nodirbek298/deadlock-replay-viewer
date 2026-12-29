@@ -32,7 +32,7 @@ import { blowsTo, hurtFor, isLowHealth, recentLoss } from './vitals.ts';
 import { HURT_SECONDS, createIndicator, createPlate, createUnitPlates, easeAnchor, fitName, heroAnchor, hudRow, indicatorStep, ALWAYS_MARKED, plateOpacity, plateScale, sightHeld } from './plates.ts';
 import { MAX_PIXEL_RATIO, ORBIT_FOV, OVERVIEW, OVERVIEW_HAZE } from './stage.ts';
 import type { Stage } from './stage.ts';
-import { createSolid, orbitClearance } from './walls.ts';
+import { createSolid, orbitBlocked, orbitClearance } from './walls.ts';
 import type { createWalls } from './walls.ts';
 import type { HeroTrack, Replay, Team } from '../replay/types.ts';
 
@@ -542,7 +542,8 @@ export function createView(container: HTMLElement, stage: Stage, replay: Replay,
       // Keep orbit framing fixed when a wall passes between the camera and the subject.
       const distance = controls.getDistance();
       const tracking = !close && followed >= 0 && heroes[followed].group.visible;
-      const radius = tracking ? 120 * scale * (1 - THREE.MathUtils.smoothstep(distance, FOLLOW_DISTANCE, 2 * FOLLOW_DISTANCE)) : 0;
+      let radius = tracking ? 120 * scale * (1 - THREE.MathUtils.smoothstep(distance, FOLLOW_DISTANCE, 2 * FOLLOW_DISTANCE)) : 0;
+      if (radius > 0 && !orbitBlocked(wallDistance, stage.props, camera.position, controls.target, radius)) radius = 0;
       orbitFocus.set(distance, radius);
       orbitDrop.value = 0;
       if (radius > 0) {

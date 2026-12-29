@@ -106,6 +106,22 @@ export function checkHits() {
     assert.ok(Math.abs(x - early.x - (tick === 2 ? 20 : 80)) < 4, 'follow the struck trooper through death and rewind');
     if (tick >= 16) assert.ok(Math.abs(places.get('65')!.x - x) < 6, 'a killing blow belongs over the same trooper');
   }
+  const centered = createDamageOverlay({ ...replay, hits: [], unitHits: [{ ...strike, x: 0, type: 'spirit' }],
+    soulAwards: [{ ...pickup, x: 0 }] }, ctx, world, camera, () => '#fff');
+  for (const tick of [9, 1, 2, 9]) {
+    centered(tick, 0, 64);
+    if (tick === 1) assert.deepEqual(overlay, []);
+    else {
+      assert.ok(overlay.includes('hit') && places.has('63'));
+      if (tick === 9) assert.ok(places.has('28'));
+      for (const { x, y } of places.values()) {
+        assert.ok(Math.max(Math.abs(x - 400), Math.abs(y - 300)) >= 20, 'keep the marker clear of damage and souls');
+      }
+    }
+  }
+  centered(2, -1, 64);
+  assert.equal(places.get('63')!.y, 300, 'orbit has no crosshair to avoid');
+
   const rapid = createDamageOverlay({ ...battle, unitHits: [strike, { ...strike, tick: 4, damage: 21 }, { ...strike, tick: 6, damage: 22 }] },
     ctx, world, camera, () => '#fff');
   for (const tick of [9, 2, 9]) {

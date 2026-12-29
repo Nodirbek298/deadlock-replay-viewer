@@ -531,6 +531,11 @@ export function createDamageOverlay(replay: Replay, ctx: CanvasRenderingContext2
     ctx.strokeStyle = 'rgb(0 0 0 / 0.7)';
     labels.length = 0;
     if (reserved) labels.push(...reserved);
+    if (followed >= 0) {
+      // Reserve the full extent even between hits so the marker fading out never moves a number.
+      const x = width / 2, y = height / 2;
+      labels.push({ left: x - 16, right: x + 16, top: y - 16, bottom: y + 16 });
+    }
     const bursts = damageAt(tick, followed);
     let marker: Hit | UnitHit | OrbHit | Absorption | undefined;
     for (const { hits: [hit], marker: contact, anchor, amount, age } of bursts) {

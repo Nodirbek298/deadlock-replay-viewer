@@ -4,7 +4,7 @@ import { ADDITIVE, CACHE_READ, CACHE_WRITE, EMPTY_POSE, FOLLOW, RECIPE_STEP, SAM
 import type { PoseTasks } from '../replay/recipe.ts';
 import type { HeroTrack, RecipeTrack } from '../replay/types.ts';
 import type { BonePose, ClipLibrary } from './library.ts';
-import { blend, taskRunner } from './tasks.ts';
+import { taskRunner, weaponBlend } from './tasks.ts';
 
 type Topologies = (Uint8Array | undefined)[];
 
@@ -82,6 +82,7 @@ export function recordedPose(library: ClipLibrary, hero: HeroTrack, topologies: 
   const next = createTasks();
   const run = taskRunner(library);
   const runNext = taskRunner(library);
+  const blend = weaponBlend(library);
 
   const prior = createTasks();
   const runPrior = taskRunner(library);

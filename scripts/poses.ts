@@ -678,6 +678,14 @@ export async function checkSeeks(replay: Replay) {
       });
       count++;
     };
+    const heldTick = replay.matchId === '149213230' && hero.heroId === 86 ? 31589
+      : replay.matchId === '147726071' && hero.heroId === 72 ? 6433 : undefined;
+    if (heldTick !== undefined) {
+      for (const offset of [-1, -0.5, 0, 0.5, 1, 0]) {
+        seek(heldTick + offset);
+        assert.ok(gap(hand!, grip!) < 0.005, 'the grip stays attached between recorded poses and on rewind');
+      }
+    }
     const foot = (name: string, vertex: number, tick: number) => {
       const boot = scene.getObjectByName(name);
       assert.ok(boot instanceof THREE.SkinnedMesh);

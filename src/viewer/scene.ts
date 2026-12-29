@@ -18,7 +18,7 @@ import type { Opening } from './figures.ts';
 import { createProps } from './props.ts';
 import { labelFor } from './labels.ts';
 import { mapSeconds, veilOpening } from './mapMaterials.ts';
-import { adaptiveResolution, updateOrbit } from './frames.ts';
+import { adaptiveResolution, updateOrbit, watchSize } from './frames.ts';
 import { createDashTrails } from './dashTrails.ts';
 import { createEffects } from './effects.ts';
 import { createFlashes } from './damageFlash.ts';
@@ -241,6 +241,7 @@ export function createView(container: HTMLElement, stage: Stage, replay: Replay,
     return entry;
   });
 
+  const plateSizes = heroes.map(({ element }) => watchSize(element, requestDraw));
   const updateUnitPlates = createUnitPlates(replay, labels, teamColor);
 
   const figures = createFigures(replay, world, stage.rehearse, requestDraw, opening);
@@ -554,6 +555,7 @@ export function createView(container: HTMLElement, stage: Stage, replay: Replay,
       }
       if (!close) holeDepth.value = 0;
       const { width, height } = labelRenderer.getSize();
+      const occupied = close ? reserved : reserved?.slice() ?? [];
       const clothRange = CHEST_HEIGHT * camera.projectionMatrix.elements[5] * renderer.domElement.height / 2 / CLOTH_PIXELS;
       const pixels = height / 2 * camera.projectionMatrix.elements[5];
       const fighting = close && lastAtOrBefore(heroes[followed].hero.combat ?? [], tick)?.active;
@@ -613,6 +615,9 @@ export function createView(container: HTMLElement, stage: Stage, replay: Replay,
           return;
         }
         label.position.copy(group.position).setZ(group.position.z + LABEL_HEIGHT * scale);
+        const { x, y, z } = world.localToWorld(position.copy(label.position)).project(camera);
+        const { clientWidth: w, clientHeight: h } = plateSizes[index];
+        if (w && h && Math.abs(z) <= 1) occupied?.push(new DOMRect(((1 + x) * width - w) / 2, (1 - y) * height / 2 - h, w, h));
       });
       updateUnitPlates(tick, close && overlays ? camera : null, frustum, pixels, wallDistance, followed, advancing);
       figures.update(tick, frustum, camera.position, wallDistance, stage.sees, close && overlays, advancing, close ? eye : undefined);
@@ -629,7 +634,7 @@ export function createView(container: HTMLElement, stage: Stage, replay: Replay,
       snow.visible = close && !!snow.material.uniforms.snowHeight.value;
       snow.material.uniforms.seconds.value = seconds;
       snow.material.uniforms.pixels.value = renderer.domElement.height * camera.zoom;
-      if (overlays) drawDamage(tick, close ? followed : -1, CHEST_HEIGHT * scale, reserved);
+      if (overlays) drawDamage(tick, close ? followed : -1, CHEST_HEIGHT * scale, occupied);
       replay.objectives.forEach((objective, index) => {
         objectiveRings[index].visible = overlays && !close && isStanding(objective, tick);
       });

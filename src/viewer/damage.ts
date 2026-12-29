@@ -315,11 +315,12 @@ export function createDamageOverlay(replay: Replay, ctx: CanvasRenderingContext2
   if (requestDraw) Promise.all([400, 700].map((weight) => document.fonts.load(`${weight} 14px "Valve Oracle"`))).then(requestDraw);
 
   /** Turns a map position in `screen` into canvas pixels, where the game's HUD puts it. False behind the camera. */
-  function project() {
+  function project(shoulder = true) {
     world.localToWorld(screen).project(camera);
     if (Math.abs(screen.z) > 1) return false;
     screen.x = (screen.x + 1) * width / 2;
-    screen.y = hudRow((1 - screen.y) * height / 2, height);
+    screen.y = (1 - screen.y) * height / 2;
+    if (shoulder) screen.y = hudRow(screen.y, height);
     return true;
   }
 
@@ -430,7 +431,7 @@ export function createDamageOverlay(replay: Replay, ctx: CanvasRenderingContext2
     const t = age / 2;
     const unit = pixel * scale;
     let x = screen.x + unit * (style.x + (big ? 0 : lerp(DRIFTS[path % 5][0], DRIFTS[path % 5][1], t)));
-    let y = screen.y + unit * (style.y - (big ? 0 : 80 * t));
+    const y = screen.y + unit * (style.y - (big ? 0 : 80 * t));
     const grown = big ? age < 0.2 ? lerp(1, 1.7, age / 0.2) : lerp(1.7, 1.5, Math.min(1, (age - 0.2) / 0.2))
       : t < 0.1 ? lerp(1, 1.5, t / 0.1) : lerp(1.5, 1, Math.min(1, t / 0.1 - 1));
     const turned = Math.min(1, age / 0.3);
@@ -440,7 +441,11 @@ export function createDamageOverlay(replay: Replay, ctx: CanvasRenderingContext2
       const shift = Math.max(18, 42 * unit) * (style === SPIRIT ? -1 : 1);
       x += x + shift < size || x + shift + size > width ? -shift : shift;
     }
-    setFont(style.weight ?? 400);
+    drawNumber(value, x, y, size, style.weight ?? 400, `rgb(${channel(0)} ${channel(1)} ${channel(2)})`, fade, icon);
+  }
+
+  function drawNumber(value: string, x: number, y: number, size: number, weight: number, color: string, opacity: number, icon?: HTMLImageElement) {
+    setFont(weight);
     const metrics = ctx.measureText(value);
     const reach = Math.max(FONT_SIZE / 2, metrics.width / 2, metrics.actualBoundingBoxLeft, metrics.actualBoundingBoxRight);
     const half = reach * size / FONT_SIZE + Math.max(1, size / 12) + 1;
@@ -449,7 +454,7 @@ export function createDamageOverlay(replay: Replay, ctx: CanvasRenderingContext2
     if (Math.max(screen.x, x + half + extra) < 0 || Math.min(screen.x, x - half) > width) return;
     if (Math.max(screen.y, y + tall / 2) < 0 || Math.min(screen.y, y - tall / 2) > height) return;
     ({ x, y } = place(x, y, half, tall, extra));
-    text(value, x, y, size, style.weight ?? 400, `rgb(${channel(0)} ${channel(1)} ${channel(2)})`, fade);
+    text(value, x, y, size, weight, color, opacity);
     if (icon?.naturalWidth) ctx.drawImage(icon, x + metrics.width * size / FONT_SIZE / 2 + 3, y - size * 0.7, size * 1.4, size * 1.4);
   }
 
@@ -518,6 +523,8 @@ export function createDamageOverlay(replay: Replay, ctx: CanvasRenderingContext2
     ctx.textBaseline = 'middle';
     ctx.lineJoin = 'round';
     ctx.strokeStyle = 'rgb(0 0 0 / 0.7)';
+    labels.length = 0;
+    if (reserved) labels.push(...reserved);
     const bursts = damageAt(tick, followed);
     let marker: Hit | UnitHit | OrbHit | Absorption | undefined;
     for (const { hits: [hit], marker: contact, anchor, amount, age } of bursts) {
@@ -525,15 +532,12 @@ export function createDamageOverlay(replay: Replay, ctx: CanvasRenderingContext2
       if (followed >= 0) continue;
       if ('handle' in hit) screen.copy(anchor);
       else hitPosition(replay, hit, chest, screen);
-      world.localToWorld(screen).project(camera);
-      if (Math.abs(screen.z) > 1) continue;
-      text(String(Math.round(amount)), (screen.x + 1) * width / 2 + ('handle' in hit ? 23 : 34), (1 - screen.y) * height / 2 - age * 64,
+      if (!project(false)) continue;
+      drawNumber(String(Math.round(amount)), screen.x + ('handle' in hit ? 23 : 34), screen.y - age * 64,
         14, 700, teamColor(replay.heroes[hit.attacker].team), 1 - THREE.MathUtils.smoothstep(age, 0.35, 1));
     }
 
     if (followed >= 0) {
-      labels.length = 0;
-      if (reserved) labels.push(...reserved);
       for (let i = firstAtOrAfter(numbers, tick, false) - 1; i >= 0; i--) {
         const hit = numbers[i];
         const age = (tick - hit.tick) / replay.tickRate;

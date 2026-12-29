@@ -467,7 +467,7 @@ export function createDamageOverlay(replay: Replay, ctx: CanvasRenderingContext2
     ctx.drawImage(icon, x - half + 15 * unit - wide / 2, y - tall / 2, wide, tall);
   }
 
-  return (tick: number, followed: number, chest: number) => {
+  return (tick: number, followed: number, chest: number, reserved?: typeof labels) => {
     ({ clientWidth: width, clientHeight: height } = frame);
     // The size of the other HUD, but never too small to read.
     pixel = clamp(Math.min(width / 1600, height / 900), 0.9, 1.776) / 1.2;
@@ -568,6 +568,7 @@ export function createDamageOverlay(replay: Replay, ctx: CanvasRenderingContext2
         }
       }
       shown.clear();
+      if (reserved) labels.push(...reserved);
       for (let i = firstAtOrAfter(awards, tick, false) - 1; i >= 0; i--) {
         const award = awards[i];
         const age = (tick - award.tick) / replay.tickRate;

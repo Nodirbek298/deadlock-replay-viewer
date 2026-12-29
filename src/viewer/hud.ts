@@ -469,6 +469,14 @@ export function createHud(root: HTMLElement, replay: Replay, onSelect: (hero: nu
   const itemCard = createItemCard(stats, replay, itemEffects);
   panel.append(watching, controls, stats, abilities, timers, district);
   root.replaceChildren(top, feed, panel, incoming);
+  const reserved: DOMRect[] = [];
+  const panels = [top, watching, header];
+  const resize = new ResizeObserver(() => {
+    reserved.length = 0;
+    for (const part of panels) reserved.push(part.getBoundingClientRect());
+    requestDraw();
+  });
+  for (const part of [...panels, panel]) resize.observe(part);
 
   let info: Record<string, HeroInfo> = {};
   let shown = -1;
@@ -551,6 +559,7 @@ export function createHud(root: HTMLElement, replay: Replay, onSelect: (hero: nu
   });
 
   return {
+    reserved,
     dismissItem: itemCard.hide,
     update(tick: number, selected: number) {
       tick = Math.floor(tick);

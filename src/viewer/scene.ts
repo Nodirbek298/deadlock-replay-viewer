@@ -487,7 +487,7 @@ export function createView(container: HTMLElement, stage: Stage, replay: Replay,
       return { x, y: -z, z: y, rightX: m[0], rightY: -m[2] };
     },
 
-    update(tick: number, playing: boolean, advancing: boolean) {
+    update(tick: number, playing: boolean, advancing: boolean, reserved?: DOMRect[]) {
       const started = performance.now();
       const ratio = renderer.getPixelRatio();
       const next = resolution(playing, ratio, Math.min(devicePixelRatio, MAX_PIXEL_RATIO), started, previousCpu);
@@ -626,7 +626,7 @@ export function createView(container: HTMLElement, stage: Stage, replay: Replay,
       snow.visible = close && !!snow.material.uniforms.snowHeight.value;
       snow.material.uniforms.seconds.value = seconds;
       snow.material.uniforms.pixels.value = renderer.domElement.height * camera.zoom;
-      if (overlays) drawDamage(tick, close ? followed : -1, CHEST_HEIGHT * scale);
+      if (overlays) drawDamage(tick, close ? followed : -1, CHEST_HEIGHT * scale, reserved);
       replay.objectives.forEach((objective, index) => {
         objectiveRings[index].visible = overlays && !close && isStanding(objective, tick);
       });

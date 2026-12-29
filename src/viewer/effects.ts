@@ -198,8 +198,11 @@ export function createEffects(replay: Replay & { effects: EffectStream }, stage:
   let closed = false;
 
   async function prepare() {
-    const [known, weapons]: [Index, Weapons] = await Promise.all(['index', 'weapons'].map(async (name) =>
-      JSON.parse(new TextDecoder().decode(await loadAsset(`game/fx/${name}.json`))))) as [Index, Weapons];
+    const read = async <T>(name: string): Promise<T> => JSON.parse(new TextDecoder().decode(await loadAsset(`game/fx/${name}.json`)));
+    const [known, weapons] = await Promise.all([read<Index>('index'), read<Weapons>('weapons').catch((error) => {
+      console.warn('Skipping weapon particles:', error);
+      return {};
+    })]);
     const library = new Map<string, SystemData>();
     const paths = stream.ids.map((id) => known.effects[id] && `particles/${known.effects[id]}.vpcf`);
     const flown = [...bulletEffects(replay, weapons, known.effects)].map((name) => `particles/${name}.vpcf`);
@@ -210,9 +213,14 @@ export function createEffects(replay: Replay & { effects: EffectStream }, stage:
       const next: string[] = [];
       await Promise.all(groups.map(async (name) => {
         asked.add(name);
-        const systems: Record<string, SystemData> = JSON.parse(await asText(await loadAsset(`game/fx/systems/${name}.bin`)));
-        for (const path in systems) library.set(path, systems[path]);
+        try {
+          const systems: Record<string, SystemData> = JSON.parse(await asText(await loadAsset(`game/fx/systems/${name}.bin`)));
+          for (const path in systems) library.set(path, systems[path]);
+        } catch (error) {
+          console.warn(`Skipping particle group ${name}:`, error);
+        }
       }));
+      if (closed) return;
       const reached = new Set([...paths, ...flown].filter(Boolean));
       for (const path of reached) {
         for (const { ref } of library.get(path)?.child ?? []) {
@@ -258,11 +266,12 @@ export function createEffects(replay: Replay & { effects: EffectStream }, stage:
     flashes = stream.ids.map((id) => /muzzle|weapon_firing/.test(known.effects[id] ?? ''));
     bullets = createBullets(replay, weapons, known.effects, (name) => systems.get(name), surroundings, barrelOf);
     bullets.setTrace(ray);
-    stage.addEffects(draw.pass).then(requestDraw);
+    await stage.addEffects(draw.pass);
+    if (closed) return stage.removeEffects(draw.pass);
     ready = true;
     requestDraw();
   }
-  prepare().catch((error) => console.warn('Playing without particle effects:', error));
+  const prepared = prepare().catch((error) => console.warn('Playing without particle effects:', error));
 
   const flights = new Map(stream.flights.map((flight) => [flight.anchor, flight]));
   /** Anchors of the bullets that fly on to the first wall. */
@@ -779,6 +788,8 @@ export function createEffects(replay: Replay & { effects: EffectStream }, stage:
   const texturesOf = (kind: Kind) => kind.textures ??= [...new Set([...systemsOf(kind.system)].flatMap((system) => draw!.texturesOf(system)).concat(kind.status?.images.map(([, name]) => name) ?? []))];
 
   return {
+    prepared,
+
     setWalls(trace: typeof walls) {
       walls = trace;
       grounds.clear();
@@ -847,8 +858,10 @@ export function createEffects(replay: Replay & { effects: EffectStream }, stage:
     },
 
     dispose() {
+      if (closed) return;
       closed = true;
-      if (draw) stage.removeEffects(draw.pass);
+      if (ready && draw) stage.removeEffects(draw.pass);
+      ready = false;
       draw?.dispose();
       textures?.dispose();
       statuses?.dispose();

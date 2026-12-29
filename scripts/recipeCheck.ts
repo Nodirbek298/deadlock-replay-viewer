@@ -7,7 +7,7 @@ import {
 } from '../src/replay/recipe.ts';
 import { bodyAt } from '../src/replay/timeline.ts';
 import type { Replay } from '../src/replay/types.ts';
-import { readLibrary } from '../src/animation/library.ts';
+import { readLibrary, type BonePose } from '../src/animation/library.ts';
 import { recordedPose } from '../src/animation/recorded.ts';
 import { packLibrary } from './pack.mjs';
 
@@ -90,10 +90,10 @@ export async function checkRecorded({ heroes, topologies, ticksPerSample }: Repl
       // The first pose of a new life is recorded up to three samples into it.
       const at = hero.health[i - 3] ? i : i + 3;
       const body = bodyAt(hero, at * ticksPerSample);
-      const pose = (body ? others.get(body) : play)?.(at);
-      if (pose) posed++;
+      const pose: BonePose | undefined = (body ? others.get(body) : play)?.(at);
       assert.ok(pose, `${hero.hero} has a pose at ${i}`);
-      assert.ok(!pose || (pose.position.every(Number.isFinite) && pose.rotation.every(Number.isFinite)), `${hero.hero} at ${i}`);
+      posed++;
+      assert.ok(pose.position.every(Number.isFinite) && pose.rotation.every(Number.isFinite), `${hero.hero} at ${i}`);
     }
   }
   console.log(`  ${posed}/${samples} poses recorded`);

@@ -10,6 +10,7 @@ import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
 import { effectShaders } from './effectDraw.ts';
 import { breathe } from './frames.ts';
 import { GRADE } from './grade.ts';
+import { createHeroPasses } from './heroShading.ts';
 import { thin } from './lighting.ts';
 import { orbitCutaway } from './map.ts';
 import type { Glimpse, MapCells } from './mapCells.ts';
@@ -157,6 +158,9 @@ export function createStage(container: HTMLElement) {
   composer.addPass(output);
   ao.setGBuffer(composer.readBuffer.depthTexture!);
 
+  const heroPasses = createHeroPasses();
+  scene.onBeforeRender = (renderer, _, camera) => heroPasses.render(renderer, camera);
+
   // Everything under `world` is positioned in Source coordinates (Z up).
   const world = new THREE.Group();
   world.rotation.x = -Math.PI / 2;
@@ -215,6 +219,8 @@ export function createStage(container: HTMLElement) {
     };
     // The renderer would place all there is in the scene instead of just these.
     set(scene, 'matrixWorldAutoUpdate', false);
+    // A material keeps the shader of its first draw, and only the one for what is not thinned out is compiled by then.
+    set(holeDepth, 'value', 0);
     for (const object of objects) {
       object.updateWorldMatrix(true, false);
       set(object.layers, 'mask', wide.layers.mask);
@@ -264,7 +270,7 @@ export function createStage(container: HTMLElement) {
   }
 
   const stage = {
-    renderer, scene, camera, composer, bloom, fog, world, orbitFocus, orbitDrop, holeDepth,
+    renderer, scene, camera, composer, bloom, fog, world, orbitFocus, orbitDrop, holeDepth, heroPasses,
     walls: null as ReturnType<typeof createWalls> | null,
     collision: null as { solid: THREE.BufferGeometry[]; open: THREE.BufferGeometry[] } | null,
     snowHeight: null as THREE.DataTexture | null,
@@ -379,6 +385,7 @@ export function createStage(container: HTMLElement) {
       disposed = true;
       if (currentMap) world.remove(currentMap);
       composer.dispose();
+      heroPasses.dispose();
       skyTexture.dispose();
       environment.dispose();
       ao.dispose();

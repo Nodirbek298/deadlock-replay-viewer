@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import * as THREE from 'three';
 
-import { replayFixture } from './replayFixture.ts';
+import { heroModelFixture, replayFixture } from './replayFixture.ts';
 import { recordNpcImpact } from '../src/replay/npcShots.ts';
 import type { Replay, Shot } from '../src/replay/types.ts';
 import { flightAt, flightsOf, matchHits } from '../src/viewer/bullets.ts';
@@ -16,7 +16,8 @@ function checkReleaseTrail() {
   const hand = new THREE.Bone();
   hand.position.set(10, 5, 0);
   const group = new THREE.Group().add(hand);
-  const model = { object: group, hand, animate() {} };
+  const model = heroModelFixture(4, group);
+  model.hand = hand;
   const flight = { x: 0, y: 0, z: 1, age: 0, lead: 0.05, duration: 0.3 };
   const pose = { sample: 0, seconds: 0, pitch: 0, turn: 0, sinceShot: Infinity, sinceCast: 0, sinceDeath: Infinity,
     ability, throw: flight };

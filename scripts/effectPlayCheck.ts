@@ -62,21 +62,29 @@ function placeOf(replay: Replay, stream: EffectStream, i: number) {
 }
 
 /** Runs the viewer's own effects over effects of the demo without a graphics card, and counts what they would draw. */
-async function player(replay: Replay, stream: EffectStream) {
+async function player(replay: Replay, stream: EffectStream, leaveDuringAdd = false) {
   const world = new THREE.Group().rotateX(-Math.PI / 2);
   world.updateMatrixWorld(true);
   const camera = new THREE.PerspectiveCamera(70, 16 / 9, 4, 40000);
-  let added: (pass: { render(renderer: object, write: object, read: object): void }) => void;
-  const ready = new Promise<Parameters<typeof added>[0]>((done) => { added = done; });
+  type Pass = { render(renderer: object, write: object, read: object): void };
+  const passes = new Set<Pass>();
   const nothing = (): EffectModel => ({ group: new THREE.Group(), model: null });
   const heroes = replay.heroes.map(nothing);
   for (const { group } of heroes) world.add(group);
-  const effects = createEffects({ ...replay, effects: stream }, { world, camera, fog: new THREE.Fog(0, 8000, 40000), renderer: { domElement: new EventTarget() }, addEffects: added!, removeEffects() {} } as unknown as Stage,
-    heroes, () => undefined, () => {});
-  const pass = await ready;
+  const effects = createEffects({ ...replay, effects: stream }, {
+    world, camera, fog: new THREE.Fog(0, 8000, 40000), renderer: { domElement: new EventTarget() },
+    async addEffects(pass: Pass) {
+      if (leaveDuringAdd) effects.dispose();
+      passes.add(pass);
+    },
+    removeEffects(pass: Pass) { assert.ok(passes.delete(pass)); },
+  } as unknown as Stage, heroes, () => undefined, () => {});
+  await effects.prepared;
+  assert.equal(passes.size, leaveDuringAdd ? 0 : 1, 'only a live view keeps a particle pass');
+  const [pass] = passes;
   const frustum = new THREE.Frustum(), matrix = new THREE.Matrix4();
   return {
-    effects, heroes,
+    effects, heroes, passes,
     update([x, y, z]: number[], tick: number, near = 500) {
       camera.position.set(x - near * 0.8, z + near * 0.5, -y + near * 0.33);
       camera.lookAt(x, z + 40, -y);
@@ -111,6 +119,39 @@ async function player(replay: Replay, stream: EffectStream) {
       return { quads, models, lights, corners };
     },
   };
+}
+
+async function checkMissingGroup(replay: Replay, stream: EffectStream) {
+  const pair: EffectStream = {
+    ...stream, ids: ['1kxuurqru7cyg', '34ggkcd1gexzt'], effect: Uint16Array.of(0, 1),
+    tick: Uint32Array.of(10, 10), stop: Int32Array.of(16, 20), cut: Uint8Array.of(1, 1),
+    first: Uint32Array.of(0, 1, 2), at: Uint32Array.of(10, 10), point: Uint8Array.of(0, 0),
+    anchor: Int32Array.of(-1, -1), attachment: new Uint8Array(2), turn: Int32Array.of(-1, -1), place: new Float32Array(6),
+  };
+  const { fetch } = globalThis, { warn } = console;
+  const missing = new Set(['game/fx/systems/generic.bin', 'game/fx/weapons.json']);
+  let warnings = 0;
+  globalThis.fetch = (url) => missing.has(String(url).split('?')[0])
+    ? Promise.resolve(new Response(null, { status: 404 })) : fetch(url);
+  console.warn = (message, ...args) => {
+    if (message === 'Skipping particle group generic:' || message === 'Skipping weapon particles:') warnings++;
+    else warn(message, ...args);
+  };
+  const isolated = { ...replay, shots: [] };
+  try {
+    const play = await player(isolated, pair);
+    assert.equal(warnings, 2);
+    for (const tick of [9, 13, 16, 13]) {
+      play.update([0, 0, 0], tick);
+      assert.equal(play.drawn().lights, tick === 13 ? 1 : 0, 'unrelated light keeps its own lifetime and rewinds');
+    }
+    play.effects.dispose();
+    assert.equal(play.passes.size, 0);
+  } finally {
+    globalThis.fetch = fetch;
+    console.warn = warn;
+  }
+  await player(isolated, pair, true);
 }
 
 /** Until what the effects asked for has arrived; large models take longer. */
@@ -162,6 +203,7 @@ export async function checkEffectsPlay(replay: Replay) {
   globalThis.createImageBitmap = (async () => ({ width: 1, height: 1, close() {} })) as unknown as typeof createImageBitmap;
   try {
     const stream = replay.effects!;
+    await checkMissingGroup(replay, stream);
     await checkJumps(replay, stream);
     const { effects: names } = JSON.parse(readFileSync('public/game/fx/index.json', 'utf8')) as { effects: Record<string, string> };
     const all = new Map<number, number[]>();

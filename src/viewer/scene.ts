@@ -11,7 +11,6 @@ import { isStanding, TELEPORT_SPEED } from '../replay/sample.ts';
 import { heroTimeline, lastAtOrBefore, ultimateAt, ziplineTeams } from '../replay/timeline.ts';
 import { RANK } from './assets.ts';
 import { createHeroModel, grounded, HERO_ORDER, hurryHero, isHere, preloadHero, staysGrounded, XRAY_ORDER, xrayMaterial } from './heroModel.ts';
-import { createHeroPasses } from './heroShading.ts';
 import type { HeroModel } from './heroModel.ts';
 import { createDamageOverlay } from './damage.ts';
 import { canWait, createFigures, preloadFigures } from './figures.ts';
@@ -73,18 +72,24 @@ export async function preloadModels(stage: Stage, heroId?: number, team?: Team) 
   if (model) await stage.rehearse(model);
 }
 
-/** Shows a replay on a stage, which it takes over and disposes of with itself. */
+export type View = ReturnType<typeof createView>;
+
+/** Prepares to show a replay on a stage, which it disposes of with itself. */
 export function createView(container: HTMLElement, stage: Stage, replay: Replay, fights: Fight[], onSelect: (hero: number) => void,
   requestDraw: () => void, onZoom: (share: number) => void, opening: Opening) {
-  const { renderer, scene, camera, composer, bloom, fog, world, orbitFocus, orbitDrop, holeDepth } = stage;
+  const { renderer, scene, camera, composer, bloom, fog, orbitFocus, orbitDrop, holeDepth, heroPasses } = stage;
+  // Its own, since another view can be on the stage while this one is made ready.
+  const world = stage.world.clone(false);
+  world.visible = false;
+  scene.add(world);
+  world.updateWorldMatrix(true, false);
   const labelRenderer = new CSS2DRenderer();
   labelRenderer.domElement.className = 'labels';
   const damageCanvas = document.createElement('canvas');
   damageCanvas.className = 'damage';
   const damage = damageCanvas.getContext('2d')!;
-  container.append(labelRenderer.domElement, damageCanvas);
 
-  const controls = new OrbitControls(camera, renderer.domElement);
+  const controls = new OrbitControls(camera);
   controls.enableDamping = true;
   controls.addEventListener('change', requestDraw);
   controls.minDistance = 200;
@@ -194,8 +199,6 @@ export function createView(container: HTMLElement, stage: Stage, replay: Replay,
   // Kept apart from the heroes, so the label renderer walks a dozen labels rather than every bone in the scene.
   const labels = new THREE.Scene();
   world.add(labels);
-  const heroPasses = createHeroPasses();
-  scene.onBeforeRender = (renderer, _, camera) => heroPasses.render(renderer, camera);
   const arriving: Promise<void>[] = [];
   const isFirst = ({ team }: HeroTrack) => team === (replay.heroes[opening.hero]?.team ?? team);
   const heroes = replay.heroes.map((hero, index) => {
@@ -264,7 +267,7 @@ export function createView(container: HTMLElement, stage: Stage, replay: Replay,
   world.add(snow);
   const updateDashTrails = createDashTrails(replay, world, heroes);
   const updateFlashes = createFlashes(replay, heroes, figures.find);
-  const effects = replay.effects && createEffects({ ...replay, effects: replay.effects }, stage, heroes, figures.find, requestDraw);
+  const effects = replay.effects && createEffects({ ...replay, effects: replay.effects }, { ...stage, world }, heroes, figures.find, requestDraw);
 
   let lastFrame = 0;
   let slowFrames = 0;
@@ -292,9 +295,8 @@ export function createView(container: HTMLElement, stage: Stage, replay: Replay,
     }
   };
 
-  const resize = new ResizeObserver(() => {
+  const fit = () => {
     const { clientWidth, clientHeight } = container;
-    stage.resize();
     labelRenderer.setSize(clientWidth, clientHeight);
     const scale = Math.min(devicePixelRatio, 2);
     damageCanvas.width = clientWidth * scale;
@@ -302,9 +304,15 @@ export function createView(container: HTMLElement, stage: Stage, replay: Replay,
     damage.setTransform(scale, 0, 0, scale, 0, 0);
     hiddenCableMaterial.resolution.set(clientWidth, clientHeight);
     shots.setResolution(clientWidth, clientHeight);
+  };
+  const size = new THREE.Vector2();
+  const resize = new ResizeObserver(() => {
+    renderer.getSize(size);
+    // Setting the size blanks the picture, even to what it is.
+    if (size.x !== container.clientWidth || size.y !== container.clientHeight) stage.resize();
+    fit();
     requestDraw();
   });
-  resize.observe(container);
 
   const target = new THREE.Vector3();
   const offset = new THREE.Vector3();
@@ -349,9 +357,6 @@ export function createView(container: HTMLElement, stage: Stage, replay: Replay,
     wheel = 0;
     zoom(steps);
   };
-  // The labels lie over the canvas.
-  container.addEventListener('wheel', onWheel, { passive: false });
-
   /** Moves the shoulder camera away from the hero by a number of steps, or back with a negative one. */
   function zoom(steps: number) {
     const level = THREE.MathUtils.clamp(dollyLevel + steps, 0, DOLLY_LEVELS);
@@ -480,13 +485,34 @@ export function createView(container: HTMLElement, stage: Stage, replay: Replay,
   const heroPosition = (index: number) => heroes[index].group.getWorldPosition(target).setY(target.y + 100 * orbitScale());
 
   return {
-    /** Draws everything once unseen, so that playback does not stop for it. */
-    async prepare() {
-      // Those that are still downloading by then join the match later, and so do heroes of the other side that are only now.
-      const awaited = arriving.filter((_, i) => isFirst(replay.heroes[i]) || isHere(replay.heroes[i].heroId));
-      await Promise.race([Promise.allSettled([figures.ready, ...awaited]), new Promise((resolve) => setTimeout(resolve, 2000))]);
-      await stage.warm(world);
-      if (!disposed) useMap();
+    /** Puts the view on the page. It looks on from where another one on the same stage does. */
+    show(from?: { followed: number; shoulder: boolean; overlays: boolean; dollyLevel: number; dolly: typeof dolly; target: THREE.Vector3 }) {
+      world.visible = true;
+      container.append(labelRenderer.domElement, damageCanvas);
+      // The labels lie over the canvas.
+      container.addEventListener('wheel', onWheel, { passive: false });
+      controls.connect(renderer.domElement);
+      fit();
+      resize.observe(container);
+      useMap();
+      if (!from) return;
+      ({ followed, shoulder, overlays, dollyLevel } = from);
+      Object.assign(dolly, from.dolly);
+      controls.target.copy(from.target);
+      heroes[followed]?.element.classList.add('selected');
+      setViewScale();
+    },
+
+    get look() {
+      return { followed, shoulder, overlays, dollyLevel, dolly, target: controls.target };
+    },
+
+    /** Late models join the scene as they arrive. Particle downloads run independently. */
+    async prepare(full = false) {
+      const models = full ? [...arriving, props.ready]
+        : arriving.filter((_, i) => isFirst(replay.heroes[i]) || isHere(replay.heroes[i].heroId));
+      await Promise.race([Promise.allSettled([figures.ready, ...models]), new Promise((resolve) => setTimeout(resolve, 2000))]);
+      if (!disposed) await stage.warm(world);
     },
 
     get listener() {
@@ -682,23 +708,31 @@ export function createView(container: HTMLElement, stage: Stage, replay: Replay,
       if (index >= 0) this.follow(index);
     },
 
-    async setMap(map: THREE.Object3D) {
-      await stage.setMap(map);
-      if (disposed) return;
+    /** Call when the stage has more of the map. */
+    useMap() {
       useMap();
       requestDraw();
     },
 
-    dispose() {
+    /** Takes it off the stage, which stays for another view. */
+    leave() {
       disposed = true;
       resize.disconnect();
       controls.removeEventListener('change', requestDraw);
       container.removeEventListener('wheel', onWheel);
-      controls.dispose();
-      heroPasses.dispose();
+      if (controls.domElement) controls.dispose();
+      for (const { model } of heroes) if (model) heroPasses.remove(model);
       figures.dispose();
       props.dispose();
       effects?.dispose();
+      world.traverse((object) => { if (object instanceof THREE.SkinnedMesh) object.skeleton.dispose(); });
+      world.removeFromParent();
+      labelRenderer.domElement.remove();
+      damageCanvas.remove();
+    },
+
+    dispose() {
+      this.leave();
       stage.dispose();
       container.replaceChildren();
     },

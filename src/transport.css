@@ -335,7 +335,7 @@ body[data-pointed] :is(#scrub, #volume) {
   height: 100%;
   margin: 0;
   cursor: pointer;
-  background: linear-gradient(to right, #bcbfc6 var(--progress), #576886cc var(--progress)) center / 100% calc(8 * var(--p)) no-repeat;
+  background: linear-gradient(to right, #bcbfc6 var(--progress), #576886cc var(--progress) var(--read, 100%), #57688644 var(--read, 100%)) center / 100% calc(8 * var(--p)) no-repeat;
 }
 
 #scrub::-webkit-slider-thumb {

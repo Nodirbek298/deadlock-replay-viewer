@@ -30,6 +30,9 @@ const MESSAGE_MS = 6000;
 const MAP_MISSING = 'Part of the map could not be downloaded. Reload the page to try again.';
 // The match starts without the map and heroes if they take longer than this.
 const MODELS_MS = 30000;
+// The first two or three minutes of a match, which open while the rest is still being read.
+const FIRST_PART = 30e6;
+const WATCHABLE_SECONDS = 30;
 const DOUBLE_CLICK_MS = 500;
 
 const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
@@ -73,7 +76,7 @@ const clearLoop = $<HTMLButtonElement>('clear-loop');
 
 let fights: Fight[] = [];
 let events: ReturnType<typeof replayEvents> = [];
-let worker: Worker | undefined;
+let workers: Worker[] = [];
 let playback: Playback | undefined;
 let view: ReturnType<typeof createView> | undefined;
 let stage: Stage | undefined;
@@ -102,9 +105,9 @@ function tell(message: string, gone: Promise<unknown> = wait(MESSAGE_MS)) {
   });
 }
 
-function stopWorker() {
-  worker?.terminate();
-  worker = undefined;
+function stopWorkers() {
+  for (const worker of workers) worker.terminate();
+  workers = [];
 }
 
 /** The scene without the replay, set up while the worker is still parsing. */
@@ -141,10 +144,12 @@ async function load(file: File) {
       : /^(BZh|PK)/.test(head) ? ' is compressed. Extract the .dem from it first.' : ' is not a Deadlock replay (.dem).'));
     return;
   }
+  const endTick = await endOf(file);
+  if (pick < opened) return;
   opened = pick;
   notice.textContent = '';
   linkRecording();
-  stopWorker();
+  stopWorkers();
   setClean(false);
   closeStage();
   if (mapMissing) readMap();
@@ -157,18 +162,27 @@ async function load(file: File) {
   events = [];
   tap = undefined;
   clicked = null;
-  worker = new Worker(new URL('./replay/worker.ts', import.meta.url), { type: 'module' });
+  let whole: Replay | undefined;
+  let opening: Promise<void> | undefined;
+  let extended = () => {};
   const fail = (message: string) => {
-    stopWorker();
+    stopWorkers();
+    if (opening) {
+      opening.then(() => {
+        if (pick !== opened || !playback) return;
+        setPlayback(new Playback(playback.replay), true);
+        tell(`The rest of ${file.name} could not be read: ${message}`);
+      });
+      return;
+    }
     closeStage();
     document.body.dataset.state = 'empty';
     tell(`Could not open ${file.name}: ${message}`);
   };
   const open = async (replay: Replay) => {
-    stopWorker();
     status.textContent = 'Loading the map and heroes…';
     progress.removeAttribute('value');
-    const opening = openingOf(replay), side = replay.heroes[opening.hero]?.team;
+    const at = openingOf(replay), side = replay.heroes[at.hero]?.team;
     const first = replay.heroes.filter(({ team }) => team === (side ?? team));
     // They were asked for as the other side's.
     if (side) first.forEach(hurryHero);
@@ -181,29 +195,61 @@ async function load(file: File) {
     wait(MODELS_MS * 2 / 3).then(() => { if (pick === opened) first.forEach(hurryHero); });
     const late = await Promise.race([shown.then(() => false), wait(MODELS_MS).then(() => true)]);
     if (pick !== opened) return;
-    await start(replay, file, opening);
+    await start(whole ?? replay, at, endTick);
     if (pick !== opened) return;
+    if (!whole) tell('Reading the rest of the match…', new Promise<void>((resolve) => { extended = resolve; }));
     if (late) tell('Still loading the map and heroes…', Promise.all([heroes, mapShown]));
     if (mapMissing) tell(MAP_MISSING);
-    if ((await heroes).includes(false) && pick === opened) {
+    heroes.then((all) => {
+      if (!all.includes(false) || pick !== opened) return;
       tell((mapMissing ? MAP_MISSING + ' ' : '') + 'Some heroes are plain shapes because their models could not be loaded.');
-    }
+    });
   };
-  worker.onmessage = ({ data }: MessageEvent<WorkerMessage>) => {
-    if (data.type === 'progress') progress.value = data.percent;
-    else if (data.type === 'hero') preloadModels(openStage(), data.heroId, data.team);
-    else if (data.type === 'error') fail(data.message);
-    else open(data.replay);
+  const known = new Set<number>();
+  const read = (part: Blob, done: (replay: Replay) => void, fail: (message: string) => void, progressed?: (percent: number) => void) => {
+    const worker = new Worker(new URL('./replay/worker.ts', import.meta.url), { type: 'module' });
+    workers.push(worker);
+    worker.onmessage = ({ data }: MessageEvent<WorkerMessage>) => {
+      if (pick !== opened) return;
+      if (data.type === 'progress') progressed?.(data.percent);
+      else if (data.type === 'hero') {
+        if (known.has(data.heroId)) return;
+        known.add(data.heroId);
+        preloadModels(openStage(), data.heroId, data.team);
+      } else {
+        worker.terminate();
+        if (data.type === 'error') fail(data.message);
+        else done(data.replay);
+      }
+    };
+    // A script that cannot be fetched, as after a new version of the site, fails without a message.
+    worker.onerror = (event) => {
+      if (pick === opened) fail(event.message ?? 'the page is out of date or offline. Reload it and try again.');
+    };
+    worker.postMessage(part);
   };
-  // A script that cannot be fetched, as after a new version of the site, fails without a message.
-  worker.onerror = (event) => fail(event.message ?? 'the page is out of date or offline. Reload it and try again.');
+  let inParts = !!endTick && file.size > 3 * FIRST_PART;
+  read(file, async (replay) => {
+    whole = replay;
+    stopWorkers();
+    if (!opening) return open(replay);
+    await opening;
+    if (pick === opened && playback && playback.replay !== replay) await extend(replay);
+    extended();
+  }, fail, (percent) => { if (!inParts) progress.value = percent; });
+  if (inParts) {
+    const giveUp = () => { inParts = false; };
+    read(file.slice(0, FIRST_PART), (replay) => {
+      if (isWatchable(replay)) opening = open(replay);
+      else giveUp();
+    }, giveUp, (percent) => { progress.value = percent; });
+  }
   progress.value = 0;
   status.textContent = `Parsing ${file.name}…`;
   document.body.dataset.state = 'loading';
-  worker.postMessage(file);
   // Lets the page show that it is loading first.
   setTimeout(() => {
-    if (!worker) return;
+    if (pick !== opened || !workers.length) return;
     try {
       preloadModels(openStage());
     } catch {
@@ -212,11 +258,21 @@ async function load(file: File) {
   });
 }
 
-/** A demo's header points to the summary at its end, which a partial download lacks. */
-async function isIncomplete(file: File) {
+/** The last tick of a demo. Its header points to the summary at its end, which a partial download lacks. */
+async function endOf(file: File) {
   const header = await file.slice(8, 12).arrayBuffer();
   const summary = header.byteLength === 4 ? new DataView(header).getInt32(0, true) : 0;
-  return summary <= 0 || summary >= file.size;
+  if (summary <= 0 || summary >= file.size) return;
+  // The number of the message, then the tick, seven bits to a byte.
+  const [, ...bytes] = new Uint8Array(await file.slice(summary, summary + 6).arrayBuffer());
+  const last = bytes.findIndex((byte) => byte < 128);
+  return bytes.slice(0, last + 1).reduce((tick, byte, i) => tick + (byte & 127) * 2 ** (7 * i), 0);
+}
+
+/** Whether the first part of a match has gone on for long enough to be shown before the rest. */
+function isWatchable(replay: Replay) {
+  const { tick, hero } = openingOf(replay);
+  return hero >= 0 && replay.sampleCount * replay.ticksPerSample - tick > WATCHABLE_SECONDS * replay.tickRate;
 }
 
 function openingOf(replay: Replay): Opening {
@@ -228,7 +284,7 @@ function openingOf(replay: Replay): Opening {
   return { tick: sample * ticksPerSample, hero };
 }
 
-async function start(replay: Replay, file: File, opening: Opening) {
+async function start(replay: Replay, opening: Opening, endTick?: number) {
   selected = -1;
   document.body.dataset.camera = 'orbit';
   fights = findFights(replay);
@@ -238,27 +294,51 @@ async function start(replay: Replay, file: File, opening: Opening) {
   view.setShoulder(shoulder);
   await view.prepare();
   if (view !== opened) return;
-  playback = new Playback(replay);
-  scrub.min = String(playback.firstTick);
-  scrub.max = String(playback.lastTick);
+  view.show();
+  setPlayback(new Playback(replay, endTick), endTick === undefined);
   // The canvas must be laid out before the minimap reads its size.
   document.body.dataset.state = 'ready';
   drawMinimap = createMinimap(minimap, replay, fights, requestDraw);
-  const matchId = $('match-id');
-  matchId.textContent = replay.matchId ? 'Match ' + replay.matchId : '';
-  isIncomplete(file).then((incomplete) => {
-    if (incomplete && playback?.replay === replay) matchId.append(matchId.textContent && ' · ', 'Incomplete file');
-  });
-  playback.seek(opening.tick);
+  playback!.seek(opening.tick);
   watch(opening.hero);
-  updateReview(playback);
-  playback.toggle();
+  updateReview(playback!);
+  playback!.toggle();
   requestDraw();
 }
 
+function setPlayback(next: Playback, incomplete = false) {
+  const previous = playback;
+  if (previous) next.goOn(previous);
+  playback = next;
+  const { matchId } = next.replay;
+  $('match-id').textContent = [matchId && 'Match ' + matchId, incomplete && 'Incomplete file'].filter(Boolean).join(' · ');
+  scrub.min = String(next.firstTick);
+  scrub.max = String(next.endTick);
+  scrub.style.setProperty('--read', 100 * next.progress(next.lastTick) + '%');
+  if (previous) {
+    buildMarkers();
+    requestDraw();
+  }
+}
+
+/** Goes on with the whole match from where its first part is. */
+async function extend(replay: Replay) {
+  const before = view!, found = findFights(replay);
+  const next = createView(viewport, openStage(), replay, found, select, requestDraw, setZoom, { tick: playback!.tick, hero: selected });
+  const map = createMinimap(minimap, replay, found, requestDraw);
+  await next.prepare(true);
+  if (view !== before) return next.leave();
+  const look = before.look;
+  before.leave();
+  next.show(look);
+  view = next;
+  fights = found;
+  drawHud = createHud(hud, replay, select, spectate, requestDraw);
+  drawMinimap = map;
+  setPlayback(new Playback(replay));
+}
+
 function readMap() {
-  // No stage has shown any of it yet, so the next one can.
-  if (mapReading && !map) return;
   mapReading?.abort();
   const reading = mapReading = new AbortController();
   map?.removeFromParent();
@@ -267,13 +347,12 @@ function readMap() {
   mapShown = new Promise((resolve) => {
     loadMap((loaded) => {
       map = loaded;
-      if (view) view.setMap(map);
-      else stage?.setMap(map);
+      stage?.setMap(map).then(() => view?.useMap());
       resolve();
     }, reading.signal).then((complete) => {
       resolve();
       if (complete || reading !== mapReading) return;
-      if (!map) mapReading = undefined;
+      if (!map) reading.abort();
       mapMissing = true;
       // A replay that is still loading says so once it is open.
       if (document.body.dataset.state !== 'loading') tell(MAP_MISSING);
@@ -345,8 +424,8 @@ track.addEventListener('touchstart', (event) => {
 
 function tickAt(x: number) {
   const { left, width } = markers.getBoundingClientRect();
-  const { firstTick, lastTick } = playback!;
-  return Math.round(firstTick + (x - left) / width * (lastTick - firstTick));
+  const { firstTick, endTick } = playback!;
+  return Math.round(firstTick + (x - left) / width * (endTick - firstTick));
 }
 
 function touchTrack(event: TouchEvent) {
@@ -536,7 +615,7 @@ function setClean(clean: boolean) {
 }
 
 function updateReview(player: Playback) {
-  const { reviewTick, loopStart, loopEnd, lastTick } = player;
+  const { reviewTick, loopStart, loopEnd, endTick } = player;
   prevEvent.disabled = !player.adjacentEvent(events, -1, Number(speed.value));
   nextEvent.disabled = !player.adjacentEvent(events, 1, Number(speed.value));
   const label = loopStart === undefined ? 'Review' : loopEnd === undefined ? 'Loop…' : 'Loop';
@@ -547,8 +626,8 @@ function updateReview(player: Playback) {
     loop.style.width = 100 * (player.progress(loopEnd ?? loopStart) - player.progress(loopStart)) + '%';
   }
   if (!tools.matches(':popover-open')) return;
-  tickReadout.textContent = `Tick ${reviewTick} / ${lastTick}`;
-  markIn.disabled = reviewTick === lastTick;
+  tickReadout.textContent = `Tick ${reviewTick} / ${endTick}`;
+  markIn.disabled = reviewTick === endTick;
   markOut.disabled = loopStart === undefined || reviewTick <= loopStart;
   clearLoop.disabled = loopStart === undefined;
   const description = loopStart === undefined ? 'Set a start and end to repeat a section.'
@@ -566,15 +645,15 @@ function frame(now: number) {
   const rate = Number(speed.value);
   const tick = playback.advance(now, rate);
   // Finer steps than the eye can see would have the browser lay the bar out every frame.
-  const place = (100 * playback.progress(playback.tick)).toFixed(2) + '%';
+  const place = (100 * playback.progress(playback.aim)).toFixed(2) + '%';
   if (!playback.playing || place !== scrub.style.getPropertyValue('--progress')) {
-    scrub.value = String(playback.reviewTick);
+    scrub.value = String(Math.floor(playback.aim));
     scrub.style.setProperty('--progress', place);
   }
-  const time = playback.clockAt(tick);
+  const time = playback.clockAt(playback.aim);
   if (scrub.ariaValueText !== time) scrub.ariaValueText = time;
-  playButton.classList.toggle('playing', playback.playing);
-  const press = playback.playing ? 'Pause' : 'Play';
+  playButton.classList.toggle('playing', playback.willPlay);
+  const press = playback.willPlay ? 'Pause' : 'Play';
   if (playButton.ariaLabel !== press) playButton.ariaLabel = press;
   view.update(tick, playback.playing);
   if (recording) recording.update(playback, from, rate, volume.valueAsNumber / 100, audioStart.valueAsNumber);
@@ -585,7 +664,7 @@ function frame(now: number) {
     onMap = !onMap;
     if (onMap || !playback.playing) drawMinimap(tick, selected, document.body.hasAttribute('data-map'), mapPointer);
     if (!onMap || !playback.playing) drawHud?.update(tick, selected);
-    write(clock, `${time} / ${playback.clockAt(playback.lastTick)}`);
+    write(clock, `${time} / ${playback.clockAt(playback.endTick)}`);
   }
   return playback.playing;
 }
@@ -671,7 +750,7 @@ function changeSpeed(delta: number) {
 }
 
 function jump(seconds: number) {
-  if (playback) playback.seek(playback.tick + seconds * playback.replay.tickRate);
+  if (playback) playback.seek(playback.aim + seconds * playback.replay.tickRate);
 }
 
 const jumpToEvent = (direction: -1 | 1) => playback?.seekEvent(events, direction, Number(speed.value));

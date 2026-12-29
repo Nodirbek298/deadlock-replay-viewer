@@ -86,10 +86,11 @@ export async function checkHeroes() {
   ], 'what thins out the spikes is lost');
 
   const geometry = new THREE.BufferGeometry();
+  const rest = new THREE.Matrix4();
   const layers = (extras: object, changes: THREE.MeshStandardMaterialParameters = {}) => {
     const material = new THREE.MeshStandardMaterial(changes);
     material.userData = extras;
-    return heroLayers(material, geometry, heroUniforms(new THREE.Vector3(1, 0, 0)));
+    return heroLayers(material, geometry, heroUniforms(), rest);
   };
   const solid = { blending: THREE.NoBlending, depthWrite: true, blendSrc: THREE.SrcAlphaFactor };
   const dark = { blending: THREE.CustomBlending, depthWrite: false, blendSrc: THREE.ZeroFactor }, glow = { ...dark, blendSrc: THREE.OneFactor };
@@ -101,6 +102,7 @@ export async function checkHeroes() {
     [layers({ additive: true }, { transparent: true }), [glow]],
   ] as const) {
     assert.deepEqual(drawn.map(({ blending, depthWrite, blendSrc }) => ({ blending, depthWrite, blendSrc })), expected);
+    assert.ok(drawn.every((layer) => layer.uniforms.rest.value === rest));
     assert.ok(drawn.every((layer) => layer.transparent), 'heroes draw after their silhouettes');
   }
 }

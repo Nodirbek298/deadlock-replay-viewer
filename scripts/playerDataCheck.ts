@@ -30,8 +30,18 @@ export function checkPlayerState() {
   const upgrades = ['upgrade_sprint_booster', 'upgrade_cardio_calibrator', 'upgrade_trophy_collector'];
   assert.equal(shop([], 9, 1600, upgrades).ready, 2, 'a queued component pays for part of its upgrade');
   assert.equal(shop([], 9, 2400, upgrades).ready, 2, 'only once');
-  assert.equal(shop(Array(9).fill(dear), 9, 1e5).blocked, 'locked');
-  assert.equal(shop(Array(12).fill(dear), 12, 1e5).blocked, 'full');
+  const carried = Array<string>(8).fill('upgrade_grit');
+  const queue = [cheap, dear];
+  Object.freeze(carried);
+  Object.freeze(queue);
+  for (const slots of [9, 10, 9]) {
+    assert.deepEqual(shop(carried, slots, 1600, queue), { ready: slots - 8, blocked: undefined }, 'unlock a slot and rewind');
+  }
+  assert.equal(shop(carried, 9, 1600, upgrades).ready, 2, 'an upgrade can reuse the last slot');
+  const full = [...carried, 'upgrade_long_range', 'upgrade_high_velocity_mag'];
+  assert.equal(shop(full, 10, 1e5, ['upgrade_sharpshooter', ...queue]).ready, 2, 'consuming two components frees one slot');
+  assert.deepEqual(shop(full, 10, 1e5), { ready: 0, blocked: 'locked' });
+  assert.deepEqual(shop(Array(12).fill(dear), 12, 1e5), { ready: 0, blocked: 'full' });
 }
 
 export function checkPlayerData(replay: Replay) {
@@ -67,7 +77,7 @@ export function checkPlayerData(replay: Replay) {
     // The recorded items trail a purchase, and several can arrive together.
     const carried = heroes[hero].stats!.findLast(stats => stats.tick < tick - 6)?.items ?? [];
     const together = purchases.slice(0, i).filter(other => other.hero === hero && other.tick > tick - 10).map(other => other.item);
-    assert.equal(itemCost(item, [...carried, ...together]), -delta, `${heroes[hero].hero} buys ${item} at ${tick}`);
+    assert.equal(-itemCost(item, [...carried, ...together]), delta, `${heroes[hero].hero} buys ${item} at ${tick}`);
   }
   if (first) {
     const shrine = bossKills.find(({ kind }) => kind === 'Shrine')!;

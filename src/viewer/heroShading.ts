@@ -507,6 +507,7 @@ export function createHeroPasses() {
   return {
     /** Draws the body that a hero has in each frame. */
     add: (hero: { shaded: ShadedHero }) => void heroes.add(hero),
+    remove: (hero: { shaded: ShadedHero }) => void heroes.delete(hero),
 
     render(renderer: THREE.WebGLRenderer, camera: THREE.Camera) {
       const target = renderer.getRenderTarget();

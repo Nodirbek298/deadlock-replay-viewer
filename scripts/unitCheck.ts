@@ -211,7 +211,8 @@ async function checkModels() {
       return names;
     };
     const look: Look = { tick: 0, model: '', skin: 0, scale: 1, mask: 5, invulnerable: false };
-    const running = gltf.animations.find((clip) => /run/.test(clip.name) && !clip.userData.additive)!.userData.index;
+    const running = gltf.animations.find((clip) => /run/.test(clip.name) && !clip.userData.additive)?.userData.index;
+    assert.ok(typeof running === 'number' && Number.isInteger(running) && running >= 0 && running < 128);
     const figure: Figure = {
       looks: [look, { ...look, tick: 8, scale: 1.1, mask: 18 }], until: 99, width: 2,
       poses: Uint32Array.of(0, packLayer(running, 0, 1, 0), 16, packLayer(running, 0, 1, 32768)),

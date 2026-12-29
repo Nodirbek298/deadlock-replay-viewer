@@ -212,7 +212,7 @@ export async function loadMap(show: (map: THREE.Object3D) => void, signal: Abort
   const cells = userData.cells = createMapCells();
   const drawn = createMapDraw();
   loadSight().then((sight) => signal.aborted || cells.setSight(sight));
-  const light = loadLight().catch((error) => console.warn('Without the baked light:', error));
+  const light = loadLight(signal).catch((error) => console.warn('Without the baked light:', error));
   const draco = new DRACOLoader();
   const { plugin, filled } = pictures(({ pbrMetallicRoughness: surface, emissiveTexture, extras }) => [
     // The smoke of a veil is no color, and windows keep a layer of theirs in the place of the metalness.

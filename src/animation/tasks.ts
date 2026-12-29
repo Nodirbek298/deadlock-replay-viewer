@@ -213,6 +213,55 @@ function reach(pose: BonePose, parents: number[], bone: number, weight: number) 
   put(pose, parents, bone, tip, true);
 }
 
+/** Retain a grip across a change of clips only when both recorded poses hold the same part of the weapon. */
+export function weaponBlend({ bones, parents }: ClipLibrary) {
+  const weapon = bones.indexOf('weapon');
+  const hands = ['R', 'L'].flatMap(side => {
+    const hand = bones.indexOf('hand_' + side), grip = bones.indexOf('weaponHand_' + side);
+    if (weapon < 0 || hand < 0 || parents[grip] !== weapon) return [];
+    return [{ hand, grip, offset: new Float32Array(3), held: false }];
+  });
+  if (!hands.length) return blend;
+
+  function offset(pose: BonePose, hand: number, grip: number, out: Float32Array) {
+    tip.read(pose, parents, hand);
+    goal.read(pose, parents, grip);
+    for (let k = 0; k < 3; k++) out[k] = tip.position[k] - goal.position[k];
+    return Math.hypot(out[0], out[1], out[2]);
+  }
+
+  return (a: BonePose, b: BonePose, t: number) => {
+    for (const link of hands) {
+      const { hand, grip } = link;
+      link.held = offset(a, hand, grip, link.offset) < 0.03 && offset(b, hand, grip, local) < 0.03;
+      if (!link.held) continue;
+      for (let k = 0; k < 3; k++) {
+        const i = grip * 3 + k;
+        if (Math.abs(a.position[i] - b.position[i]) > 0.06) link.held = false;
+        link.offset[k] += (local[k] - link.offset[k]) * t;
+      }
+    }
+    blend(a, b, t);
+    let anchored = false;
+    for (const link of hands) {
+      if (!link.held) continue;
+      const { hand, grip } = link;
+      tip.read(a, parents, hand);
+      goal.read(a, parents, grip);
+      for (let k = 0; k < 3; k++) goal.position[k] += link.offset[k];
+      goal.rotation.set(tip.rotation);
+      reach(a, parents, hand, 1);
+      // Only the primary grip can move the weapon if the arm is too short.
+      if (anchored) continue;
+      anchored = true;
+      for (let k = 0; k < 3; k++) local[k] = tip.position[k] - goal.position[k];
+      goal.read(a, parents, weapon);
+      for (let k = 0; k < 3; k++) goal.position[k] += local[k];
+      put(a, parents, weapon, goal, false);
+    }
+  };
+}
+
 /** Height above the floor needed by the boot vertices in this bone's local space. */
 function clearance(vertices: number[], rotation: Float32Array) {
   const [x, y, z, w] = rotation;

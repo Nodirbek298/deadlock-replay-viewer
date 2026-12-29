@@ -5,7 +5,7 @@ import { heroAnimator } from '../src/animation/animator.ts';
 import { createPose } from '../src/animation/library.ts';
 import type { ClipLibrary } from '../src/animation/library.ts';
 import { recordedPose } from '../src/animation/recorded.ts';
-import { taskRunner } from '../src/animation/tasks.ts';
+import { blend, taskRunner, weaponBlend } from '../src/animation/tasks.ts';
 import {
   ADDITIVE, BLEND, CACHE_READ, CACHE_WRITE, EMPTY_POSE, FOLLOW, MODEL_SPACE, SAMPLE, TWO_BONE_IK, createTask, recipeSizes,
 } from '../src/replay/recipe.ts';
@@ -123,6 +123,34 @@ export function checkTasks() {
     heroId: 15, recipes, health: new Uint16Array(48).fill(100), moves: new Uint16Array(48).fill(ON_GROUND), motion: new Float32Array(192),
   } as unknown as HeroTrack;
   const play = recordedPose(table, hero, topologies)!;
+  const boneBits = 32 - Math.clz32(bones);
+  const start = bits([0, wide], [0, 16], [4, boneBits], [2, boneBits], [0, 2]);
+  const end = bits([0, wide], [32768, 16], [1, wide], [32768, 16], [255, 8], [0, 1], [4, boneBits], [2, boneBits], [0, 2]);
+  const carrying = {
+    ...table, parents: table.parents.with(4, 0),
+    bones: table.bones.with(2, 'hand_R').with(4, 'weapon').with(5, 'weaponHand_R'),
+    rest: { ...table.rest, position: table.rest.position.slice().fill(0, 15, 18) },
+  };
+  const carry = recordedPose(carrying, { ...hero, recipes: {
+    sizes: recipes.sizes, topology: Uint16Array.of(1, 2), ends: Uint32Array.of(start.length, start.length + end.length),
+    data: Uint8Array.from([...start, ...end]),
+  } }, [undefined, Uint8Array.of(SAMPLE, 0, 0, FOLLOW, 0, 0), Uint8Array.of(...topologies[1]!, FOLLOW, 2, 0)])!;
+  for (const tick of [0, 0.5, 1, 1.5, 2, 1]) {
+    const held = carry(tick)!;
+    assert.ok(place(carrying, held, 'weaponHand_R').position.distanceTo(place(carrying, held, 'hand_R').position) < 1e-5,
+      'a prop stays with its hand across a change in animation tasks');
+  }
+  const blendGrip = weaponBlend(carrying);
+  for (const bone of [2, 5]) {
+    const from = structuredClone(carry(0)!);
+    const to = carry(2)!;
+    to.position[bone * 3] += 0.3;
+    if (bone === 5) to.position[4 * 3] -= 0.3;
+    const released = structuredClone(from);
+    blend(released, to, 0.5);
+    blendGrip(from, to, 0.5);
+    assert.deepEqual(from, released, 'leave a released or moving grip alone');
+  }
   const spine = (sample: number) => new THREE.Euler().setFromQuaternion(new THREE.Quaternion().fromArray(play(sample)!.rotation, 4), 'ZYX');
   assert.ok(Math.abs(spine(0).z - 0.4) < 5e-3 && Math.abs(spine(0).y) < 1e-3, 'play the recorded clips at their recorded time');
   assert.ok(Math.abs(spine(1).z - 0.25) < 5e-3, 'halfway between two recordings');

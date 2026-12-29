@@ -3,7 +3,6 @@ import { formatClock, isStanding, sampleHero, sampleUnit } from '../replay/sampl
 import type { HeroState, UnitState } from '../replay/sample.ts';
 import type { HeroTrack, Objective, Replay, Unit, UnitTarget } from '../replay/types.ts';
 import { campRemaining, lastAtOrBefore, objectiveStatus, ziplineTeams } from '../replay/timeline.ts';
-import { watchSize } from './frames.ts';
 import { heroImage, mapImage } from './icons.ts';
 import { MAP_EXTENT } from './stage.ts';
 
@@ -92,12 +91,12 @@ export function campCountdown(replay: Replay) {
 }
 
 /** Returns a draw function for a top-down view with north (+Y) up. */
-export function createMinimap(canvas: HTMLCanvasElement, replay: Replay, fights: Fight[], requestDraw?: () => void) {
+export function createMinimap(canvas: HTMLCanvasElement, replay: Replay, fights: Fight[], requestDraw?: () => void,
+  frame: Pick<Element, 'clientWidth'> = canvas) {
   let plate = 0;
   let size = 0;
   const teamsAt = ziplineTeams(replay.ziplines);
   let teams: number[];
-  const frame = watchSize(canvas, requestDraw);
   const ctx = canvas.getContext('2d')!;
   const state = {} as HeroState;
   const symbols = new Map<string, HTMLImageElement>();

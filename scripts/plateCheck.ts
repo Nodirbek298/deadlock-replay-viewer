@@ -30,6 +30,9 @@ export function checkPlates() {
   assert.equal(heroAnchor(1, 80), 96);
   assert.equal(heroAnchor(84, 80), 128, 'the hero file overrides the head');
   assert.ok(easeAnchor(90, 91, 0.1) < 90.2 && easeAnchor(90, 60, 0.1) < 62, 'a nod barely moves the panel, a crouch does at once');
+  for (const elapsed of [0, -1 / 64, 0.5, Infinity]) {
+    assert.equal(easeAnchor(90, 112, elapsed), 112, 'a paused redraw or seek uses the current head position immediately');
+  }
   assert.equal(hudRow(450, 900), 450, 'marks at the crosshair stay in place');
   assert.ok(hudRow(100, 900) < 100 && hudRow(800, 900) > 800);
 

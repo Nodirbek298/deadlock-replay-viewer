@@ -54,6 +54,7 @@ export const heroAnchor = (id: number, head: number) => heroStatuses[id]?.bar ??
 
 /** Moves a panel's height toward the head's, slowly for a nod and fast for a crouch. */
 export function easeAnchor(from: number, to: number, seconds: number) {
+  if (seconds <= 0 || seconds >= 0.5) return to;
   const rate = 2 + 28 * THREE.MathUtils.clamp((Math.abs(to - from) - 2) / 8, 0, 1);
   return to + (from - to) * Math.exp(-rate * seconds);
 }

@@ -584,8 +584,7 @@ export function createView(container: HTMLElement, stage: Stage, replay: Replay,
           const { state } = timeline;
           const head = model?.head && drawn ? world.worldToLocal(model.head.getWorldPosition(position)).z - state.z : state.viewHeight;
           const anchor = heroAnchor(hero.heroId, head);
-          const passed = seconds - entry.anchoredAt;
-          entry.anchor = passed >= 0 && passed < 0.5 ? easeAnchor(entry.anchor, anchor, passed) : anchor;
+          entry.anchor = easeAnchor(entry.anchor, anchor, advancing ? seconds - entry.anchoredAt : 0);
           entry.anchoredAt = seconds;
           label.position.copy(group.position).setZ(state.z + entry.anchor);
           world.localToWorld(position.copy(label.position));

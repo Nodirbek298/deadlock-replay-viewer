@@ -2,6 +2,8 @@ import * as THREE from 'three';
 import { Pass } from 'three/addons/postprocessing/Pass.js';
 import type { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
 
+import { createEffectBlobs } from './effectBlobs.ts';
+import type { Blobs } from './effectBlobs.ts';
 import { BEHIND, createEffectLights, lightMaterial } from './effectLights.ts';
 import type { Lamp } from './effectLights.ts';
 import { createEffectModels, modelMaterial } from './effectModels.ts';
@@ -95,6 +97,7 @@ export interface Look {
   placing?: Placing;
   /** Set if its particles are lights, which need no row either. */
   lamp?: Lamp;
+  blobs?: Blobs;
   textures: string[];
   /** Its row of `params`, with everything that never changes, then what does and where the slots of its textures go. */
   row: Float32Array;
@@ -533,6 +536,7 @@ export function createEffectDraw(world: THREE.Object3D, textures: Textures, fog:
     haze: { value: fog.color }, hazeRange: { value: new THREE.Vector2() }, ahead: { value: new THREE.Vector3() },
   };
   const lights = createEffectLights(world, shared, toLinear, unseen);
+  const blobs = createEffectBlobs(world, unseen);
   const models = createEffectModels(world, textures, shared, blank, requestDraw);
   const materials: THREE.ShaderMaterial[] = [];
   const makeMaterial = () => quadMaterial({ ...shared, grain: { value: 1 }, maps: { value: Array(SLOTS).fill(blank) } });
@@ -614,6 +618,17 @@ export function createEffectDraw(world: THREE.Object3D, textures: Textures, fog:
         ...NO_LOOK, o, lamp: {
           beam, intensity: z.num(beam ? o.flBrightnessLumensPerMeter : o.flBrightnessLumens, 1000), reach: z.num(o.flRange, 512),
           linearity: z.num(0), skirt: z.num(o.flSkirt, 0.1), scale: z.vec(o.vColorBlend, [1, 1, 1]),
+        },
+      };
+    }
+    if (o.class === 'RenderBlobs' && textures.materials[o.hMaterial]) {
+      const vars = o.MaterialVars ?? [];
+      const color = vars.find((v: Fields) => v.strVariable === '$COLOR' || v.strVariable === '$TINT');
+      const opacity = vars.find((v: Fields) => v.strVariable === '$OPACITY');
+      return {
+        ...NO_LOOK, o, textures: [textures.materials[o.hMaterial].color], blobs: {
+          width: z.num(o.cubeWidth, 1), cutoff: z.num(o.cutoffRadius, 3.3), radius: z.num(o.renderRadius, 1.3),
+          color: color && AT[color.nVariableField ?? 6], opacity: opacity && AT[opacity.nVariableField ?? 18],
         },
       };
     }
@@ -1322,6 +1337,7 @@ export function createEffectDraw(world: THREE.Object3D, textures: Textures, fog:
     /** Turns the systems of the effects in view into quads, farthest first, in as few draw calls as their textures allow. */
     fill(roots: Iterable<System>, seconds: number) {
       quads = refracted = used = length = queue.length = 0;
+      blobs.begin();
       models.begin();
       lights.begin();
       geometry.clearGroups();
@@ -1369,6 +1385,11 @@ export function createEffectDraw(world: THREE.Object3D, textures: Textures, fog:
             system.time -= (1 - part) * STEP;
           }
         }
+        if (look.blobs) {
+          const name = look.o.hMaterial;
+          blobs.add(look.blobs, system, textures.get(look.textures[0])!, models.tint(name) ?? textures.materials[name].tint);
+          continue;
+        }
         if (look.placing) {
           models.add(look.placing, system, seconds);
           continue;
@@ -1396,6 +1417,7 @@ export function createEffectDraw(world: THREE.Object3D, textures: Textures, fog:
     },
 
     dispose() {
+      blobs.dispose();
       models.dispose();
       lights.dispose();
       geometry.dispose();

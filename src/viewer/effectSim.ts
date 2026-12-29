@@ -1877,6 +1877,23 @@ export const FORCE: Record<string, Maker<PerStep>> = {
       for (let k = 0; k < 3; k++) s.force[j + k] += b[k] * a[k] * s.weight;
     });
   },
+  IntraParticleForce(o, z) {
+    if (o.flAttractionMaxStrength) z.unsupported.add('IntraParticleForce attraction');
+    const { flRepulsionMinDistance: near = 2, flRepulsionMaxDistance: far = 4, flRepulsionMaxStrength: push = 0 } = o;
+    return each((s, i) => {
+      for (let j = i + ROW; j < s.count * ROW; j += ROW) {
+        for (let k = 0; k < 3; k++) a[k] = s.now[i + k] - s.now[j + k];
+        const d = normalize(a);
+        if (d >= far || d <= 1e-6) continue;
+        const away = push * s.weight * clamp((far - d) / Math.max(1e-6, far - near));
+        for (let k = 0; k < 3; k++) {
+          const change = a[k] * away;
+          s.force[i / ROW * 3 + k] += change;
+          s.force[j / ROW * 3 + k] -= change;
+        }
+      }
+    });
+  },
   AttractToControlPoint(o, z) {
     const at = Math.max(0, z.point(o.TransformInput)) * POINT_SIZE, amount = z.num(o.fForceAmount, 100), power = o.fFalloffPower ?? 2, [x, y, h] = o.vecComponentScale ?? [1, 1, 1];
     return each((s, i) => {

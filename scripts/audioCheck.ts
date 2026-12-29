@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import type { Entity } from '@deademx/deadlock';
 import { movementSound, recordShieldContact, trooperMeleeSound } from '../src/replay/soundEvents.ts';
+import { abilityId } from '../src/replay/ability.ts';
 import { Playback } from '../src/replay/playback.ts';
 import { replayFixture } from './replayFixture.ts';
 import type { ShieldContact, TrooperMeleeSound } from '../src/replay/types.ts';
@@ -79,6 +80,25 @@ export async function checkAudio() {
   await checkPlayback();
   const listener = { x: 0, y: 0, z: 100, rightX: 0, rightY: -1 };
   const muzzle = { x: 0, y: 0, z: 100, pitch: 0, yaw: 0, team: 0 };
+  const barrage = { ...muzzle, hero: 0, effect: true as const, weapon: abilityId('synth_barrage') };
+  const salvo = replayFixture({
+    sampleCount: 105,
+    casts: [{ tick: 8, hero: 0, ability: 'synth_barrage' }],
+    shots: [8, 8, 40, 72, 104].map(tick => ({ ...barrage, tick })),
+  });
+  const first = replaySounds(salvo, 0, 7, 8, listener);
+  assert.deepEqual([...first.keys()], ['cast'], 'one cue for a cast and simultaneous projectiles');
+  for (const tick of [40, 72, 104, 40]) {
+    const launch = replaySounds(salvo, 0, tick - 1, tick, listener);
+    assert.deepEqual([...launch.keys()], ['cast'], 'each later projectile has a launch cue, including after rewind');
+    assert.equal(launch.get('cast')!.rate, first.get('cast')!.rate);
+  }
+  assert.equal(replaySounds(salvo, 0, 40, 71, listener).size, 0);
+  assert.deepEqual([...replaySounds(salvo, 0, 7, 104, listener)], [...first], 'the initial cast wins during fast playback');
+  const nearby = replaySounds(salvo, -1, 39, 40, { ...listener, y: 100 }).get('cast');
+  assert.ok(nearby?.spatial && nearby.pan > 0 && nearby.gain < first.get('cast')!.gain);
+  assert.equal(replaySounds(salvo, -1, 39, 40, { ...listener, x: 6000 }).size, 0);
+
   const swings: TrooperMeleeSound[] = [];
   function swing(tick: number, handle: number, y: number, active = true, name = 'CNPC_Trooper', hash = 2559318663) {
     const source = { active, handle, class: { name } } as Entity;

@@ -56,6 +56,7 @@ export const WALKER_BEAM = { modifier: abilityId('citadel_ability_tier2boss_lase
 /** Bebop's Hyper Beam goes from his arm the way his ability aims. Its width and the radii around him and around its end are in units. */
 export const HYPER_BEAM = { id: 7029504413591768978n, attachment: 46, length: 70 * 39.37, sizes: [2.9 * 39.37, 5 * 39.37, 4 * 39.37] };
 const ZAP = 18215990143870461889n;
+const FLOATING_HEALTH = 8918775066994872992n;
 
 /** Control point 1 of effects that the game's code sizes itself. Dust Devil: its radius, its height above the ground and its own height. */
 const SIZES = new Map([[17465975208551155299n, [4 * 39.37, 0.5 * 39.37, 8 * 39.37]]]);
@@ -393,7 +394,10 @@ export function effectRecorder(
     const index = virtual--;
     held.set(slot, { what, index });
     const entry = begin(index, id, tick, handle);
-    row(entry, tick, 0, attach(index, handle), 0, 0, 0, 0);
+    const anchor = attach(index, handle);
+    row(entry, tick, 0, anchor, 0, 0, 0, 0);
+    // The apple spawns at point 10, then follows point 0 with its glow.
+    if (id === FLOATING_HEALTH) row(entry, tick, 10, anchor, 0, 0, 0, 0);
     // Projectiles emit while this is set, which their files expect of the game's code.
     if (flight >= 0) row(entry, tick, 5, -1, 0, 1, 0, 0);
     arrange(index, entry, PREVIEW, tick);

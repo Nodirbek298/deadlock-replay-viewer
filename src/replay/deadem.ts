@@ -1225,7 +1225,7 @@ export const deademParser: ReplayParser = {
     };
 
     /** Pickups whose effects play, and when a hero began to draw them in. */
-    const lying = new Map<number, { entity: Entity; what: string; pull?: { tick: number; hero: number } }>();
+    const lying = new Map<number, { entity: Entity; what: string; pull?: { tick: number; hero: number; from: number[]; flight?: Pull } }>();
     /** What an effect is held for: a pooled pickup counts its uses. */
     const lies = untilUpdate((entity) => (entity.getField('m_bActive') === false || (effectFlagsOf(entity) ?? 0) & EF_NODRAW
       ? '' : `${entity.getField<number>('m_nSubclassID')} ${entity.getField<number>('m_ubInterpolationFrame')}`));
@@ -1242,17 +1242,17 @@ export const deademParser: ReplayParser = {
         if (entity.active && lies(entity) === what) {
           const hero = pull ? -1 : vacuumHero(entity);
           if (hero < 0) continue;
-          held.pull = { tick, hero };
-          const { claim } = PICKUP_PARTICLES.get(entity.getField<number>('m_nSubclassID') ?? 0) ?? {};
+          // By the time the pickup disappears, its handle may already belong to the next drop.
+          const { claim, pull: flight } = PICKUP_PARTICLES.get(entity.getField<number>('m_nSubclassID') ?? 0) ?? {};
+          held.pull = { tick, hero, from: position(entity), flight };
           if (claim) effects.burst(BigInt(claim), handle, tick);
           continue;
         }
         lying.delete(handle);
         stopLying(handle);
-        const flight = pull && PICKUP_PARTICLES.get(entity.getField<number>('m_nSubclassID') ?? 0)?.pull;
-        if (!flight) continue;
+        if (!pull?.flight) continue;
         const { pos } = tracks[pull.hero];
-        effects.reroute(handle, pullWay(flight, position(entity), (at) => {
+        effects.reroute(handle, pullWay(pull.flight, pull.from, (at) => {
           const k = Math.min(at * 3, pos.length - 3);
           return [pos[k], pos[k + 1], pos[k + 2] + SOUL_HEIGHT];
         }, pull.tick, tick, demo.server?.tickRate ?? 64));

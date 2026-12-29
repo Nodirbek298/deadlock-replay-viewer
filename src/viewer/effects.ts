@@ -896,7 +896,7 @@ export function createEffects(replay: Replay & { effects: EffectStream }, stage:
         item.root.part = done ? part : 1;
         visible.push(item.root);
       }
-      if (!bullets!.update(tick, step, part, deadline, (sphere, far) => inPicture(sphere, frustum, far), visible)) behind = true;
+      if (!bullets!.update(tick, step, part, deadline, (sphere, far) => inPicture(sphere, frustum, far), visible, advancing)) behind = true;
       draw.fill(visible, tick / tickRate);
       for (const [id, item] of playing) if (item.used < frame - 120 || tick >= ends[id] || tick < stream.tick[id]) playing.delete(id);
       foresee(tick, frustum);

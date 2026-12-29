@@ -86,17 +86,21 @@ function checkSkipped(replay: Replay, table: Weapons) {
   };
   assert.deepEqual([flying('near'), flying('astray')], [0, 1], 'only a tracer that starts elsewhere shows far beside the way of its bullet');
 
-  const barrel = new THREE.Vector3(10, 0, 0);
+  let barrel: THREE.Vector3 | undefined;
   const rounds = createBullets({ ...replay, hits: [] }, { 1: { ...table[1], tracer: 'near' } }, {}, systemOf,
     { eye: [0, 0, 0], ground: () => undefined }, () => barrel);
-  const tracer = (tick: number) => {
+  const tracer = (tick: number, advancing = false) => {
     const drawn: System[] = [];
-    rounds.update(tick, tick, 1, Infinity, () => true, drawn);
+    rounds.update(tick, tick, 1, Infinity, () => true, drawn, advancing);
     return drawn[0].points[0];
   };
-  assert.ok(tracer(2) > 0);
+  const unposed = tracer(1);
+  barrel = new THREE.Vector3(10, 0, 0);
+  assert.equal(tracer(1, true), unposed, 'an in-flight tracer does not jump to a late model during playback');
+  assert.ok(tracer(1) > unposed, 'a paused tracer picks up the muzzle when the shooter loads');
+  assert.ok(tracer(2, true) > 0);
   barrel.x = -10;
-  assert.ok(tracer(3) > 0, 'continuous playback keeps the muzzle at the time of the shot');
+  assert.ok(tracer(3, true) > 0, 'continuous playback keeps the muzzle at the time of the shot');
   rounds.reset();
   assert.ok(tracer(3) < 0, 'seeking rebuilds the tracer from the selected pose');
 

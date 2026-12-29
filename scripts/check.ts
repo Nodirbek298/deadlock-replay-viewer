@@ -94,6 +94,8 @@ const cutaway = orbitCutaway(focus, undefined, undefined, hole);
 cutaway(shader);
 assert.ok(shader.fragmentShader.includes('#include <clipping_planes_fragment>'));
 assert.ok(shader.fragmentShader.includes('vViewPosition.z < orbitFocus.x'));
+assert.ok(shader.fragmentShader.includes('dot(vNormal, relative) < -base * up') &&
+  shader.fragmentShader.includes('height > -base && !slope'), 'orbit cutaway keeps ramps that pass under the hero');
 assert.equal(shader.uniforms.holeDepth, hole);
 focus.set(320, 75);
 assert.equal(shader.uniforms.orbitFocus.value, focus, 'camera changes update the map without recompiling');

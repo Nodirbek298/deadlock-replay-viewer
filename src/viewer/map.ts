@@ -159,7 +159,11 @@ export function orbitCutaway(focus: THREE.Vector2, snow?: THREE.DataTexture,
         float foreground = smoothstep(0.0, 0.4 * orbitFocus.x, relative.z);
         float opening = orbitFocus.y + foreground * (2.0 * orbitFocus.y + 1.6 * orbitDrop);
         float radius = length(relative.xy * vec2(0.68, 1.0));
-        if (height > -0.80 * orbitFocus.y - foreground * orbitDrop && radius < opening * (0.97 + 0.06 * noise)) discard;
+        float base = 0.64 * orbitFocus.y + foreground * orbitDrop;
+        // A ramp can rise into the opening while its plane still passes below the hero.
+        float up = dot(vNormal, viewMatrix[1].xyz);
+        bool slope = up > 0.55 && dot(vNormal, relative) < -base * up;
+        if (height > -base && !slope && radius < opening * (0.97 + 0.06 * noise)) discard;
       }
     `).replace('#include <opaque_fragment>', `
       #include <opaque_fragment>

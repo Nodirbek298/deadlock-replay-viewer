@@ -3,8 +3,7 @@ import { getEventListeners } from 'node:events';
 import { readFileSync } from 'node:fs';
 import * as THREE from 'three';
 
-import { recordedPose } from '../src/animation/recorded.ts';
-import { Place } from '../src/animation/tasks.ts';
+import { bindRig, recordedPose } from '../src/animation/recorded.ts';
 import { MODEL, SIDE } from '../src/replay/effects.ts';
 import type { EffectStream, Replay, Team } from '../src/replay/types.ts';
 import { statusUniforms } from '../src/viewer/bodyStatus.ts';
@@ -14,6 +13,7 @@ import { loadFigure } from '../src/viewer/figureModel.ts';
 import { toSource } from '../src/viewer/heroModel.ts';
 import { EFFECT_MODEL } from '../src/viewer/lighting.ts';
 import type { Stage } from '../src/viewer/stage.ts';
+import { model } from './poses.ts';
 import { readClips } from './recipeCheck.ts';
 
 /** Effects of the demos that may draw nothing, each for something the viewer does not have. */
@@ -408,7 +408,7 @@ async function checkTomes(replay: Replay, stream: EffectStream) {
   }
 }
 
-async function checkEffectPose(replay: Replay, stream: EffectStream, names: Record<string, string>, name: string, a: number, b: number) {
+async function checkEffectPose(replay: Replay, stream: EffectStream, names: Record<string, string>, name: string, a: number, b: number, offset = 16) {
   const start = replay.matchId === '149213230' ? a : replay.matchId === '147726071' ? b : 0;
   if (!start) return;
   const id = stream.effect.findIndex((kind, i) => stream.tick[i] === start && names[stream.ids[kind]] === name);
@@ -417,23 +417,13 @@ async function checkEffectPose(replay: Replay, stream: EffectStream, names: Reco
   const library = await readClips(hero.heroId);
   const read = recordedPose(library, hero, replay.topologies)!;
   const play = await player(replay, only(stream, id));
-  const place = new Place(), root = new THREE.Group(), object = toSource(root, 1);
-  const joints = library.bones.map(name => {
-    const joint = new THREE.Object3D();
-    joint.name = name;
-    root.add(joint);
-    return joint;
-  });
+  const { scene } = await model(hero.heroId);
+  const rig = bindRig(scene, library), object = toSource(scene, 1);
   const wearer = play.heroes[index], at = placeOf(replay, stream, id);
   wearer.group.add(object);
   wearer.model = { object, library };
   const step = (tick: number, advancing = false) => {
-    const pose = read(tick / replay.ticksPerSample)!;
-    joints.forEach((joint, bone) => {
-      place.read(pose, library.parents, bone);
-      joint.position.fromArray(place.position);
-      joint.quaternion.fromArray(place.rotation);
-    });
+    rig.write(read(tick / replay.ticksPerSample)!);
     play.update(at, tick, 500, undefined, Infinity, advancing);
   };
   step(start);
@@ -441,11 +431,11 @@ async function checkEffectPose(replay: Replay, stream: EffectStream, names: Reco
   for (const scale of [1, 1.6]) {
     wearer.group.scale.setScalar(scale);
     step(start - 1);
-    for (let tick = start; tick <= start + 16; tick++) step(tick, true);
+    for (let tick = start; tick <= start + offset; tick++) step(tick, true);
     const live = play.drawn().corners;
     assert.ok(live.length);
     step(start - 1);
-    step(start + 16);
+    step(start + offset);
     const sought = play.drawn().corners;
     assert.equal(sought.length, live.length);
     assert.ok(sought.every((v, j) => Math.abs(v - live[j]) < 0.001), name + ' keeps its playback positions after a seek');
@@ -567,6 +557,9 @@ export async function checkEffectsPlay(replay: Replay) {
     await checkEffectPose(replay, stream, names, 'generic/generic_health_regen', 2438, 2526);
     await checkEffectPose(replay, stream, names, 'generic/generic_lifesteal', 6986, 3132);
     await checkEffectPose(replay, stream, names, 'environment/zip_line_attach_speed', 469, 992);
+    await checkEffectPose(replay, stream, names, 'weapon_fx/bookworm/bookworm_muzzle_flash', 1547, 929, 5);
+    await checkEffectPose(replay, stream, names, 'weapon_fx/inferno/inferno_muzzle_flash', 1619, 0, 2);
+    await checkEffectPose(replay, stream, names, 'weapon_fx/mcginnis/mcginnis_muzzle_flash', 0, 1419, 5);
     await checkLongSeeks(replay, stream, names);
     const all = new Map<number, number[]>();
     stream.effect.forEach((kind, i) => {

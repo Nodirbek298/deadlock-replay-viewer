@@ -1,11 +1,15 @@
 import type { Playback } from '../replay/playback.ts';
 
-export function createRecording(file: File, failed: (message: string) => void) {
+export function createRecording(file: File, failed: (message: string) => void, ready?: () => void) {
   const media = new Audio();
   const url = URL.createObjectURL(file);
   let lastTick = -1;
   let closed = false;
   media.onerror = () => failed('Cannot read this recording. Choose a playable audio or video file.');
+  media.oncanplay = () => {
+    media.oncanplay = null;
+    ready?.();
+  };
   media.src = url;
 
   function pause() {
@@ -41,12 +45,12 @@ export function createRecording(file: File, failed: (message: string) => void) {
 
   function dispose() {
     closed = true;
-    media.onerror = null;
+    media.onerror = media.oncanplay = null;
     pause();
     media.removeAttribute('src');
     media.load();
     URL.revokeObjectURL(url);
   }
 
-  return { update, pause, dispose };
+  return { name: file.name, update, pause, dispose };
 }

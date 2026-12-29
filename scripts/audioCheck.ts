@@ -74,6 +74,12 @@ export function checkAudio() {
 
   assert.deepEqual([...at(1).keys()], ['shot'], 'pellets share one muzzle report and a miss never confirms a hit');
   assert.equal(replaySounds(replay, 0, 1, 1.999, listener).size, 0, 'exclude the previous tick and future shots');
+  const loop = { loopStart: 5, loopEnd: 9, wraps: 1 };
+  const wrapped = (from: number, tick: number, wraps = 1) =>
+    [...replaySounds(replay, 0, from, tick, listener, { ...loop, wraps }).keys()].sort();
+  assert.deepEqual(wrapped(7, 5), ['cast', 'hit'], 'play the tail and the first tick without the out point or the skipped middle');
+  assert.deepEqual(wrapped(6, 6), ['cast', 'hit', 'unit'], 'a full loop can return to the same tick');
+  assert.deepEqual(wrapped(8, 5, 2), wrapped(6, 6), 'multiple wraps include the whole loop once');
   assert.ok(at(2).get('nearby')!.pan > 0, 'prefer the closer shooter on the right');
   assert.ok(at(3, -1).get('nearby')!.pan < 0, 'a trooper in free camera is never a personal shot');
   assert.equal(at(4).size, 0, 'ignore distant shots');

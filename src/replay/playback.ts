@@ -57,6 +57,7 @@ export class Playback {
   willPlay = false;
   loopStart?: number;
   loopEnd?: number;
+  wraps = 0;
   private previous?: number;
   private landed?: number;
   private ahead?: number;
@@ -102,6 +103,7 @@ export class Playback {
   }
 
   seek(tick: number) {
+    this.wraps = 0;
     tick = Math.max(this.firstTick, Math.min(tick, this.endTick));
     this.ahead = tick > this.lastTick ? tick : undefined;
     this.tick = Math.min(tick, this.lastTick);
@@ -179,13 +181,16 @@ export class Playback {
   }
 
   advance(now: number, speed: number) {
+    this.wraps = 0;
     if (!this.playing) return this.tick;
     // Discard time spent in a background tab or before the most recent seek.
     const elapsed = Math.min(Math.max(now - (this.previous ?? now), 0), 100);
     this.previous = now;
     let next = this.tick + elapsed * this.replay.tickRate * speed / 1000;
     if (this.loopStart !== undefined && this.loopEnd !== undefined && next >= this.loopEnd) {
-      next = this.loopStart + (next - this.loopStart) % (this.loopEnd - this.loopStart);
+      const span = this.loopEnd - this.loopStart;
+      this.wraps = Math.floor((next - this.loopStart) / span);
+      next = this.loopStart + (next - this.loopStart) % span;
     }
     if (next >= this.lastTick) this.seek(next);
     else this.tick = next;

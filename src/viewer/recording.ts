@@ -21,7 +21,7 @@ export function createRecording(file: File, failed: (message: string) => void) {
     }
     if (media.volume !== volume) media.volume = volume;
     if (media.playbackRate !== speed) media.playbackRate = speed;
-    const jump = lastTick !== from || player.tick < from;
+    const jump = lastTick !== from || player.tick < from || player.wraps > 0;
     lastTick = player.tick;
     if (jump || (!media.seeking && Math.abs(media.currentTime - time) > 0.09 * Math.max(1, speed))) {
       media.currentTime = time;

@@ -235,7 +235,9 @@ for (const speed of [0.25, 0.5, 1, 1.5, 2, 4, 8, 16]) {
   assert.equal(player.advance(0, 1), 2);
   assert.equal(player.advance(15.625, 1), 3);
   assert.equal(player.advance(46.875, 8), 3, 'carry overshoot through multiple loops');
+  assert.equal(player.wraps, 4, 'one frame can traverse the entire loop and land on the same tick');
   player.seek(7);
+  assert.equal(player.wraps, 0);
   assert.equal(player.loopStart, undefined, 'seeking outside exits the loop');
   player.markIn();
   player.seek(player.lastTick);

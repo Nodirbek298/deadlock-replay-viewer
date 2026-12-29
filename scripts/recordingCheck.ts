@@ -75,6 +75,16 @@ export async function checkRecording() {
     media.play = play;
     at(132);
     assert.ok(!media.paused, 'sound refused before the first click starts after it');
+    player.markIn();
+    player.seek(136);
+    player.markOut();
+    player.advance(0, 1);
+    at(132);
+    media.currentTime = 69 / 64;
+    const from = player.tick;
+    player.advance(15.625, 4);
+    track.update(player, from, 4, 0.42, 64);
+    assert.equal(media.currentTime, 68 / 64, 'a complete loop resyncs a recording even inside the drift tolerance');
     track.dispose();
     assert.ok(media.paused);
   } finally {

@@ -370,9 +370,11 @@ export function taskRunner(library: ClipLibrary, current?: BonePose) {
         continue;
       }
       const other = poses[task.b];
+      // In a full-body roll, adjacent bones can take opposite paths around a half turn in model space.
+      const fullBody = !task.maskCount || (task.maskCount === 1 && task.masks[0].type === MASK_CONSTANT);
       if (!pose || !other) poses[i] = pose ?? other;
       else if (type === ADDITIVE) addPose(pose, other, weight, mask(library, task));
-      else if (type === MODEL_SPACE) blendInModel(pose, other, parents, weight, mask(library, task));
+      else if (type === MODEL_SPACE && !fullBody) blendInModel(pose, other, parents, weight, mask(library, task));
       else blend(pose, other, weight, mask(library, task));
     }
     return poses[count - 1] ?? copy(0, library.rest);

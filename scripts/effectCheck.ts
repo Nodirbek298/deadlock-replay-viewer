@@ -168,7 +168,7 @@ export function checkEffects() {
   const value = new Compiler().num(mapped)({ seed: 1, now, time: 0 } as System, 0);
   assert.ok(value >= 2 && value <= 3, 'a random input keeps none of the mapping it had before');
   const systems: Record<string, SystemData> = {};
-  for (const file of readdirSync(`${FX}/systems`)) if (/^(abilities-(familiar|inferno|shiv|tengu)|environment|generic|trooper|npc-tier2boss|weapon_fx-npc)\.bin$/.test(file)) Object.assign(systems, JSON.parse(gunzipSync(readFileSync(`${FX}/systems/${file}`)).toString()));
+  for (const file of readdirSync(`${FX}/systems`)) if (/^(abilities-(familiar|inferno|shiv|tengu)|environment|generic|trooper|npc-tier2boss|weapon_fx-npc|upgrades)\.bin$/.test(file)) Object.assign(systems, JSON.parse(gunzipSync(readFileSync(`${FX}/systems/${file}`)).toString()));
   for (const { id } of [...UNIT_BEAMS.values(), { id: WALKER_BEAM.aim }, { id: WALKER_BEAM.fire }]) assert.ok(index.effects[id.toString(36)], `effect ${id}`);
 
   const asked = new Set<string>();
@@ -202,6 +202,32 @@ export function checkEffects() {
     lock.settle();
     assert.equal(lock.now[0], expected, 'only the single-tick jump exceeds the authored lock distance');
   }
+  const ward = compileEffect(name => systems[name], 'particles/upgrades/guardian_ward_buff_shield_detail.vpcf', known)!;
+  const bone = { hitboxes: [[0, 0, 0, 0, 0, 0, 0]], bones: Float32Array.of(1, 0, 0, 0, 1, 0, 0, 0, 1, 500, -125, 100) };
+  for (const bodies of [[], [bone]]) {
+    const glyphs = new System(ward, 42, { world, bodies });
+    glyphs.setPoint(0, 500, -125, 40);
+    glyphs.settle();
+    glyphs.step(STEP);
+    assert.equal(glyphs.count, 8);
+    for (let i = 0; i < glyphs.count * ROW; i += ROW) {
+      const radius = Math.hypot(glyphs.now[i] - 500, glyphs.now[i + 1] + 125);
+      assert.ok(Math.abs(radius - 35) < 0.001, 'choosing a target preserves the ward ring, even before the model loads');
+    }
+  }
+  const pull = start(compileEffect(() => ({
+    nInitialParticles: 1,
+    init: [{ class: 'SetHitboxToModel' }],
+    op: [{ class: 'MoveToHitbox', flLifeTimeLerpStart: 0.25, flLifeTimeLerpEnd: 0.5 }],
+  }), 'pull')!);
+  pull.root.bodies[0] = bone;
+  pull.step(STEP);
+  assert.equal(pull.now[0], 0);
+  bone.bones[9] = 160;
+  pull.step(0.375);
+  assert.ok(pull.now[0] > 0 && pull.now[0] < 160, 'a glyph moves toward the current bone late in life');
+  pull.step(0.125);
+  assert.deepEqual([...pull.now.slice(0, 6)], [160, -125, 100, 160, -125, 100]);
   const apple = start(compileEffect(name => systems[name], 'particles/environment/health_pack_floating_world.vpcf', known)!);
   apple.setPoint(10, 0, 0, 60);
   apple.settle();

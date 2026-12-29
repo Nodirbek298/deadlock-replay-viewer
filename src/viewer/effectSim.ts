@@ -550,7 +550,7 @@ function onBody(s: System, i: number, body: Body, salt: number, scale: number[],
     }
     toBody(s, i, body);
   }
-  setPosition(s, i, b);
+  return b;
 }
 
 function bodyPosition({ now }: System, i: number, { bones }: Body, out: number[]) {
@@ -940,17 +940,20 @@ export const INIT: Record<string, Maker<PerParticle>> = {
     };
   },
   CreateOnModel(o, z) {
+    const place = o.class === 'CreateOnModel';
     const point = modelPoint(o), salt = z.salt += 8, scale = z.vec(o.vecHitBoxScale, [1, 1, 1]), up = z.vec(o.vecDirectionBias);
     return (s, i) => {
       const body = s.root.bodies[point];
       if (!body?.hitboxes.length) {
-        placeAt(s, point, i, a);
         s.now[i + HITBOX] = -1;
+        if (!place) return;
+        placeAt(s, point, i, a);
         return setPosition(s, i, a);
       }
       scale(s, i, c);
       up(s, i, d);
-      onBody(s, i, body, salt, c, d);
+      const target = onBody(s, i, body, salt, c, d);
+      if (place) setPosition(s, i, target);
     };
   },
   SetHitboxToModel: (o, z) => INIT.CreateOnModel(o, z),
@@ -1495,6 +1498,22 @@ export const OP: Record<string, Maker<PerStep>> = {
       unrotate(points, at + 12, a);
       rotate(points, at, a);
       for (let k = 0; k < 3; k++) now[i + NORMAL + k] = a[k];
+    });
+  },
+  MoveToHitbox(o) {
+    const point = modelPoint(o), start = o.flLifeTimeLerpStart ?? 0, span = Math.max(1e-6, (o.flLifeTimeLerpEnd ?? 1) - start);
+    const previous = o.flPrevPosScale ?? 1;
+    return each((s, i) => {
+      const body = s.root.bodies[point], box = s.now[i + HITBOX];
+      if (!body || box < 0 || box >= body.hitboxes.length) return;
+      const t = s.weight * clamp((lived(s, i) - start) / span);
+      if (!t) return;
+      bodyPosition(s, i, body, b);
+      for (let k = 0; k < 3; k++) {
+        const shift = (b[k] - s.now[i + k]) * t;
+        s.now[i + k] += shift;
+        s.now[i + PREV + k] += shift * previous;
+      }
     });
   },
   LockToBone(o, z) {

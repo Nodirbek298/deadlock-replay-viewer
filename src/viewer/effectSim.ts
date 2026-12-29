@@ -59,7 +59,7 @@ const PATH = 51;
 export const ROW = 55;
 const POS = 0, PREV = 3, LIFE = 6, RADIUS = 7, ROLL = 8, ROLL_SPEED = 9, COLOR = 10, ALPHA = 13, BIRTH = 14, SEQUENCE = 15, ID = 17,
   YAW = 18, NORMAL = 26, PARENT = 40, LOCAL = 44, HITBOX = 47;
-const VECTORS = new Set([0, 2, 6, 15, 17, 21, 22, 30, 32]);
+export const VECTORS = new Set([0, 2, 6, 15, 17, 21, 22, 30, 32]);
 /** Attributes the files give in degrees. */
 const ANGLES = new Set([4, 5, 12, 20]);
 
@@ -673,10 +673,11 @@ export const INIT: Record<string, Maker<PerParticle>> = {
     };
   },
   RandomColor(o, z) {
+    const at = AT[o.nFieldOutput ?? 6];
     const salt = z.salt++, { ColorMin: low = [1, 1, 1], ColorMax: high = [1, 1, 1] } = o;
     return (s, i) => {
       const t = random(s.seed, s.now[i + ID], salt);
-      for (let k = 0; k < 3; k++) s.now[i + COLOR + k] = low[k] + (high[k] - low[k]) * t;
+      for (let k = 0; k < 3; k++) s.now[i + at + k] = low[k] + (high[k] - low[k]) * t;
     };
   },
   RandomSequence: (o, z) => randomSequence(o, z, SEQUENCE),

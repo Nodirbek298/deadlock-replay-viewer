@@ -77,10 +77,13 @@ These come from the `ability_hud_elements` folder unless a file is named.
 
 | Element | Panorama source | Size | Colour | Position |
 | --- | --- | --- | --- | --- |
+| Crosshair | Replay frame | Four 2×2 marks around a 2×2 opening, in screen pixels (frame) | White, replaced by three orange bars while reloading | Centre of the shoulder view |
 | Stamina | `element_charges` `.charge_fg` | 130 ring, 125 in the game | `#F0EFF2` at 60%, `#F5DF78` while refilling (frame) | Lower quarter of the ring, right to left |
 | Ammo | `element_gun` `#ammo_panel` | 13 text, 16 in the game | Followed team, capacity at 20% (frame) | 73 below the crosshair, 80 in the game |
 | Reload | `element_gun` `#attack_delayed_progress_bar` | 102 ring, 100 in the game | `#F15A3E` | Around the crosshair |
 | Zipline boost | `citadel_hud_zipline_boost_icon` | 47 disc, 45 in the game | Off-black at 55%, team ring while it recharges | Right of the crosshair |
+
+In replay 149213230, follow Shiv at tick 1037, seek to 2125 during reload and rewind to 1037. The opening between the four marks should return at the same point as the middle reload bar. Orbit camera, Map View and Hide HUD should hide both states.
 
 ## Playback bar
 

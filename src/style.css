@@ -609,11 +609,11 @@ body[data-camera='shoulder'] {
   position: absolute;
   top: 50%;
   left: 50%;
-  width: 6px;
-  height: 6px;
-  border: 1.5px solid rgb(255 255 255 / 0.85);
-  border-radius: 50%;
-  box-shadow: 0 0 2px #000;
+  width: 2px;
+  height: 2px;
+  color: rgb(255 255 255 / 0.85);
+  box-shadow: -2px 0, 2px 0, 0 -2px, 0 2px;
+  filter: drop-shadow(0 0 1px #10130d);
   translate: -50% -50%;
   pointer-events: none;
 }
@@ -3161,10 +3161,10 @@ body[data-map] #hud :is(button, .ability, .item, .timers, .incoming, .boost, .so
 
 body:has(.ammo.reloading:not([hidden])) #crosshair {
   color: #e8502b;
-  border: 0;
   width: 10px;
   height: 8px;
-  border-radius: 0;
+  box-shadow: 0 0 2px #000;
+  filter: none;
   background: repeating-linear-gradient(90deg, currentColor 0 2px, transparent 2px 4px);
 }
 

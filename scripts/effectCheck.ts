@@ -282,6 +282,35 @@ export function checkEffects() {
   const repeats = corners[(draw.quads - 1) * 36 + 15] - corners[11];
   const distance = trail.now[(trail.count - 1) * ROW + AT[26]] - trail.now[AT[26]];
   assert.ok(distance > 0 && Math.abs(repeats - distance / 120) < 1e-5, 'the soul trail repeats once per 120 units of recorded distance');
+  const ripple = start(compileEffect((name) => systems[name], 'particles/generic/wall_jump_warp.vpcf', known)!);
+  for (let i = 0; i < 4; i++) {
+    ripple.step(STEP);
+    ripple.settle();
+  }
+  draw.fill([ripple], 1);
+  assert.equal(draw.quads, 1, 'the wall jump bends the scene through its ripple');
+  assert.ok(asked.has('particle-warp_ripple_normal'));
+  const params = mesh.material[0].uniforms.params.value.image.data;
+  assert.equal(params[7], Math.fround(0.05));
+  const flash = start(compileEffect(() => ({ nInitialParticles: 1, render: [{ class: 'RenderSprites' }, { class: 'RenderStandardLight' }] }), 'flash')!);
+  flash.step(STEP);
+  flash.settle();
+  const layers: (string | { start: number; count: number })[] = [];
+  const renderer = {
+    shadowMap: {}, setRenderTarget() {},
+    render(scene: THREE.Scene) { layers.push(scene === draw.scene ? { ...mesh.geometry.drawRange } : 'light'); },
+  } as unknown as THREE.WebGLRenderer;
+  const target = new THREE.WebGLRenderTarget();
+  draw.fill([flash, ripple], 1);
+  assert.equal(params[7], Math.fround(0.05));
+  draw.pass.render(renderer, target, target);
+  draw.fill([flash], 1);
+  draw.pass.render(renderer, target, target);
+  assert.deepEqual(layers, [
+    { start: 0, count: 6 }, 'light', { start: 6, count: Infinity },
+    'light', { start: 0, count: Infinity },
+  ], 'refraction leaves the flash visible and does not clip the next frame');
+  target.dispose();
   const state = (system: System): number[] => [system.count, ...system.now.subarray(0, system.count * ROW), ...system.children.flatMap(state)];
   for (const [path, ticks] of [
     ['generic/headshot', 4], ['generic/sprint', 30], ['trooper/trooper_death_sn', 12], ['trooper/trooper_sapphire_damage', 3], ['weapon_fx/npc/t1_guardian_beam', 40],

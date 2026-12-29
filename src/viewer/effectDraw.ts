@@ -30,10 +30,10 @@ const GRADIENTS = 512;
 const GRADIENT_SIZE = 128;
 /** Slots from here on are rows of the gradient texture. */
 const FIRST_GRADIENT = 100;
-const DECAL = 1;
+const DECAL = 1, REFRACT = 2;
 /** Pixels of the picture to one of what is drawn for the glow alone, across and down. */
 const GLOW_GRAIN = 4;
-/** Between the depths of what is drawn first, in the middle and last. Depths are whole and below 2 ** 30, which are compared without garbage. */
+/** Depths stay between -(2 ** 30) and 2 ** 30, which are compared without garbage. */
 const LAYER = 5e8;
 const RADIANS = Math.PI / 180;
 const RADIUS = AT[3], ROLL = AT[4], COLOR = AT[6], ALPHA = AT[7], BIRTH = AT[8], NUMBER = AT[11], YAW = AT[12], PITCH = AT[20], NORMAL = AT[21], EXTRA = AT[39], EXTRA2 = AT[40];
@@ -423,7 +423,8 @@ const fragmentShader = `
       last = s;
     }
 
-    c.rgb = c.rgb * color.rgb;
+    vec3 source = c.rgb;
+    c.rgb *= color.rgb;
     vec4 shift = texelFetch(params, ivec2(7, row.x), 0);
     if (shift.w > 0.0) c.rgb = shifted(c.rgb, shift.xyz);
     if (soft.z != 0.0 || soft.w != 1.0) c.a = smoothstep(soft.z, soft.w, c.a);
@@ -443,6 +444,21 @@ const fragmentShader = `
     } else c.a *= color.a;
     c.a *= shown;
     if (c.a <= 0.0) discard;
+    if ((row.y & ${REFRACT}) != 0) {
+      // Decode the untinted normal and turn its offset with the projected sprite or rope.
+      vec2 warp = (toSrgb(source).rg - 0.5) * vec2(1.0, -1.0);
+      vec2 size = vec2(textureSize(sceneColor, 0));
+      float scale = max(max(dot(dx, dx), dot(dy, dy)), 1.0 / dot(size, size));
+      vec2 delta = vec2(dot(warp, dx), dot(warp, dy)) * (body.w * c.a / scale);
+      vec2 at = gl_FragCoord.xy + delta;
+      float alpha = c.a * smoothstep(0.0, 1.0, length(delta)) * smoothstep(0.01, 0.025, length(warp));
+      if (alpha <= 0.0 || any(lessThan(at, vec2(0.5))) || any(greaterThan(at, size - 0.5))) discard;
+      // Bilinear filtering can pull a foreground edge from any of the four neighbors.
+      ivec2 lo = ivec2(at - 0.5), hi = ivec2(ceil(at - 0.5));
+      if (ahead > min(min(behindAt(lo), behindAt(hi)), min(behindAt(ivec2(lo.x, hi.y)), behindAt(ivec2(hi.x, lo.y))))) discard;
+      gl_FragColor = vec4(texture(sceneColor, at / size).rgb, 1.0) * alpha;
+      return;
+    }
     c.rgb *= (light * body.y + body.x) * head.w;
     c.rgb *= mix(c.a, 1.0, clamp(-head.z, 0.0, 1.0));
     c.a *= abs(head.z);
@@ -534,7 +550,7 @@ export function createEffectDraw(world: THREE.Object3D, textures: Textures, fog:
   glowScene.add(glowMesh);
   const glowTarget = new THREE.WebGLRenderTarget(1, 1, { type: THREE.HalfFloatType, depthBuffer: false });
 
-  let quads = 0;
+  let quads = 0, refracted = 0;
   let used = 0;
   const items: Item[] = [], queue: Item[] = [];
   let batch = 0;
@@ -600,9 +616,8 @@ export function createEffectDraw(world: THREE.Object3D, textures: Textures, fog:
       if (o.class !== 'RenderScreenShake') z.unsupported.add(o.class);
       return;
     }
-    // It needs the finished picture as a texture.
-    if (o.bRefract) {
-      z.unsupported.add('refraction');
+    if (o.bRefract && o.flRefractAmount === undefined) {
+      z.unsupported.add('refraction without strength');
       return;
     }
     const numbers = (list: Record<string, [string, number]>) => Object.fromEntries(Object.entries(list).map(([name, [field, fallback]]) => [name, z.num(o[field], fallback)]));
@@ -672,7 +687,7 @@ export function createEffectDraw(world: THREE.Object3D, textures: Textures, fog:
     };
     const { nPerParticleAlphaReference: reference = 'NONE', nPerParticleAlphaRefWindow: window, nAlphaReferenceType: kept = '' } = o;
     row.set([
-      stages.length, 0, look.cover, 0, 0, 0, 0, 0,
+      stages.length, o.bRefract ? REFRACT : 0, look.cover, 0, 0, 0, 0, 0,
       PER_PARTICLE.indexOf(reference), PER_PARTICLE.indexOf(window ?? 'NONE'), /^OPAQUE_/.test(kept) ? 1 : 0, /_OPAQUE$/.test(kept) ? 1 : 0, 0, 0, 0, 0, 0, 0, 0, 0,
       ...(o.OutlineColor ?? [1, 1, 1]).map(toLinear), o.bOutline ? 1 : 0, o.flOutlineStart0 ?? 0.5, o.flOutlineStart1 ?? 0.6, o.flOutlineEnd0 ?? 0.7, o.flOutlineEnd1 ?? 0.8,
       0, 0, 0, look.hue < 0 ? 0 : 1,
@@ -681,6 +696,7 @@ export function createEffectDraw(world: THREE.Object3D, textures: Textures, fog:
     put(4, z.num(o.flSelfIllumAmount));
     put(5, z.num(o.flDiffuseAmount, 1));
     put(6, z.num(o.flDesaturation));
+    if (o.bRefract) put(7, z.num(o.flRefractAmount));
     put(12, z.num(o.flAlphaReferenceSoftness), window ? 0.5 : 1);
     if (window) put(13, z.num(o.flAlphaReferenceSoftness), 0.5);
     put(14, z.num(o.flSourceAlphaValueToMapToZero));
@@ -1186,12 +1202,12 @@ export function createEffectDraw(world: THREE.Object3D, textures: Textures, fog:
       const near = Math.min(depth, 4e5) * 1024 | 0;
       for (const look of looksOf(s.system)) {
         if (look.glows && pass.bloom?.enabled === false) continue;
-        // Marks on the ground lie under everything that stands on it. What only glows comes last, in a picture of its own.
         const item = items[length++] ??= {} as Item;
         item.look = look;
         item.system = s;
         item.part = part;
-        item.depth = near + (look.glows ? -LAYER : look.decal ? LAYER : 0);
+        // The scene texture predates marks and flashes. Bending it over them would erase them.
+        item.depth = near + (look.glows ? -2 * LAYER : look.o.bRefract ? LAYER : look.decal ? 0 : -LAYER);
         queue.push(item);
       }
     }
@@ -1231,8 +1247,16 @@ export function createEffectDraw(world: THREE.Object3D, textures: Textures, fog:
         renderer.setClearColor(cleared, clearedAlpha);
       }
       renderer.setRenderTarget(read);
+      const split = lights.count ? refracted * 6 : 0;
+      if (split) {
+        geometry.setDrawRange(0, split);
+        renderer.render(scene, camera);
+      }
       if (lights.count) renderer.render(lights.scene, camera);
-      if (geometry.groups.length) renderer.render(scene, camera);
+      if (geometry.groups.length && split < quads * 6) {
+        geometry.setDrawRange(split, Infinity);
+        renderer.render(scene, camera);
+      }
       renderer.autoClear = autoClear;
       renderer.shadowMap.needsUpdate = update;
     }
@@ -1272,7 +1296,7 @@ export function createEffectDraw(world: THREE.Object3D, textures: Textures, fog:
 
     /** Turns the systems of the effects in view into quads, farthest first, in as few draw calls as their textures allow. */
     fill(roots: Iterable<System>, seconds: number) {
-      quads = used = length = queue.length = 0;
+      quads = refracted = used = length = queue.length = 0;
       models.begin();
       lights.begin();
       geometry.clearGroups();
@@ -1334,6 +1358,7 @@ export function createEffectDraw(world: THREE.Object3D, textures: Textures, fog:
         look.held = batch;
         const from = quads, written = look.batch === batch, row = written ? look.written : used++;
         look.shape(look, system, row);
+        if (look.o.bRefract) refracted = quads;
         if (written) continue;
         if (quads === from) used = row;
         else if (!look.decal) writeRow(look, system, row);

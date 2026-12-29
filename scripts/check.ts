@@ -265,14 +265,29 @@ assert.equal(firstAtOrAfter(events, 4), 0);
 assert.equal(lastAtOrBefore(events, 4), events[1]);
 assert.equal(lastAtOrBefore(events, 3.99), undefined);
 assert.equal(firstAtOrAfter([], 8), 0);
-const equipment = heroTimeline({ ...synthetic, heroes: [{ ...hero, meshGroups: [
-  { tick: 0, mask: 183240753217n },
-  { tick: 4, mask: 183240753409n },
-  { tick: 8, mask: 183240753217n },
-] }] }, 0);
+const equipment = heroTimeline({ ...synthetic, heroes: [{
+  ...hero,
+  meshGroups: [
+    { tick: 0, mask: 183240753217n },
+    { tick: 4, mask: 183240753409n },
+    { tick: 8, mask: 183240753217n },
+  ],
+  bodies: [{ tick: 9, body: 'rabbit' }, { tick: 10 }],
+  hidden: [{ tick: 6, active: true }, { tick: 7, active: false }],
+  alternateForm: [{ tick: 2, active: true }, { tick: 3, active: false }],
+}] }, 0);
 for (const tick of [0, 4, 8, 6, 0]) {
   equipment.update(tick);
   assert.equal(equipment.pose.meshMask, tick < 4 || tick >= 8 ? 183240753217n : 183240753409n);
+}
+for (const tick of [2, 3, 4, 6, 7, 8, 9, 10]) {
+  equipment.update(tick - 0.25);
+  equipment.update(tick);
+  assert.ok(equipment.appearanceChanged, `distant heroes refresh at the change on tick ${tick}`);
+  equipment.update(tick + 0.25);
+  assert.equal(equipment.appearanceChanged, false, 'a steady appearance allows a shared frame');
+  equipment.update(tick - 0.25);
+  assert.ok(equipment.appearanceChanged, 'rewinding across a change restores the earlier appearance');
 }
 checkLocomotion();
 const viewHero = { ...hero, view: Float32Array.of(350, 356, 90, 20, 4, 62, 50, 45, 90, 0, 0, 0) };

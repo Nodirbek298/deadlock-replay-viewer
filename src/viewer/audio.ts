@@ -1,5 +1,6 @@
 import { abilityId } from '../replay/ability.ts';
 import type { Playback } from '../replay/playback.ts';
+import { isPulseLaunch } from '../replay/pulseGrenade.ts';
 import { sampleHero } from '../replay/sample.ts';
 import type { HeroState } from '../replay/sample.ts';
 import { firstAtOrAfter } from '../replay/timeline.ts';
@@ -17,6 +18,7 @@ const interval = {
   shot: 0.04, nearby: 0.095, hit: 0.055, unit: 0.065, hurt: 0.12, cast: 0.15, soul: 0.12,
   pulse: 0.14, roll: 0.16, airDash: 0.14, parry: 0.2,
 };
+const castRate = (id: number) => 0.87 + (id % 9) * 0.035;
 type Sound = keyof typeof interval;
 interface Cue {
   gain: number;
@@ -58,7 +60,13 @@ export function replaySounds(replay: Replay, selected: number, from: number, tic
   }
 
   eachEvent(replay.shots, from, tick, shot => {
-    if (shot.effect) return;
+    if (shot.effect) {
+      if (shot.weapon === undefined || isPulseLaunch(shot)) return;
+      const rate = castRate(shot.weapon);
+      // Later volleys can launch without another cast. A simultaneous cast wins the shared cue.
+      if (selected >= 0 && shot.hero === selected) return add('cast', 0.5, rate);
+      return nearby('cast', shot, 1800, 0.3, rate);
+    }
     const rate = 0.84 + ((shot.weapon ?? 0) % 13) * 0.025 + (shot.tick % 7) * 0.01;
     if (selected >= 0 && shot.hero === selected) return add('shot', 0.78, rate);
     nearby('nearby', shot, 1800, shot.hero < 0 ? 0.19 : 0.39, rate);
@@ -115,7 +123,7 @@ export function replaySounds(replay: Replay, selected: number, from: number, tic
     if (hit.attacker === selected) add('unit', 0.3, 1.14, 1);
   });
   eachEvent(replay.casts, from, tick, cast => {
-    if (cast.hero === selected) add('cast', 0.59, 0.87 + (abilityId(cast.ability) % 9) * 0.035);
+    if (cast.hero === selected) add('cast', 0.59, castRate(abilityId(cast.ability)));
   });
   eachEvent(replay.soulAwards, from, tick, award => {
     if (award.hero !== selected || award.amount <= 0) return;

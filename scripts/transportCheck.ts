@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { Playback, replayEvents } from '../src/replay/playback.ts';
 import type { Fight } from '../src/replay/fights.ts';
 import { replayFixture } from './replayFixture.ts';
-import { adaptiveResolution, replayFrames } from '../src/viewer/frames.ts';
+import { adaptiveResolution, overlayFrames, replayFrames } from '../src/viewer/frames.ts';
 
 export function checkTransport() {
   const objective = { kind: 'Guardian' as const, team: 0, x: 0, y: 0, z: 0, yaw: 0, spawnTick: 0 };
@@ -47,6 +47,15 @@ export function checkTransport() {
   assert.deepEqual(byHero(0), [{ tick: 8, end: 118.5, from: 0, ability: 'citadel_ability_chrono_time_wall' }]);
   assert.deepEqual(byHero(1), [{ tick: 38, end: 46, from: 1, ability: 'citadel_ability_lightning_ball' }]);
   assert.deepEqual(byHero(2), []);
+  const overlays = overlayFrames();
+  assert.equal(overlays(0, true), 'both');
+  assert.deepEqual([overlays(0, true), overlays(0, true)], ['map', 'hud'], 'ordinary playback alternates the overlays');
+  assert.equal(overlays(1, true), 'both', 'the hero panel and minimap switch with the camera');
+  assert.equal(overlays(1, false), 'both', 'a seek or loop refreshes both overlays');
+  assert.equal(overlays(undefined, true), undefined);
+  assert.equal(overlays(1, true), 'both', 'restoring the HUD after clean playback');
+  assert.equal(overlays(-1, true), 'both', 'leaving a hero for the overview');
+
   const resolution = adaptiveResolution();
   let time = 1000, ratio = 1.5;
   const begin = (gap: number, cpu: number, play = true) => ratio = resolution(play, ratio, 1.5, time += gap, cpu);

@@ -124,6 +124,17 @@ export async function checkRecorded({ matchId, heroes, topologies, ticksPerSampl
       assert.ok(other, `${hero.hero} plays the clips of ${body}`);
       return [body, other] as const;
     })));
+    if (matchId === '147726071' && hero.heroId === 80) {
+      for (const { tick, body } of hero.bodies ?? []) {
+        const sample = tick / ticksPerSample;
+        if (!hero.health[sample]) continue;
+        const pose: typeof play = body ? others.get(body)! : play;
+        const first = pose(sample + 1)!.rotation.slice();
+        for (const at of [sample, sample + 0.5, sample]) {
+          assert.deepEqual(pose(at)?.rotation, first, `Silver holds the new body's pose at ${tick}`);
+        }
+      }
+    }
     if (matchId === '149213230' || matchId === '147726071') {
       for (let i = 0; i < hero.health.length; i++) {
         if (!hero.health[i] || hero.health[i - 1]) continue;

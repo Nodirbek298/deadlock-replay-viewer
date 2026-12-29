@@ -657,7 +657,7 @@ export function createEffectDraw(world: THREE.Object3D, textures: Textures, fog:
         radius: ['flRadiusScale', 1], alpha: ['flAlphaScale', 1], minSize: ['flMinSize', 0], maxSize: ['flMaxSize', 5000], fadeSize: ['flStartFadeSize', o.class === 'RenderSprites' ? 1e8 : 1000],
         goneSize: ['flEndFadeSize', o.class === 'RenderSprites' ? 2e8 : 2000], centerX: ['flCenterXOffset', 0], centerY: ['flCenterYOffset', 0],
         headAlpha: ['flHeadAlphaScale', 1], tailAlpha: ['flTailAlphaScale', 1], taper: ['flRadiusTaper', 1], headTaper: ['flRadiusHeadTaper', 1],
-        worldSize: ['flTextureVWorldSize', 10], scroll: ['flTextureVScrollRate', 0], shift: ['flTextureVOffset', 0], along: ['flScalarAttributeTextureCoordScale', 1],
+        worldSize: ['flTextureVWorldSize', o.bUseScalarForTextureCoordinate ? 1 : 10], scroll: ['flTextureVScrollRate', 0], shift: ['flTextureVOffset', 0], along: ['flScalarAttributeTextureCoordScale', 1],
         rate: ['flAnimationRate', 0.1], rollScale: ['flRollScale', 1], low: ['flMinProjectionDepth', -128], high: ['flMaxProjectionDepth', 128],
       }),
       tints: {
@@ -949,7 +949,7 @@ export function createEffectDraw(world: THREE.Object3D, textures: Textures, fog:
       // One place in a randomly shifted texture for all of it, or it would break at every particle.
       const own = s.seed / 4294967296;
       const scalar = o.bUseScalarForTextureCoordinate ? AT[o.nScalarFieldForTextureCoordinate ?? 8] : -1;
-      const size = scalar < 0 ? n.worldSize(s, -1) || 1 : 1;
+      const size = n.worldSize(s, -1) || 1;
       let stretch = 1;
       if (o.nScaleCP1 >= 0 && o.nScaleCP2 >= 0) {
         const a = o.nScaleCP1 * POINT_SIZE, b = o.nScaleCP2 * POINT_SIZE;
@@ -976,8 +976,8 @@ export function createEffectDraw(world: THREE.Object3D, textures: Textures, fog:
         last = length;
         length = following;
         following = reachOf(i2, i3);
-        const v1 = cable ? k * repeats : scalar < 0 ? (travelled + shift) / size / stretch : now[i1 + scalar] * along + shift;
-        const v2 = cable ? v1 + repeats : scalar < 0 ? v1 + length / size / stretch : now[i2 + scalar] * along + shift;
+        const v1 = cable ? k * repeats : ((scalar < 0 ? travelled : now[i1 + scalar] * along) + shift) / size / stretch;
+        const v2 = cable ? v1 + repeats : scalar < 0 ? v1 + length / size / stretch : (now[i2 + scalar] * along + shift) / size / stretch;
         travelled += length;
         // The curve leaves the straight way between two particles by less than this share of the ways beside it.
         let reach = length / 2 + (last + following) * 0.08 + Math.max(w0, w1, w2, w3) * 1.3;

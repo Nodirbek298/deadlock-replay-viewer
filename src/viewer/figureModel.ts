@@ -416,7 +416,7 @@ export function createFigureModel({ gltf, bounds, materials, rests, shapes, burs
       if (!own.has(key)) {
         const material = copyOf(shared);
         if (lasts && !fades.has(lasts)) fades.set(lasts, { value: 1 });
-        paint(material, { ...state, rest: { value: rests[i] }, ...(lasts && { unitFade: fades.get(lasts)! }) }, !!lasts);
+        paint(material, { ...state, rest: { value: rests[i] }, ...(lasts && { unitFade: fades.get(lasts)! }) }, true);
         own.set(key, material);
       }
       mesh.material = own.get(key)!;
@@ -535,8 +535,10 @@ export function createFigureModel({ gltf, bounds, materials, rests, shapes, burs
       for (const mesh of meshes) mesh.castShadow = on && !(mesh.material as THREE.Material).userData.shadowless && !(mesh.material as THREE.Material).transparent;
     },
     /** Takes on the parts of a look, or the pieces they break into. */
-    wear({ mask, invulnerable }: Look, inPieces: boolean) {
+    wear({ mask, invulnerable }: Look, inPieces: boolean, fade = 1) {
       setBroken(inPieces);
+      if (fade < 1) setApart(1);
+      state.unitFade.value = fade;
       state.unitInvulnerable.value = Number(!!invulnerable);
       if (mask !== shown && !broken) for (const part of parts) part.visible = !!(mask & part.userData.mask);
       shown = mask;

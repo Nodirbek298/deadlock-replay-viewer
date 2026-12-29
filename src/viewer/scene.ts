@@ -641,7 +641,7 @@ export function createView(container: HTMLElement, stage: Stage, replay: Replay,
         label.position.copy(group.position).setZ(group.position.z + LABEL_HEIGHT * scale);
       });
       updateUnitPlates(tick, close && overlays ? camera : null, frustum, pixels, wallDistance, followed);
-      figures.update(tick, frustum, camera.position, wallDistance, stage.sees, close && overlays, advancing);
+      figures.update(tick, frustum, camera.position, wallDistance, stage.sees, close && overlays, advancing, close ? eye : undefined);
       props.update(tick);
       updateFlashes(tick, close ? followed : -1);
 

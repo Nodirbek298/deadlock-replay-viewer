@@ -6,23 +6,30 @@ import { replayFixture } from './replayFixture.ts';
 import type { ShieldContact, TrooperMeleeSound } from '../src/replay/types.ts';
 import { createReplayAudio, replaySounds } from '../src/viewer/audio.ts';
 
-async function checkLoopStart() {
+async function checkPlayback() {
   const shot = (tick: number) => ({ tick, hero: 0, x: 0, y: 0, z: 0, pitch: 0, yaw: 0, team: 0 });
   const player = new Playback(replayFixture({ sampleCount: 20, shots: [shot(1), shot(2), shot(5)] }));
   const listener = { x: 0, y: 0, z: 0, rightX: 1, rightY: 0 };
   const { AudioContext, document } = globalThis;
   const heard: number[] = [];
+  const stopped: number[] = [];
   let now = 0;
   const connect = (node: unknown) => node;
   class Context {
     state = 'running';
     sampleRate = 8000;
     get currentTime() { return now / 1000; }
-    createBuffer(_: number, length: number) { return { getChannelData: () => new Float32Array(length) }; }
+    createBuffer(_: number, length: number) { return { duration: length / this.sampleRate, getChannelData: () => new Float32Array(length) }; }
     createGain() { return { gain: { setTargetAtTime() {} }, connect }; }
     createDynamicsCompressor() { return { threshold: {}, ratio: {}, connect }; }
     createStereoPanner() { return { pan: {}, connect }; }
-    createBufferSource() { return { playbackRate: {}, start: () => heard.push(player.tick), stop() {}, connect }; }
+    createBufferSource() {
+      return {
+        buffer: { duration: 0 }, playbackRate: {}, connect,
+        start() { heard.push(player.tick); },
+        stop() { stopped.push(this.buffer.duration); },
+      };
+    }
   }
   try {
     Object.assign(globalThis, { AudioContext: Context, document: { hidden: false } });
@@ -45,13 +52,31 @@ async function checkLoopStart() {
     assert.deepEqual(heard, [1, 5, 1], 'play the first shot once on entry and again after a nearby shot across the loop boundary');
     assert.equal(replaySounds(player.replay, 0, 4, 1, listener, player).get('shot')?.rate,
       replaySounds(player.replay, 0, 0, 1, listener).get('shot')?.rate, 'equal cues in a single wrap favor the new pass');
+
+    audio.reset();
+    player.clearLoop();
+    player.seek(0);
+    stopped.length = heard.length = 0;
+    const strike = (tick: number) => ({ ...shot(tick), attacker: 0, victim: 1, damage: 40, melee: true, handle: 1 });
+    player.replay.shots = [1, 2, 3].map(shot);
+    player.replay.hits = [1, 2, 3].flatMap(tick => [strike(tick), { ...strike(tick), attacker: 1, victim: 0 }]);
+    player.replay.unitHits = [1, 2].map(strike);
+    player.replay.casts = [{ tick: 1, hero: 0, ability: 'grenade' }];
+    player.replay.soulAwards = [1, 3].map(tick => ({ ...shot(tick), handle: tick, amount: 45, pickup: 'orb' }));
+    for (const tick of [1, 2, 3]) {
+      now += 50;
+      player.tick = tick;
+      audio.update(player, 0, tick - 1, listener);
+    }
+    assert.equal(heard.length, 14, 'a full mix still plays the last hit and soul pickup');
+    assert.deepEqual(stopped, [0.12, 0.12], 'replace only the two fading impacts to stay within twelve voices');
   } finally {
     Object.assign(globalThis, { AudioContext, document });
   }
 }
 
 export async function checkAudio() {
-  await checkLoopStart();
+  await checkPlayback();
   const listener = { x: 0, y: 0, z: 100, rightX: 0, rightY: -1 };
   const muzzle = { x: 0, y: 0, z: 100, pitch: 0, yaw: 0, team: 0 };
   const swings: TrooperMeleeSound[] = [];

@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import type { HeroTrack, Objective, Replay } from '../src/replay/types.ts';
 import { replayFixture } from './replayFixture.ts';
 import { ziplineTeams } from '../src/replay/timeline.ts';
-import { createMinimap, MAP_INSET, minimapHeroAt } from '../src/viewer/minimap.ts';
+import { campCountdown, createMinimap, MAP_INSET, minimapHeroAt } from '../src/viewer/minimap.ts';
 
 export function checkMinimap() {
   const unit = { handle: 1, team: 0, start: 15, pos: Int16Array.of(0, 0, 0, 0, 400, 200, 0, 0) };
@@ -222,6 +222,13 @@ export function checkCamps(replay: Replay) {
   if (!first && replay.matchId !== '147726071') return;
   const camps = replay.camps!;
   assert.equal(camps.length, 52);
+  const countdown = campCountdown(replay);
+  const at = (tick: number) => countdown(tick, replay.clock[tick]);
+  assert.deepEqual(at(5152), { left: 40, icon: 'camp_small' });
+  assert.deepEqual(at(7700), { left: 180, icon: 'camp_medium' }, 'mixed camps use the stronger neutral');
+  assert.deepEqual(at(first ? 50176 : 47592), { left: first ? 15 : 44, icon: 'vault' });
+  if (!first) assert.deepEqual(at(58656), { left: 10, icon: 'camp_large' });
+  assert.equal(at(5152).icon, 'camp_small', 'rewind restores the opening timer');
   assert.equal(camps.flatMap(c => c.timers).length, first ? 140 : 330);
   assert.deepEqual(camps.find(c => c.boss)?.timers, first ? [] :
     [{ tick: 73918, at: 1574.953125 }, { tick: 94609, at: 0 }]);

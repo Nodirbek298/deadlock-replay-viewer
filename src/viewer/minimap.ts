@@ -68,6 +68,29 @@ interface Focus {
 const campSymbol = ({ kind, npc = '' }: UnitTarget) => kind === 'Mid Boss' ? 'midboss' : kind !== 'Neutral' ? 'vault'
   : /weak/.test(npc) ? 'camp_small' : /strong/.test(npc) ? 'camp_large' : 'camp_medium';
 
+/** A camp can contain weaker companions. Match its first spawn before any of them move away. */
+export function campCountdown(replay: Replay) {
+  const camps = (replay.camps ?? []).filter(camp => !camp.boss).map(camp => {
+    const spawned = camp.timers.find(timer => !timer.at)?.tick;
+    const group = new Set((replay.neutrals ?? []).filter(({ states: [first] }) =>
+      first && first.tick === spawned && Math.hypot(first.x - camp.x, first.y - camp.y) < 300).map(campSymbol));
+    const icon = (['vault', 'camp_large', 'camp_medium', 'camp_small'] as const).find(key => group.has(key));
+    return { camp, icon };
+  });
+  return (tick: number, now: number) => {
+    let next: typeof camps[number] | undefined;
+    let soonest = Infinity;
+    for (const entry of camps) {
+      const at = lastAtOrBefore(entry.camp.timers, tick)?.at;
+      if (at && at > now && at < soonest) {
+        next = entry;
+        soonest = at;
+      }
+    }
+    return { left: next ? Math.ceil(soonest - now) : 0, icon: next?.icon };
+  };
+}
+
 /** Returns a draw function for a top-down view with north (+Y) up. */
 export function createMinimap(canvas: HTMLCanvasElement, replay: Replay, fights: Fight[], requestDraw?: () => void) {
   let plate = 0;

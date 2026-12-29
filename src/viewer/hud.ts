@@ -13,6 +13,7 @@ import type { DamageShares, DamageSource } from './damage.ts';
 import { write } from './frames.ts';
 import { abilityImage, damageImage, hasPicture, heroImage, hudImage, mapImage } from './icons.ts';
 import { effectLabel, effectTimer, killDescription, labelFor, labelsReady, sourceLabel, transactionLabel } from './labels.ts';
+import { campCountdown } from './minimap.ts';
 import { teamColor } from './scene.ts';
 import { createItemCard, type ItemEffect } from './itemCard.ts';
 import { heroPower, investmentFill, levelProgress, quickbuyStatus } from './shop.ts';
@@ -446,6 +447,9 @@ export function createHud(root: HTMLElement, replay: Replay, onSelect: (hero: nu
     controls.append(button);
   }
   const timers = el('div', 'timers');
+  const nextCamp = campCountdown(replay);
+  const campNames = { camp_small: 'Small Camps', camp_medium: 'Medium Camps', camp_large: 'Large Camps', vault: 'Sinner’s Sacrifice' };
+  let campIcon: keyof typeof campNames | undefined = 'camp_small';
   const opening = { crates: 180, bridge: 300, tunnelCrates: 300, ...replay.mapSpawns };
   const bridges = replay.pickups?.filter(p => p.kind === 'bridge') ?? [];
   const spawns = [
@@ -661,20 +665,14 @@ export function createHud(root: HTMLElement, replay: Replay, onSelect: (hero: nu
       }
       if (spacious.matches !== wide) setMode((wide = spacious.matches) ? 'compact' : 'tab');
       const now = replay.clock[sample];
-      let next = 0;
-      let boss = 0;
-      for (const camp of replay.camps ?? []) {
-        const left = campRemaining(camp, tick, now);
-        if (camp.boss) boss = left;
-        else if (left && (!next || next > left)) next = left;
-      }
+      const camp = nextCamp(tick, now);
       let bridge = opening.bridge ?? 0;
       for (const pickup of bridges) {
         const drop = lastAtOrBefore(pickup.states, tick);
         if (drop?.next && (bridge <= now || drop.next < bridge)) bridge = drop.next;
       }
       const seconds = Math.floor(now);
-      const leftByType = { boss, camp: next, bridge: bridge - seconds };
+      const leftByType = { boss: bossLeft, camp: camp.left, bridge: bridge - seconds };
       let nextRow: HTMLElement | undefined;
       let soonest = Infinity;
       for (const { at, row, time } of countdowns) {
@@ -682,6 +680,10 @@ export function createHud(root: HTMLElement, replay: Replay, onSelect: (hero: nu
         const hidden = left <= 0 || now < 0;
         if (row.hidden !== hidden) row.hidden = hidden;
         if (hidden) continue;
+        if (at === 'camp' && camp.icon !== campIcon) {
+          campIcon = camp.icon;
+          row.replaceChildren(time, campIcon ? campNames[campIcon] : 'Camps', mapImage(campIcon ?? 'camp_small'));
+        }
         if (left < soonest) {
           soonest = left;
           nextRow = row;

@@ -13,7 +13,7 @@ import type { SpectatorAction } from './replay/spectator.ts';
 import { createReplayAudio } from './viewer/audio.ts';
 import { createRecording } from './viewer/recording.ts';
 import { effectLabel, killDescription, labelsReady, transactionLabel } from './viewer/labels.ts';
-import { overlayFrames, replayFrames, write } from './viewer/frames.ts';
+import { overlayFrames, replayFrames, watchSize, write } from './viewer/frames.ts';
 import { forgetFigures } from './viewer/figureModel.ts';
 import type { Opening } from './viewer/figures.ts';
 import { forgetModels, hasModel, hurryHero, isHere, renewTextures } from './viewer/heroModel.ts';
@@ -91,6 +91,7 @@ let drawHud: ReturnType<typeof createHud> | undefined;
 let selected = -1;
 let shoulder = true;
 const requestDraw = replayFrames(frame);
+const minimapSize = watchSize(minimap, requestDraw);
 
 const el = (tag: string, text = '') => Object.assign(document.createElement(tag), { textContent: text });
 const wait = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
@@ -304,9 +305,8 @@ async function start(replay: Replay, opening: Opening, endTick?: number) {
   if (view !== opened) return;
   view.show();
   setPlayback(new Playback(replay, endTick), endTick === undefined);
-  // The canvas must be laid out before the minimap reads its size.
   document.body.dataset.state = 'ready';
-  drawMinimap = createMinimap(minimap, replay, fights, requestDraw);
+  drawMinimap = createMinimap(minimap, replay, fights, requestDraw, minimapSize);
   playback!.seek(opening.tick);
   watch(opening.hero);
   updateReview(playback!);
@@ -333,7 +333,7 @@ function setPlayback(next: Playback, incomplete = false) {
 async function extend(replay: Replay) {
   const before = view!, found = findFights(replay);
   const next = createView(viewport, openStage(), replay, found, select, requestDraw, setZoom, { tick: playback!.tick, hero: selected });
-  const map = createMinimap(minimap, replay, found, requestDraw);
+  const map = createMinimap(minimap, replay, found, requestDraw, minimapSize);
   await next.prepare(true);
   if (view !== before) return next.leave();
   const look = before.look;

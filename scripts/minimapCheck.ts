@@ -66,7 +66,8 @@ export function checkMinimap() {
   const canvas = { get clientWidth() { return width / (1 - 2 * MAP_INSET); }, getContext: () => context } as unknown as HTMLCanvasElement;
   Object.assign(globalThis, { devicePixelRatio: 2, Image: Portrait, document: { createElement: () => ({ getContext: () => context }) } });
   try {
-    const draw = createMinimap(canvas, replay, []);
+    const frame = { clientWidth: canvas.clientWidth };
+    const draw = createMinimap(canvas, replay, [], undefined, frame);
     for (const [tick, count, objectives] of [[59, 0, 0], [62, 2, 1], [64, 2, 1], [66, 1, 1], [67, 1, 0], [68, 0, 0], [62, 2, 1]]) {
       draw(tick, -1);
       assert.equal(dots.length, count, `troopers at tick ${tick}`);
@@ -76,6 +77,12 @@ export function checkMinimap() {
     assert.deepEqual(routes, [[121, 88, 132, 77, 143, 66]], 'cache the projected cable across seeks');
     assert.equal(canvas.width, 489);
     width = 320;
+    const whole = createMinimap(canvas, replay, [], undefined, frame);
+    whole(62, -1);
+    assert.equal(canvas.width, 489, 'extending a replay keeps the observed canvas size');
+    frame.clientWidth = canvas.clientWidth;
+    whole(62, -1);
+    assert.deepEqual(centers, [[160, 160]]);
     draw(62, -1);
     assert.deepEqual(centers, [[160, 160]]);
     const neutral = { kind: 'Neutral' as const, npc: 'neutral_specimen_weak', team: -1, height: 44, until: 65,

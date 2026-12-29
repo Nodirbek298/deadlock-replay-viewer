@@ -285,6 +285,7 @@ interface Part {
 
 interface Live {
   parts: Part[];
+  hasBarrel: boolean;
   /** Bullets of the shot. */
   count: number;
   /** Tick after the last one it was asked for. */
@@ -342,7 +343,8 @@ export function createBullets(replay: Replay, weapons: Weapons, effects: Record<
       parts.push({ flight, landing, root, bounds, far: kind.far, next: shot.tick + wait, current: false });
     };
     let last = 0;
-    const flights = flightsOf(replay, index, weapon, hits[index] ?? [], barrelOf(shot), trace);
+    const barrel = barrelOf(shot);
+    const flights = flightsOf(replay, index, weapon, hits[index] ?? [], barrel, trace);
     for (const [i, flight] of flights.entries()) {
       add(flight, shot.tracer ? effects[shot.tracer] : weapon.tracer);
       for (const { id, bullets } of shot.extra ?? []) if (!bullets || bullets >> i & 1) add(flight, effects[id]);
@@ -353,7 +355,7 @@ export function createBullets(replay: Replay, weapons: Weapons, effects: Record<
       last = Math.max(last, flight.time);
     }
     ends[index] = shot.tick + (last + LINGER) * tickRate;
-    return { parts, count: flights.length, next: shot.tick, used: frame };
+    return { parts, hasBarrel: !!barrel, count: flights.length, next: shot.tick, used: frame };
   }
 
   function step(part: Part, seconds: number, first: boolean, count: number) {
@@ -402,7 +404,7 @@ export function createBullets(replay: Replay, weapons: Weapons, effects: Record<
     },
 
     /** Runs the bullets in the picture up to `to` and adds them to what is drawn. Returns false if it ran out of time. */
-    update(tick: number, to: number, part: number, deadline: number, inPicture: (sphere: THREE.Sphere, far?: number) => boolean, out: System[]) {
+    update(tick: number, to: number, part: number, deadline: number, inPicture: (sphere: THREE.Sphere, far?: number) => boolean, out: System[], advancing = false) {
       frame++;
       let done = true;
       const last = firstAtOrAfter(shots, tick, false);
@@ -410,7 +412,7 @@ export function createBullets(replay: Replay, weapons: Weapons, effects: Record<
         if (tick >= ends[index]) continue;
         const shot = shots[index];
         let item = live.get(index);
-        if (!item || item.next > to + 1) {
+        if (!item || item.next > to + 1 || (!advancing && !item.hasBarrel && barrelOf(shot))) {
           const reach = Math.min(shot.maxRange ?? MAX_RANGE, MAX_RANGE) / 2;
           sphere.center.set(shot.x, shot.y, shot.z).addScaledVector(shotDirection(shot.pitch, shot.yaw, way), reach);
           sphere.radius = reach + 200;

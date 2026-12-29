@@ -2,7 +2,8 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import * as THREE from 'three';
 
-import type { EffectStream, Replay } from '../src/replay/types.ts';
+import { SIDE } from '../src/replay/effects.ts';
+import type { EffectStream, Replay, Team } from '../src/replay/types.ts';
 import { createEffects } from '../src/viewer/effects.ts';
 import type { EffectModel } from '../src/viewer/effects.ts';
 import type { Stage } from '../src/viewer/stage.ts';
@@ -85,14 +86,14 @@ async function player(replay: Replay, stream: EffectStream, leaveDuringAdd = fal
   const frustum = new THREE.Frustum(), matrix = new THREE.Matrix4();
   return {
     effects, heroes, passes,
-    update([x, y, z]: number[], tick: number, near = 500) {
+    update([x, y, z]: number[], tick: number, near = 500, team?: Team) {
       camera.position.set(x - near * 0.8, z + near * 0.5, -y + near * 0.33);
       camera.lookAt(x, z + 40, -y);
       camera.updateMatrixWorld();
       // However long it takes: a frame that runs out of time leaves out what it did not get to.
       const { now } = performance;
       performance.now = () => 0;
-      effects.update(tick, frustum.setFromProjectionMatrix(matrix.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse)));
+      effects.update(tick, frustum.setFromProjectionMatrix(matrix.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse)), team);
       performance.now = now;
     },
     /** Quads, models and lights of the last update, and where the quads are. */
@@ -204,6 +205,37 @@ async function checkJumps(replay: Replay, stream: EffectStream) {
   assert.equal(tested, 3, 'effects that hang from bones');
 }
 
+async function checkPickupSides(replay: Replay, stream: EffectStream, names: Record<string, string>) {
+  const isolated = { ...replay, shots: [] };
+  const tested = new Set<string>();
+  for (const [i, kind] of stream.effect.entries()) {
+    const name = names[stream.ids[kind]];
+    if (!/^(environment\/health_pack_dropped_ambient_(amber|sapphire)|generic\/spirit_orb_ambient)(_enemy)?$/.test(name)) continue;
+    if (tested.has(name) || stream.stop[i] - stream.tick[i] < 16) continue;
+    const one = only(stream, i);
+    const side = one.point.indexOf(SIDE);
+    if (side < 0) continue;
+    const owner = one.place[side * 3];
+    const team = name.endsWith('_enemy') ? 1 - owner : owner;
+    const play = await player(isolated, one);
+    const at = placeOf(replay, stream, i), tick = stream.tick[i] + 8;
+    const count = (t: number, side: Team) => {
+      play.update(at, t, 500, side);
+      const { quads, models } = play.drawn();
+      return quads + models;
+    };
+    count(tick, team);
+    await settle(20);
+    assert.ok(count(tick, team) > 0, name + ' is visible without nearby shots');
+    assert.equal(count(tick, 1 - team), 0, name + ' is hidden from the other side');
+    assert.equal(count(stream.tick[i] - 1, team), 0);
+    assert.ok(count(tick, team) > 0, name + ' returns on seek');
+    play.effects.dispose();
+    tested.add(name);
+  }
+  if (replay.matchId === '149213230' || replay.matchId === '147726071') assert.equal(tested.size, 6);
+}
+
 /** Every effect of the demo has to draw something, for the viewer draws nothing of its own in its place. */
 export async function checkEffectsPlay(replay: Replay) {
   const { fetch: realFetch, createImageBitmap: realBitmap } = globalThis;
@@ -214,6 +246,7 @@ export async function checkEffectsPlay(replay: Replay) {
     await checkMissingGroup(replay, stream);
     await checkJumps(replay, stream);
     const { effects: names } = JSON.parse(readFileSync('public/game/fx/index.json', 'utf8')) as { effects: Record<string, string> };
+    await checkPickupSides(replay, stream, names);
     const all = new Map<number, number[]>();
     stream.effect.forEach((kind, i) => {
       const list = all.get(kind);

@@ -43,9 +43,15 @@ const SLIDE_PARTICLES = bySubclass(modifierParticles.slides);
 /** Effects that the game attaches to whatever has a modifier, and those it strings from the caster to it. */
 const MODIFIER_PARTICLES = bySubclass(modifierParticles.attached);
 const MODIFIER_LINKS = bySubclass(modifierParticles.links);
+const MEDIC_DROPS = new Set(['amber', 'sapphire'].map(team => abilityId('medic_trooper_aoe_health_pickup_' + team)));
 /** The effects of pickups for the side they belong to and, if it sees another, the other side, with the control points that the game's code sets. */
 const PICKUP_PARTICLES = new Map(Object.entries<{ ours: string; theirs?: string; color?: number[]; size?: number; icon?: number; claim?: string; pull?: Pull }>(pickupParticles)
-  .map(([subclass, { ours, theirs, color, size, icon, claim, pull }]) => [Number(subclass), { claim, pull, sides: theirs ? [BigInt(ours), BigInt(theirs)] : [BigInt(ours)], points: color ? [[1, size!, icon!, 0], [60, ...color]] : [] }]));
+  .map(([subclass, { ours, theirs, color, size, icon, claim, pull }]) => {
+    const id = Number(subclass);
+    // Medic drops use their own colors and multiply size and visibility by control point 2.
+    const points = MEDIC_DROPS.has(id) ? [[2, 1, 1, 0]] : color ? [[1, size!, icon!, 0], [60, ...color]] : [];
+    return [id, { claim, pull, sides: theirs ? [BigInt(ours), BigInt(theirs)] : [BigInt(ours)], points }];
+  }));
 /** Those that change how all of it looks, and which goes before which. */
 const MODIFIER_STATUSES = new Map(Object.entries(modifierParticles.statuses).map(([subclass, [particle, priority]]) => [Number(subclass), { particle: BigInt(particle), priority: Number(priority) }]));
 

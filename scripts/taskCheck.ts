@@ -178,6 +178,9 @@ export function checkTasks() {
   }
   const brief = recordedPose(table, { ...hero, health: hero.health.slice().fill(0, 12, 41).fill(0, 42, 44) }, topologies)!;
   assert.equal(brief(41), undefined, 'do not take an animation from the next life');
+  const switched = recordedPose(table, { ...hero, bodies: [{ tick: 41, body: 'other' }] }, topologies)!;
+  assert.deepEqual(switched(41)?.rotation, first, 'use the first pose of a new body even while alive');
+  assert.equal(switched(40), undefined, 'a body switch never appears early');
   const saved = bits([0, wide], [0.25 * 65535, 16], [36, 6], [1, wide], [65535, 16], [255, 8], [0, 1]);
   const cached = (slot: number, aim: number) => bits([slot, 6], [1, wide], [aim * 65535, 16], [255, 8], [0, 1]);
   const records = [rows[0], saved, cached(36, 0.5), cached(36, 0.25), [], [], rows[0]];
@@ -187,7 +190,8 @@ export function checkTasks() {
     ends: Uint32Array.from(records, (_, i) => records.slice(0, i + 1).flat().length),
     data: Uint8Array.from(records.flat()),
   };
-  const stored = recordedPose(table, { ...hero, recipes: sparse(track) }, [...topologies,
+  const cachedHero = { ...hero, recipes: sparse(track) };
+  const stored = recordedPose(table, cachedHero, [...topologies,
     Uint8Array.of(SAMPLE, 0, 0, CACHE_WRITE, 0, 0, SAMPLE, 0, 0, ADDITIVE, 1, 2),
     Uint8Array.of(CACHE_READ, 0, 0, SAMPLE, 0, 0, ADDITIVE, 0, 1)])!;
   const angles = (at: number) => new THREE.Euler().setFromQuaternion(new THREE.Quaternion().fromArray(stored(at)!.rotation, 4), 'ZYX');
@@ -199,6 +203,9 @@ export function checkTasks() {
   }
   const gap = [6, 8, 10, 12].map(at => angles(at).y);
   assert.ok(gap.every((v, i) => !i || v > gap[i - 1] + 0.1), 'spread a short recording gap over its full duration');
+  cachedHero.bodies = [{ tick: 4, body: 'other' }, { tick: 6 }];
+  assert.equal(stored(4), undefined, 'do not use a cached pose from a different body');
+  cachedHero.bodies = undefined;
   hero.health[8] = 0;
   assert.equal(stored(10), undefined, 'a short gap cannot reuse a pose from a previous life');
   assert.deepEqual(stored(7)!.rotation.slice(), stored(6)!.rotation, 'do not anticipate a respawn');

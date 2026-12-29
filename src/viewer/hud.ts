@@ -470,10 +470,13 @@ export function createHud(root: HTMLElement, replay: Replay, onSelect: (hero: nu
   panel.append(watching, controls, stats, abilities, timers, district);
   root.replaceChildren(top, feed, panel, incoming);
   const reserved: DOMRect[] = [];
-  const panels = [top, watching, header];
+  const panels = [top, watching, header, effects];
   const resize = new ResizeObserver(() => {
     reserved.length = 0;
-    for (const part of panels) reserved.push(part.getBoundingClientRect());
+    for (const part of panels) {
+      const box = part.getBoundingClientRect();
+      if (box.width && box.height) reserved.push(box);
+    }
     requestDraw();
   });
   for (const part of [...panels, panel]) resize.observe(part);

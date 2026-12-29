@@ -516,6 +516,7 @@ export function createDamageOverlay(replay: Replay, ctx: CanvasRenderingContext2
 
     if (followed >= 0) {
       labels.length = 0;
+      if (reserved) labels.push(...reserved);
       for (let i = firstAtOrAfter(numbers, tick, false) - 1; i >= 0; i--) {
         const hit = numbers[i];
         const age = (tick - hit.tick) / replay.tickRate;
@@ -568,7 +569,6 @@ export function createDamageOverlay(replay: Replay, ctx: CanvasRenderingContext2
         }
       }
       shown.clear();
-      if (reserved) labels.push(...reserved);
       for (let i = firstAtOrAfter(awards, tick, false) - 1; i >= 0; i--) {
         const award = awards[i];
         const age = (tick - award.tick) / replay.tickRate;

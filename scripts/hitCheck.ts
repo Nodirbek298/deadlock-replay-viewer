@@ -205,6 +205,11 @@ export function checkHits() {
     }
   }
 
+  draw(15, 0, 64, [{ left: 400, right: 600, top: 0, bottom: 310 }]);
+  assert.ok(places.get('28')!.y - textSize / 2 > 310, 'a reward below the portrait strip clears the full HUD');
+  draw(15, 0, 64);
+  assert.equal(places.get('28')!.y, 300, 'the reward returns to its source when the HUD moves');
+
   const shield = { ...hit, damage: 0, amount: 33, shield: 92, shieldMax: 125 };
   const protect = createDamageOverlay({ ...replay, heroes: [replay.heroes[0], actor(1, 0)], hits: [],
     absorptions: [shield, { ...shield, tick: 4, amount: 5, shield: 87 },
